@@ -283,13 +283,21 @@ static void test_themes_and_hits() {
 // Agent grid (local addition): parsing, layout and which taps act.
 void test_agents_grid() {
   AgentsView v;
-  const int n = parseAgents("aaaa1111|B|claude|sac||tidy up|Bash {\"command\": \"rm x\"}\n"
+  const int n = parseAgents("aaaa1111|B|claude|sac|X|720||tidy up|Bash {\"command\": \"rm x\"}\n"
                             "bad line\n"
-                            "bbbb2222|W|codex|spark/feat||a|b text with a bar\n"
-                            "cccc3333|D|omp|notes|Red;No thanks;Yes, a longer answer||\n"
-                            "eeee5555|Q|pi|x|||\n"
-                            "dddd4444|X|pi|skipped|unknown state\n", v);
+                            "bbbb2222|W|codex|spark/feat||240||a|b text with a bar\n"
+                            "cccc3333|D|omp|notes||259200|Red;No thanks;Yes, a longer answer||\n"
+                            "eeee5555|Q|pi|x||45|||\n"
+                            "gggg7777|W|codex|old format||a|b\n"            // too few fields
+                            "hhhh8888|W|codex|old format||a|b|with|bars\n"  // enough bars, but no age
+                            "iiii9999|W|codex|no age|||||\n"
+                            "dddd4444|X|pi|skipped||1||unknown state|\n", v);
   TEST_ASSERT_EQUAL(4, n);
+  TEST_ASSERT_TRUE(v.a[0].risky);
+  TEST_ASSERT_FALSE(v.a[1].risky);
+  TEST_ASSERT_EQUAL_UINT32(720, v.a[0].age_s);
+  TEST_ASSERT_EQUAL_UINT32(259200, v.a[2].age_s);
+  TEST_ASSERT_EQUAL_STRING("eeee5555", v.a[3].key);
   TEST_ASSERT_EQUAL(3, v.a[2].nchoice);
   TEST_ASSERT_EQUAL_STRING("No thanks", v.a[2].choices[1]);
   TEST_ASSERT_EQUAL(0, v.a[3].nchoice);
@@ -312,6 +320,13 @@ void test_agents_grid() {
   std::string d = g.dump();
   TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "APPROVE?"));
   TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "2 need you"));
+  // The age joins the state label only when both fit the tile's 10 columns.
+  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), " APPROVE? "));
+  TEST_ASSERT_NULL(strstr(d.c_str(), "12m"));
+  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), " WORKING 4m "));
+  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "DONE 3d"));
+  TEST_ASSERT_NULL(strstr(d.c_str(), "45s"));  // "WAITING 45s" is one too wide
+  TEST_ASSERT_NULL(strstr(d.c_str(), "RISKY"));
   TEST_ASSERT_NULL(strstr(d.c_str(), "rm x"));
   TEST_ASSERT_TRUE(g.at(5, 1).attr & ATTR_SPRITE);  // creature in the agent's own colour
   TEST_ASSERT_TRUE(g.at(5, 1).fg < theme::SPRITE_COLOURS);
@@ -344,6 +359,9 @@ void test_agents_grid() {
   TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "rm x"));
   TEST_ASSERT_EQUAL(theme::DIM, g.at(20, 18).bg);  // the BACK bar
   TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "tidy up"));
+  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), " 12m  APPROVE? "));  // age beside the state label
+  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "RISKY COMMAND: tap twice to approve"));
+  TEST_ASSERT_EQUAL(theme::STATE_BAD, g.at(1, 7).fg);
   TEST_ASSERT_EQUAL(theme::STATE_OK, g.at(5, 12).bg);
   TEST_ASSERT_EQUAL(theme::STATE_BAD, g.at(40, 12).bg);
   TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(60, 4 * 24, v, 0).kind);
@@ -359,13 +377,14 @@ void test_agents_grid() {
   TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(60, 11 * 24, v, 2).kind);
   pages::agents(g, v, "3:04 PM", 2);
   check(g);
+  TEST_ASSERT_NULL(strstr(g.dump().c_str(), "RISKY"));  // only a risky agent is warned about
   TEST_ASSERT_EQUAL(theme::VALUE, g.at(5, 9).bg);
   TEST_ASSERT_EQUAL(theme::STATE_BAD, g.at(40, 9).bg);
   TEST_ASSERT_EQUAL(theme::STATE_OK, g.at(5, 13).bg);
   TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "Yes, a longer answer"));
   // Two long answers stack full-width in one letter size; the header carries a state label.
   AgentsView v2;
-  parseAgents("ffff6666|Q|claude|api|No, exit;Yes, I accept|write the docs for the api|"
+  parseAgents("ffff6666|Q|claude|api||5|No, exit;Yes, I accept|write the docs for the api|"
               "Claude Code is waiting for you to accept Bypass Permissions mode before it can start the task you gave it "
               "and it will keep waiting here until somebody answers the question on the screen right now please\n", v2);
   pages::agents(g, v2, "3:04 PM", 0);
@@ -390,6 +409,181 @@ void test_agents_grid() {
   TEST_ASSERT_EQUAL(-1, agentIndex(v, "gone"));
 }
 
+// Age text, the grid's bulk buttons, and which taps need a second one.
+void test_agents_age_bulk_confirm() {
+  char age[8];
+  const struct { uint32_t s; const char* want; } ages[] = {{0, "0s"}, {59, "59s"}, {60, "1m"}, {3599, "59m"},
+      {3600, "1h"}, {86399, "23h"}, {86400, "1d"}, {259200, "3d"}, {0xFFFFFFFFu, "49710d"}};
+  for (const auto& a : ages) {
+    agentAge(a.s, age, sizeof age);
+    TEST_ASSERT_EQUAL_STRING(a.want, age);
+  }
+  auto check = [](const Grid& g) {
+    std::istringstream in(g.dump());
+    std::string line;
+    int rows = 0;
+    while (std::getline(in, line)) { TEST_ASSERT_EQUAL(GRID_COLS, displayCols(line)); rows++; }
+    TEST_ASSERT_EQUAL(GRID_ROWS, rows);
+  };
+  // Tiles fill rows 0-15 even with all 16 agents; the bulk strip is rows 16-17.
+  AgentsView v;
+  std::string body;
+  for (int i = 0; i < AGENT_TILES; i++) {
+    char l[64];
+    snprintf(l, sizeof l, "key%05d|%c|pi|n%d||%d|||\n", i, i == 3 ? 'D' : i == 7 ? 'W' : 'Q', i, i * 30);
+    body += l;
+  }
+  TEST_ASSERT_EQUAL(AGENT_TILES, parseAgents(body.c_str(), v));
+  Grid g;
+  pages::agents(g, v, "3:04 PM");
+  check(g);
+  std::string d = g.dump();
+  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "STOP ALL"));
+  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "CLEAR DONE"));
+  for (int row = 16; row < 18; row++) {
+    TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(1, row).bg);
+    TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(22, row).bg);
+    TEST_ASSERT_EQUAL(theme::BG, g.at(23, row).bg);  // the gap between the halves
+    TEST_ASSERT_EQUAL(theme::DIM, g.at(25, row).bg);
+    TEST_ASSERT_EQUAL(theme::DIM, g.at(46, row).bg);
+    TEST_ASSERT_EQUAL(theme::BG, g.at(47, row).bg);
+  }
+  TEST_ASSERT_EQUAL(theme::BG, g.at(8, 17).fg);  // dark, bold label
+  TEST_ASSERT_TRUE(g.at(8, 17).attr & ATTR_BOLD);
+  AgentsHit h = agentsHit(60, 16 * 24 + 5, v);
+  TEST_ASSERT_EQUAL(AgentsHit::ACT, h.kind);
+  TEST_ASSERT_EQUAL(-1, h.index);
+  TEST_ASSERT_EQUAL_STRING("stopall", h.action);
+  h = agentsHit(400, 17 * 24 + 20, v);
+  TEST_ASSERT_EQUAL(AgentsHit::ACT, h.kind);
+  TEST_ASSERT_EQUAL(-1, h.index);
+  TEST_ASSERT_EQUAL_STRING("clear", h.action);
+  TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(235, 16 * 24 + 5, v).kind);  // the gap
+  TEST_ASSERT_EQUAL(AgentsHit::OPEN, agentsHit(60, 15 * 24 + 20, v).kind);  // last tile row still opens
+  TEST_ASSERT_EQUAL(12, agentsHit(60, 15 * 24 + 20, v).index);
+  TEST_ASSERT_EQUAL(AgentsHit::NAV, agentsHit(60, 18 * 24, v).kind);
+  // Nothing working or done: no buttons, and the strip is inert.
+  AgentsView q;
+  parseAgents("aaaa1111|B|claude|sac||5|||ls\n"
+              "bbbb2222|B|claude|danger|X|5|Yes;yes, and always;No||rm -rf x\n", q);
+  pages::agents(g, q, "3:04 PM");
+  check(g);
+  d = g.dump();
+  TEST_ASSERT_NULL(strstr(d.c_str(), "STOP ALL"));
+  TEST_ASSERT_NULL(strstr(d.c_str(), "CLEAR DONE"));
+  TEST_ASSERT_EQUAL(theme::BG, g.at(5, 16).bg);
+  TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(60, 16 * 24 + 5, q).kind);
+  TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(400, 17 * 24 + 5, q).kind);
+  // Only one kind: only its button, the other half stays inert.
+  AgentsView w;
+  parseAgents("cccc3333|W|pi|busy||5|||\n", w);
+  pages::agents(g, w, "3:04 PM");
+  check(g);
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "STOP ALL"));
+  TEST_ASSERT_NULL(strstr(g.dump().c_str(), "CLEAR DONE"));
+  TEST_ASSERT_EQUAL_STRING("stopall", agentsHit(60, 17 * 24, w).action);
+  TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(400, 17 * 24, w).kind);
+  parseAgents("cccc3333|D|pi|idle||5|||\n", w);
+  TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(60, 17 * 24, w).kind);
+  TEST_ASSERT_EQUAL_STRING("clear", agentsHit(400, 17 * 24, w).action);
+  pages::agents(g, AgentsView{}, "3:04 PM");
+  check(g);
+
+  // Two taps: a safe approval sends at once, a risky one arms first.
+  using T = AgentsTap;
+  AgentsArm arm;
+  const AgentsHit ok0 = agentsHit(60, 12 * 24, q, 0);
+  TEST_ASSERT_EQUAL_STRING("ok", ok0.action);
+  TEST_ASSERT_EQUAL(T::SEND, agentsConfirm(q, ok0, 1000, arm));
+  TEST_ASSERT_FALSE(agentsArmed(arm, 1000));
+  pages::agents(g, q, "3:04 PM", 1);
+  check(g);
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "RISKY COMMAND"));
+  const AgentsHit yes = agentsHit(60, 9 * 24, q, 1), always = agentsHit(400, 9 * 24, q, 1),
+                  no = agentsHit(60, 13 * 24, q, 1), miss = agentsHit(60, 4 * 24, q, 1);
+  TEST_ASSERT_EQUAL_STRING("1", yes.action);
+  TEST_ASSERT_EQUAL_STRING("2", always.action);
+  TEST_ASSERT_EQUAL_STRING("3", no.action);
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(q, yes, 1000, arm));  // arms
+  TEST_ASSERT_TRUE(agentsArmed(arm, 1000 + AGENTS_CONFIRM_MS));
+  TEST_ASSERT_FALSE(agentsArmed(arm, 1001 + AGENTS_CONFIRM_MS));
+  TEST_ASSERT_EQUAL(T::CONFIRMED, agentsConfirm(q, yes, 3999, arm));  // same button in time: send
+  TEST_ASSERT_FALSE(agentsArmed(arm, 3999));                          // and a third tap starts over
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(q, yes, 4000, arm));
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(q, yes, 4001 + AGENTS_CONFIRM_MS, arm));  // too late: arms again
+  TEST_ASSERT_TRUE(agentsArmed(arm, 4002 + AGENTS_CONFIRM_MS));
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(q, always, 8000, arm));  // another approving button: its own arming
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(q, yes, 8100, arm));
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(q, miss, 8200, arm));    // a tap elsewhere disarms
+  TEST_ASSERT_FALSE(agentsArmed(arm, 8200));
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(q, yes, 8300, arm));
+  TEST_ASSERT_EQUAL(T::SEND, agentsConfirm(q, no, 8400, arm));      // declining never waits, and disarms
+  TEST_ASSERT_FALSE(agentsArmed(arm, 8400));
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(q, yes, 0xFFFFFFF0u, arm));              // armed just before millis() wraps
+  TEST_ASSERT_EQUAL(T::CONFIRMED, agentsConfirm(q, yes, 0xFFFFFFF0u + 500u, arm));  // confirmed after the wrap
+  // Too soon is touch bounce: it neither confirms nor disarms.
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(q, yes, 10000, arm));
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(q, yes, 10399, arm));
+  TEST_ASSERT_TRUE(agentsArmed(arm, 10399));
+  TEST_ASSERT_EQUAL(T::CONFIRMED, agentsConfirm(q, yes, 10400, arm));
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(q, yes, 20000, arm));
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(q, yes, 20100, arm));  // the bounce does not restart the 3 s either
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(q, yes, 20001 + AGENTS_CONFIRM_MS, arm));
+  // A poll that swaps the prompt between the taps: the second tap is a first tap on the new one.
+  AgentsView q2 = q;
+  snprintf(q2.a[1].text, sizeof q2.a[1].text, "rm -rf /");
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(q, yes, 30000, arm));
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(q2, yes, 31000, arm));  // new command: not sent, armed on it
+  TEST_ASSERT_EQUAL_STRING("rm -rf /", arm.text);
+  TEST_ASSERT_EQUAL(T::CONFIRMED, agentsConfirm(q2, yes, 32000, arm));
+  q2 = q;
+  snprintf(q2.a[1].choices[0], sizeof q2.a[1].choices[0], "Yes, delete all");
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(q, yes, 40000, arm));
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(q2, yes, 41000, arm));  // same index, other label: not sent
+  TEST_ASSERT_EQUAL_STRING("Yes, delete all", arm.label);
+  TEST_ASSERT_EQUAL(T::CONFIRMED, agentsConfirm(q2, yes, 42000, arm));
+  // On a risky agent everything but a whole-word "No" needs two taps; on a safe one nothing does.
+  AgentsView r;
+  parseAgents("aaaa1111|B|claude|danger|X|5|Approve;No, Exit;Now run it;Always Allow||sudo x\n"
+              "bbbb2222|B|claude|safe||5|Approve;no thanks;Proceed;NO||ls\n", r);
+  static const char* const pick[] = {"1", "2", "3", "4"};
+  const T risky_first[] = {T::HOLD, T::SEND, T::HOLD, T::HOLD};
+  for (int i = 0; i < 4; i++) {
+    arm = {};
+    TEST_ASSERT_EQUAL_MESSAGE(risky_first[i], agentsConfirm(r, {AgentsHit::ACT, 0, pick[i]}, 1000, arm), pick[i]);
+    if (risky_first[i] == T::HOLD)
+      TEST_ASSERT_EQUAL(T::CONFIRMED, agentsConfirm(r, {AgentsHit::ACT, 0, pick[i]}, 2000, arm));
+    TEST_ASSERT_EQUAL(T::SEND, agentsConfirm(r, {AgentsHit::ACT, 1, pick[i]}, 3000, arm));
+  }
+  snprintf(r.a[0].choices[1], sizeof r.a[0].choices[0], "no thanks");
+  TEST_ASSERT_EQUAL(T::SEND, agentsConfirm(r, {AgentsHit::ACT, 0, "2"}, 1000, arm));
+  snprintf(r.a[0].choices[1], sizeof r.a[0].choices[0], "Notify me");
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(r, {AgentsHit::ACT, 0, "2"}, 1000, arm));
+  TEST_ASSERT_EQUAL(T::SEND, agentsConfirm(r, {AgentsHit::ACT, 0, "no"}, 1000, arm));  // action "no" never arms
+  // The bulk buttons always take two taps, each on its own, and are not risky approvals.
+  arm = {};
+  const AgentsHit stop = agentsHit(60, 16 * 24, v), clear = agentsHit(400, 16 * 24, v);
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(v, stop, 100, arm));
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(v, clear, 200, arm));
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(v, clear, 599, arm));
+  TEST_ASSERT_EQUAL(T::SEND, agentsConfirm(v, clear, 600, arm));
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(v, stop, 1000, arm));
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(v, agentsHit(60, 30, v), 1500, arm));  // opening a tile disarms
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(v, stop, 2000, arm));
+  TEST_ASSERT_EQUAL(T::SEND, agentsConfirm(v, stop, 2500, arm));
+
+  // Ages: at most ten digits, nothing after them, and no wrapping past 2^32.
+  AgentsView av;
+  TEST_ASSERT_EQUAL(2, parseAgents("aaaa1111|W|pi|a||4294967295|||\n"
+                                   "bbbb2222|W|pi|b||9999999999|||\n"
+                                   "cccc3333|W|pi|c||12345678901|||\n"
+                                   "dddd4444|W|pi|d||12345678901abc|||\n"
+                                   "eeee5555|W|pi|e||12abc|||\n"
+                                   "ffff6666|W|pi|f||-5|||\n", av));
+  TEST_ASSERT_EQUAL_UINT32(0xFFFFFFFFu, av.a[0].age_s);
+  TEST_ASSERT_EQUAL_UINT32(0xFFFFFFFFu, av.a[1].age_s);  // saturates
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_overview_matches_golden);
@@ -406,5 +600,6 @@ int main() {
   RUN_TEST(test_settings_preview_state_colours);
   RUN_TEST(test_wifi_bar_colours);
   RUN_TEST(test_agents_grid);
+  RUN_TEST(test_agents_age_bulk_confirm);
   return UNITY_END();
 }

@@ -120,6 +120,7 @@ void refreshView() {
 AgentsView agents_view;
 char agents_sel[sizeof(Agent::key)] = "";  // agent shown full-screen; empty = the grid
 int agentsSel() { return agents_sel[0] ? agentIndex(agents_view, agents_sel) : -1; }
+AgentsArm agents_arm;  // risky approval or bulk button waiting for its second tap
 
 pages::Settings settingsState() { return {poller::pollMs(), brightness_pct, theme_index, list_page, FW_VERSION}; }
 
@@ -132,6 +133,10 @@ void redraw() {
     agents::snapshot(agents_view);
     const int sel = agentsSel();
     if (sel < 0) agents_sel[0] = '\0';  // the agent went away: back to the grid
+    // Drawn over the bridge's status, so it goes away by itself when the arming expires.
+    if (agentsArmed(agents_arm, millis()))
+      snprintf(agents_view.status, sizeof agents_view.status, "tap again to confirm");
+    else agents_arm = {};  // expired: or it would read as armed again when millis() wraps
     pages::agents(grid, agents_view, clock, sel);
   } else {
     refreshView();
@@ -142,6 +147,7 @@ void redraw() {
 
 void openSettings() {
   back_to = page;
+  agents_arm = {};
   agents::setActive(false);
   page = pages::Page::SETTINGS;
   list_page = theme_index / pages::THEMES_PER_PAGE;
@@ -225,9 +231,12 @@ void onTap(int x, int y) {
       agents::act(agents_sel, "show");  // the desktop follows: Orca switches to this agent
     }
     if (h.kind == AgentsHit::BACK) agents_sel[0] = '\0';
+    const AgentsTap tap = agentsConfirm(agents_view, h, millis(), agents_arm);  // every tap: others disarm
+    const bool send = tap != AgentsTap::HOLD;
     if (h.kind == AgentsHit::ACT) {
-      LOGF("  -> %s %s\n", h.action, agents_view.a[h.index].name);
-      agents::act(agents_view.a[h.index].key, h.action);
+      const bool bulk = h.index < 0;  // STOP ALL / CLEAR DONE act on every such agent
+      LOGF("  -> %s %s%s\n", h.action, bulk ? "all" : agents_view.a[h.index].name, send ? "" : " (armed)");
+      if (send) agents::act(bulk ? "all" : agents_view.a[h.index].key, h.action, tap == AgentsTap::CONFIRMED);
     }
     if (h.kind != AgentsHit::NAV) return redraw();
     page = pages::Page::OVERVIEW;

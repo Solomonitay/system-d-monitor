@@ -1,18 +1,20 @@
 // Agent grid page (local addition, not upstream). See agents.h.
 #include "agents.h"
 
+#include <ctype.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 
 namespace {
 
 constexpr int PER_ROW = 4, TILE_W = GRID_COLS / PER_ROW, TILE_H = 4;
-constexpr int FOOT_ROW = GRID_ROWS - 2;
+constexpr int FOOT_ROW = GRID_ROWS - 2, BULK_ROW = FOOT_ROW - 2, BULK_ROWS = 2;
 constexpr int TEXT_W = GRID_COLS - 2, TEXT_ROW = 2, TEXT_ROWS = 5;
 // 2x letters are two rows tall, so buttons that use them have an even height
 // and the label sits exactly in the middle; normal letters get an odd height.
-constexpr int BTN_ROW = 8, BTN_ROWS = 8, STATUS_ROW = 17, BACK_ROW = 18;
+constexpr int WARN_ROW = 7, BTN_ROW = 8, BTN_ROWS = 8, STATUS_ROW = 17, BACK_ROW = 18;
 
 uint8_t stateRole(char s) {
   return s == 'B' ? theme::STATE_BAD : s == 'Q' ? theme::STATE_WAIT : s == 'W' ? theme::STATE_OK : theme::DIM;
@@ -67,7 +69,11 @@ void tile(Grid& g, int col, int row, const Agent& a) {
       g.put(col + (TILE_W - SPRITE_W / 2) / 2 + cx, row + cy, ch, colour, ATTR_SPRITE);
     }
   centred(g, col, row + 2, a.name, theme::TITLE, ATTR_BOLD);
-  centred(g, col, row + 3, stateLabel(a.state), theme::BG, ATTR_BOLD);
+  // The age rides in the label only when both fit; the state word matters more.
+  char label[24], age[8];
+  agentAge(a.age_s, age, sizeof age);
+  snprintf(label, sizeof label, "%s %s", stateLabel(a.state), age);
+  centred(g, col, row + 3, (int)strlen(label) <= TILE_W - 2 ? label : stateLabel(a.state), theme::BG, ATTR_BOLD);
   g.shade(col + 1, row + 3, TILE_W - 2, role);
 }
 
@@ -114,6 +120,37 @@ int buttons(const Agent& a, Btn out[4]) {
   return a.nchoice;
 }
 
+// The grid's bulk buttons, shared by drawing and hit-testing: each only when
+// some agent is in the state it acts on.
+int bulkButtons(const AgentsView& v, Btn out[2]) {
+  bool working = false, done = false;
+  for (int i = 0; i < v.n; i++) working |= v.a[i].state == 'W', done |= v.a[i].state == 'D';
+  const int half = GRID_COLS / 2 - 2, right = GRID_COLS / 2 + 1;
+  int n = 0;
+  if (working) out[n++] = {1, BULK_ROW, half, BULK_ROWS, "STOP ALL", "stopall", theme::STATE_WAIT, false};
+  if (done) out[n++] = {right, BULK_ROW, half, BULK_ROWS, "CLEAR DONE", "clear", theme::DIM, false};
+  return n;
+}
+
+const char* pressed(const Btn* b, int n, int col, int row) {
+  for (int i = 0; i < n; i++)
+    if (col >= b[i].col && col < b[i].col + b[i].w && row >= b[i].row && row < b[i].row + b[i].h) return b[i].action;
+  return nullptr;
+}
+
+// A choice that declines: "No" as a whole first word ("No", "No, Exit"; not
+// "Now", "Notify me"). The bridge applies the same rule (no\b).
+bool declines(const char* l) {
+  return strncasecmp(l, "no", 2) == 0 && !isalnum((unsigned char)l[2]) && l[2] != '_';
+}
+// The label of an answer that could let a risky command run (OK, or any choice
+// that does not decline), or nullptr.
+const char* approving(const Agent& a, const char* action) {
+  const int i = action[0] - '1';
+  if (strcmp(action, "ok") == 0) return "OK";
+  return i >= 0 && i < a.nchoice && !declines(a.choices[i]) ? a.choices[i] : nullptr;
+}
+
 void button(Grid& g, const Btn& b) {
   const int len = (int)strlen(b.label);
   if (b.big) {
@@ -148,14 +185,17 @@ void detail(Grid& g, const Agent& a, const char* status) {
   // Header: who it is, then the state as the same coloured label the grid uses.
   const int col = g.text(1, 0, a.name, theme::TITLE, ATTR_BOLD);
   g.text(col + 1, 0, a.type, theme::DIM);
-  char pill[14];
+  char pill[14], age[8];
   snprintf(pill, sizeof pill, " %s ", stateLabel(a.state));
   const int at = g.textRight(GRID_COLS - 1, 0, pill, theme::BG, ATTR_BOLD);
   g.shade(at, 0, (int)strlen(pill), stateRole(a.state));
+  agentAge(a.age_s, age, sizeof age);
+  g.textRight(at - 1, 0, age, theme::DIM);
   g.fill(1, 1, GRID_COLS - 2, 0x2500, theme::BORDER);
   // The task, then what it is doing or needs, with no gap when there is no task.
   const int used = wrapped(g, TEXT_ROW, 2, a.task, theme::LABEL);
   wrapped(g, TEXT_ROW + used, TEXT_ROWS - used, a.text, theme::VALUE);
+  if (a.risky) g.text(1, WARN_ROW, "RISKY COMMAND: tap twice to approve", theme::STATE_BAD, ATTR_BOLD);
   Btn b[4];
   for (int i = 0, n = buttons(a, b); i < n; i++) button(g, b[i]);
   g.text(1, STATUS_ROW, status, theme::DIM, ATTR_NONE, GRID_COLS - 1);
@@ -170,12 +210,19 @@ int parseAgents(const char* body, AgentsView& v) {
     const char* end = strchr(p, '\n');
     if (!end) end = p + strlen(p);
     Agent a{};
-    char st[4] = "", picks[92] = "";
+    char st[4] = "", flags[8] = "", age[12] = "", picks[92] = "";
+    // The age must be a number, which is also what turns away an old-format
+    // line whose text happens to hold enough bars to pass the field count.
     if (field(p, end, a.key, sizeof a.key) && field(p, end, st, sizeof st) &&
         field(p, end, a.type, sizeof a.type) && field(p, end, a.name, sizeof a.name) &&
+        field(p, end, flags, sizeof flags) && field(p, end, age, sizeof age) &&
         field(p, end, picks, sizeof picks) && field(p, end, a.task, sizeof a.task) &&
-        field(p, end, a.text, sizeof a.text, true) && a.key[0] && strchr("BQWD", st[0]) && st[0]) {
+        field(p, end, a.text, sizeof a.text, true) && a.key[0] && strchr("BQWD", st[0]) && st[0] &&
+        age[0] && strlen(age) <= 10 && age[strspn(age, "0123456789")] == '\0') {  // 11 = cut short: too long
       a.state = st[0];
+      a.risky = strchr(flags, 'X') != nullptr;
+      const unsigned long long s = strtoull(age, nullptr, 10);  // ten digits can pass 2^32: saturate
+      a.age_s = s > UINT32_MAX ? UINT32_MAX : (uint32_t)s;
       for (const char* c = picks; *c && a.nchoice < 4;) {
         const char* stop = strchr(c, ';');
         if (!stop) stop = c + strlen(c);
@@ -187,6 +234,13 @@ int parseAgents(const char* body, AgentsView& v) {
     p = *end ? end + 1 : end;
   }
   return v.n;
+}
+
+void agentAge(uint32_t s, char* out, size_t len) {
+  if (s < 60) snprintf(out, len, "%us", (unsigned)s);
+  else if (s < 3600) snprintf(out, len, "%um", (unsigned)(s / 60));
+  else if (s < 86400) snprintf(out, len, "%uh", (unsigned)(s / 3600));
+  else snprintf(out, len, "%ud", (unsigned)(s / 86400));
 }
 
 int agentIndex(const AgentsView& v, const char* key) {
@@ -201,15 +255,44 @@ AgentsHit agentsHit(int x, int y, const AgentsView& v, int sel) {
     if (row >= BACK_ROW) return {AgentsHit::BACK, -1, nullptr};
     // Only the buttons act, so brushing the text cannot answer anything.
     Btn b[4];
-    for (int i = 0, n = buttons(v.a[sel], b); i < n; i++)
-      if (col >= b[i].col && col < b[i].col + b[i].w && row >= b[i].row && row < b[i].row + b[i].h)
-        return {AgentsHit::ACT, sel, b[i].action};
+    if (const char* action = pressed(b, buttons(v.a[sel], b), col, row)) return {AgentsHit::ACT, sel, action};
     return {AgentsHit::NONE, -1, nullptr};
   }
   if (row >= FOOT_ROW) return {AgentsHit::NAV, -1, nullptr};
+  Btn bulk[2];
+  if (const char* action = pressed(bulk, bulkButtons(v, bulk), col, row)) return {AgentsHit::ACT, -1, action};
   const int i = (row / TILE_H) * PER_ROW + col / TILE_W;
   if (row >= TILE_H * PER_ROW || i >= v.n) return {AgentsHit::NONE, -1, nullptr};
   return {AgentsHit::OPEN, i, nullptr};
+}
+
+bool agentsArmed(const AgentsArm& arm, uint32_t now_ms) {
+  return arm.action && now_ms - arm.at_ms <= AGENTS_CONFIRM_MS;
+}
+
+AgentsTap agentsConfirm(const AgentsView& v, const AgentsHit& h, uint32_t now_ms, AgentsArm& arm) {
+  const AgentsArm was = arm;
+  arm = {};  // any tap disarms; only a first tap that needs confirming arms again
+  if (h.kind != AgentsHit::ACT) return AgentsTap::HOLD;
+  const bool bulk = h.index < 0;
+  const char* key = bulk ? "" : v.a[h.index].key;
+  const char* text = bulk ? "" : v.a[h.index].text;
+  const char* label = bulk ? "" : v.a[h.index].risky ? approving(v.a[h.index], h.action) : nullptr;
+  if (!label) return AgentsTap::SEND;
+  // Same button on the same prompt: a poll may have swapped the command or the
+  // choices under the finger, and that was never armed.
+  if (agentsArmed(was, now_ms) && strcmp(was.action, h.action) == 0 && strcmp(was.key, key) == 0 &&
+      strcmp(was.label, label) == 0 && strcmp(was.text, text) == 0) {
+    if (now_ms - was.at_ms >= AGENTS_CONFIRM_MIN_MS) return bulk ? AgentsTap::SEND : AgentsTap::CONFIRMED;
+    arm = was;  // touch bounce: still waiting for the real second tap
+    return AgentsTap::HOLD;
+  }
+  snprintf(arm.key, sizeof arm.key, "%s", key);
+  snprintf(arm.label, sizeof arm.label, "%s", label);
+  snprintf(arm.text, sizeof arm.text, "%s", text);
+  arm.action = h.action;
+  arm.at_ms = now_ms;
+  return AgentsTap::HOLD;
 }
 
 void pages::agents(Grid& g, const AgentsView& v, const char* clock, int sel) {
@@ -221,6 +304,8 @@ void pages::agents(Grid& g, const AgentsView& v, const char* clock, int sel) {
     need += v.a[i].state == 'B' || v.a[i].state == 'Q';
   }
   if (v.n == 0) g.text(2, 8, "no agents running", theme::DIM);
+  Btn bulk[2];
+  for (int i = 0, n = bulkButtons(v, bulk); i < n; i++) button(g, bulk[i]);
   char line[GRID_COLS + 1];
   snprintf(line, sizeof line, "AGENTS %d", v.n);
   int col = g.text(1, FOOT_ROW, line, theme::BRAND, ATTR_BOLD);

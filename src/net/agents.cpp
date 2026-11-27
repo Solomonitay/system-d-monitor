@@ -19,7 +19,7 @@ namespace {
 constexpr uint32_t POLL_EVERY_MS = 2000;
 
 struct Body {
-  char data[7168];  // 16 lines of at most ~410 bytes
+  char data[7168];  // 16 lines of at most 414 bytes (the bridge's field caps + 8 bars + newline) = 6624
   size_t len = 0;
 };
 void toBody(const char* d, size_t n, void* ctx) {
@@ -68,7 +68,9 @@ void task(void*) {
     if (path[0]) {
       const http::Result r = fetch(path, body);
       LOGF("[agents] %s -> %d %s\n", strchr(path, 'k'), r.status, body.data);
-      setStatus(r.err == http::Err::OK && r.status == 200 ? "sent" :
+      // A short reply says what happened ("stopped 3"); show it instead of a bare "sent".
+      setStatus(r.err == http::Err::OK && r.status == 200
+                    ? (body.len && body.len < sizeof g_view.status ? body.data : "sent") :
                 r.status == 409 ? "too late: agent moved on" : "tap failed");
     }
     snprintf(path, sizeof path, "/agents?t=%s", AGENTS_TOKEN);
@@ -111,10 +113,13 @@ void begin(uint32_t connect_ms, uint32_t read_ms) {
 
 void setActive(bool on) { g_active = on && enabled(); }
 
-void act(const char* key, const char* action) {
+void act(const char* key, const char* action, bool confirmed) {
   if (!enabled()) return;
   xSemaphoreTake(g_lock, portMAX_DELAY);
-  snprintf(g_pending, sizeof g_pending, "/act?t=%s&k=%s&a=%s", AGENTS_TOKEN, key, action);
+  // Worst case 35 bytes + the token: "/act?t=" 7, "&k=" 3 + key 11, "&a=" 3 + "stopall" 7, "&x=1" 4;
+  // a longer path would lose its tail, and without x=1 the bridge refuses a risky approval.
+  static_assert(sizeof(AGENTS_TOKEN) - 1 + 35 < sizeof g_pending, "AGENTS_TOKEN too long for g_pending");
+  snprintf(g_pending, sizeof g_pending, "/act?t=%s&k=%s&a=%s%s", AGENTS_TOKEN, key, action, confirmed ? "&x=1" : "");
   snprintf(g_view.status, sizeof g_view.status, "sending %s...", action);
   xSemaphoreGive(g_lock);
   g_gen++;

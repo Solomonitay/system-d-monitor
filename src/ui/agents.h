@@ -14,6 +14,8 @@ struct Agent {
   char state;     // B blocked on approval, Q waiting for input, W working, D done
   char type[10];  // claude, codex, ...
   char name[20];
+  bool risky;      // this approval is risky: approving takes two taps
+  uint32_t age_s;  // seconds in the current state
   char choices[4][22];  // answers it is offering (a menu, or replies to its question)
   uint8_t nchoice;
   char task[96];   // what it was asked to do
@@ -26,19 +28,39 @@ struct AgentsView {
   char status[40] = "connecting";  // bottom line: link state or the last tap's result
 };
 
-// Parses "key|state|type|name|choices|task|text\n" (choices joined by ';') lines; returns the number of agents.
+// Parses "key|state|type|name|flags|age|choices|task|text\n" (choices joined by ';') lines; returns the number of agents.
 int parseAgents(const char* body, AgentsView& v);
+void agentAge(uint32_t s, char* out, size_t len);  // "45s", "4m", "2h", "3d"
 int agentIndex(const AgentsView& v, const char* key);  // -1 if it is no longer listed
 
 struct AgentsHit {
   // NAV leaves the page, OPEN shows a tile's agent, BACK returns to the grid.
   enum Kind : uint8_t { NONE, NAV, ACT, OPEN, BACK } kind;
-  int index;           // agent, for ACT and OPEN
-  const char* action;  // "ok", "no", "go", "stop", or "1".."4" for a choice, for ACT
+  int index;           // agent, for ACT and OPEN; -1 for the grid's bulk buttons
+  const char* action;  // "ok", "no", "go", "stop", "1".."4" for a choice, or "stopall"/"clear", for ACT
 };
 // Touch -> action (pixel coordinates). sel is the agent shown full-screen, or -1
 // for the grid. The grid never acts on an agent: approving takes a second tap.
 AgentsHit agentsHit(int x, int y, const AgentsView& v, int sel = -1);
+
+// Two-tap confirmation for risky approvals and the bulk buttons.
+struct AgentsArm {
+  char key[sizeof(Agent::key)] = "";  // empty for a bulk button
+  const char* action = nullptr;       // the button waiting for its second tap, or none
+  uint32_t at_ms = 0;
+  // What was on screen when it was armed: the second tap only confirms that.
+  char label[sizeof(Agent::choices[0])] = "";
+  char text[sizeof(Agent::text)] = "";
+};
+// A second tap counts from MIN (sooner is touch bounce) until CONFIRM.
+constexpr uint32_t AGENTS_CONFIRM_MS = 3000, AGENTS_CONFIRM_MIN_MS = 400;
+bool agentsArmed(const AgentsArm& arm, uint32_t now_ms);
+// HOLD: nothing to send. SEND: send this ACT. CONFIRMED: send it, and it is a
+// risky approval that got its second tap (the bridge wants to be told).
+enum class AgentsTap : uint8_t { HOLD, SEND, CONFIRMED };
+// Call for every tap on the page: an ACT that needs confirming arms, its
+// second tap sends, anything else disarms.
+AgentsTap agentsConfirm(const AgentsView& v, const AgentsHit& h, uint32_t now_ms, AgentsArm& arm);
 
 namespace pages {
 void agents(Grid& g, const AgentsView& v, const char* clock, int sel = -1);
