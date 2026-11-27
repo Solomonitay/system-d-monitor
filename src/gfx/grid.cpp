@@ -67,6 +67,11 @@ void Grid::fill(int col, int row, int count, uint32_t ch, uint8_t fg) {
   for (int i = 0; i < count; i++) put(col + i, row, ch, fg);
 }
 
+void Grid::shade(int col, int row, int count, uint8_t bg) {
+  if (row < 0 || row >= GRID_ROWS) return;
+  for (int c = col < 0 ? 0 : col; c < col + count && c < GRID_COLS; c++) cells_[row][c].bg = bg;
+}
+
 namespace {
 void appendUtf8(std::string& out, uint32_t c) {
   if (c < 0x80) {
@@ -97,6 +102,10 @@ std::string Grid::dump() const {
         int h = 0;
         for (int i = 0; i < PIXBARS_PER_CELL; i++) h = pixBar(cell.ch, i) > h ? pixBar(cell.ch, i) : h;
         appendUtf8(out, h == 0 ? ' ' : 0x2580 + (h * 8 + 23) / 24);  // ▁ … █
+        continue;
+      }
+      if (cell.attr & ATTR_SPRITE) {
+        out += cell.ch ? '#' : ' ';
         continue;
       }
       appendUtf8(out, cell.ch);

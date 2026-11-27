@@ -46,6 +46,17 @@ static_assert(kServerCount >= 1 && kServerCount <= 4, "SERVERS: 1 to 4 entries")
 static_assert(SERIAL_LOG == 0 || SERIAL_LOG == 1, "SERIAL_LOG: 0 or 1");
 
 // Time sync for the header clock (src/net/wifi.h).
+// Agent grid (local addition): host of agent_grid.py; empty = page disabled.
+#ifndef AGENTS_HOST
+#define AGENTS_HOST ""
+#endif
+#ifndef AGENTS_PORT
+#define AGENTS_PORT 30003
+#endif
+#ifndef AGENTS_TOKEN
+#define AGENTS_TOKEN ""
+#endif
+
 #ifndef NTP_SERVERS
 #define NTP_SERVERS {"pool.ntp.org", "time.cloudflare.com"}  // tried in turn; names or IPs
 #endif

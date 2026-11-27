@@ -6,6 +6,7 @@
 #include <unity.h>
 
 #include <cstdio>
+#include <cstring>
 #include <sstream>
 #include <string>
 
@@ -14,6 +15,7 @@
 #include "gfx/raster.h"
 #include "ui/demo_view.h"
 #include "gfx/theme.h"
+#include "ui/agents.h"
 #include "ui/pages.h"
 #include "ui/widgets.h"
 
@@ -277,6 +279,117 @@ static void test_themes_and_hits() {
   TEST_ASSERT_FALSE(pages::isSettingsCorner(300, 470));
 }
 
+
+// Agent grid (local addition): parsing, layout and which taps act.
+void test_agents_grid() {
+  AgentsView v;
+  const int n = parseAgents("aaaa1111|B|claude|sac||tidy up|Bash {\"command\": \"rm x\"}\n"
+                            "bad line\n"
+                            "bbbb2222|W|codex|spark/feat||a|b text with a bar\n"
+                            "cccc3333|D|omp|notes|Red;No thanks;Yes, a longer answer||\n"
+                            "eeee5555|Q|pi|x|||\n"
+                            "dddd4444|X|pi|skipped|unknown state\n", v);
+  TEST_ASSERT_EQUAL(4, n);
+  TEST_ASSERT_EQUAL(3, v.a[2].nchoice);
+  TEST_ASSERT_EQUAL_STRING("No thanks", v.a[2].choices[1]);
+  TEST_ASSERT_EQUAL(0, v.a[3].nchoice);
+  TEST_ASSERT_EQUAL_STRING("aaaa1111", v.a[0].key);
+  TEST_ASSERT_EQUAL_STRING("tidy up", v.a[0].task);
+  TEST_ASSERT_EQUAL_STRING("b text with a bar", v.a[1].text);
+  TEST_ASSERT_EQUAL_STRING("", v.a[2].text);
+
+  auto check = [](const Grid& g) {
+    std::istringstream in(g.dump());
+    std::string line;
+    int rows = 0;
+    while (std::getline(in, line)) { TEST_ASSERT_EQUAL(GRID_COLS, displayCols(line)); rows++; }
+    TEST_ASSERT_EQUAL(GRID_ROWS, rows);
+  };
+  // Grid: coloured tiles, no buttons; a tap opens the agent and never acts.
+  Grid g;
+  pages::agents(g, v, "3:04 PM");
+  check(g);
+  std::string d = g.dump();
+  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "APPROVE?"));
+  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "2 need you"));
+  TEST_ASSERT_NULL(strstr(d.c_str(), "rm x"));
+  TEST_ASSERT_TRUE(g.at(5, 1).attr & ATTR_SPRITE);  // creature in the agent's own colour
+  TEST_ASSERT_TRUE(g.at(5, 1).fg < theme::SPRITE_COLOURS);
+  TEST_ASSERT_EQUAL(theme::STATE_BAD, g.at(5, 3).bg);  // state label
+  TEST_ASSERT_EQUAL(theme::STATE_OK, g.at(17, 3).bg);
+  TEST_ASSERT_EQUAL(theme::BG, g.at(0, 3).bg);
+  TEST_ASSERT_EQUAL(0xC0, g.at(3, 0).ch);  // only the arm row reaches the edge
+  TEST_ASSERT_EQUAL(0x5F, g.at(4, 1).ch);  // two body rows, then one leg
+  TEST_ASSERT_EQUAL(0xA0, g.at(15, 0).ch);  // codex gets the ghost: rounded head, so only its side shows here
+  Cell sc;
+  sc.ch = 0x01;  // top-left block only
+  sc.attr = ATTR_SPRITE;
+  static uint16_t px[10 * 24];
+  raster::cell(sc, theme::get(0), px, 10);
+  sc.fg = 1;
+  raster::cell(sc, theme::get(0), px, 10);
+  TEST_ASSERT_EQUAL(theme::SPRITE_RGB[1], px[4 + 5 * 10]);
+  TEST_ASSERT_EQUAL(theme::get(0).rgb565[sc.bg], px[5]);
+  TEST_ASSERT_EQUAL(theme::get(0).rgb565[sc.bg], px[6 * 10]);
+  AgentsHit h = agentsHit(130, 30, v);
+  TEST_ASSERT_EQUAL(AgentsHit::OPEN, h.kind);
+  TEST_ASSERT_EQUAL(1, h.index);
+  TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(60, 5 * 24, v).kind);  // empty slot
+  TEST_ASSERT_EQUAL(AgentsHit::NAV, agentsHit(240, 18 * 24 + 5, v).kind);
+
+  // Detail: the command is readable and only the buttons act.
+  pages::agents(g, v, "3:04 PM", 0);
+  check(g);
+  d = g.dump();
+  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "rm x"));
+  TEST_ASSERT_EQUAL(theme::DIM, g.at(20, 18).bg);  // the BACK bar
+  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "tidy up"));
+  TEST_ASSERT_EQUAL(theme::STATE_OK, g.at(5, 12).bg);
+  TEST_ASSERT_EQUAL(theme::STATE_BAD, g.at(40, 12).bg);
+  TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(60, 4 * 24, v, 0).kind);
+  TEST_ASSERT_EQUAL_STRING("ok", agentsHit(60, 12 * 24, v, 0).action);
+  TEST_ASSERT_EQUAL_STRING("no", agentsHit(400, 12 * 24, v, 0).action);
+  TEST_ASSERT_EQUAL_STRING("stop", agentsHit(60, 12 * 24, v, 1).action);
+  TEST_ASSERT_EQUAL_STRING("go", agentsHit(60, 12 * 24, v, 3).action);
+  // Three choices sit 2x2; the gap row and the empty fourth slot are inert.
+  TEST_ASSERT_EQUAL_STRING("1", agentsHit(60, 9 * 24, v, 2).action);
+  TEST_ASSERT_EQUAL_STRING("2", agentsHit(400, 9 * 24, v, 2).action);
+  TEST_ASSERT_EQUAL_STRING("3", agentsHit(60, 13 * 24, v, 2).action);
+  TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(400, 13 * 24, v, 2).kind);
+  TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(60, 11 * 24, v, 2).kind);
+  pages::agents(g, v, "3:04 PM", 2);
+  check(g);
+  TEST_ASSERT_EQUAL(theme::VALUE, g.at(5, 9).bg);
+  TEST_ASSERT_EQUAL(theme::STATE_BAD, g.at(40, 9).bg);
+  TEST_ASSERT_EQUAL(theme::STATE_OK, g.at(5, 13).bg);
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "Yes, a longer answer"));
+  // Two long answers stack full-width in one letter size; the header carries a state label.
+  AgentsView v2;
+  parseAgents("ffff6666|Q|claude|api|No, exit;Yes, I accept|write the docs for the api|"
+              "Claude Code is waiting for you to accept Bypass Permissions mode before it can start the task you gave it "
+              "and it will keep waiting here until somebody answers the question on the screen right now please\n", v2);
+  pages::agents(g, v2, "3:04 PM", 0);
+  check(g);
+  TEST_ASSERT_EQUAL(theme::STATE_BAD, g.at(40, 9).bg);
+  TEST_ASSERT_EQUAL(theme::STATE_OK, g.at(40, 13).bg);
+  TEST_ASSERT_TRUE(g.at(20, 9).attr & ATTR_BIG);
+  TEST_ASSERT_TRUE(g.at(20, 14).attr & ATTR_BIG);
+  TEST_ASSERT_FALSE(g.at(20, 8).attr & ATTR_BIG);   // one clear row above and below the letters
+  TEST_ASSERT_FALSE(g.at(20, 11).attr & ATTR_BIG);
+  TEST_ASSERT_EQUAL_STRING("1", agentsHit(400, 9 * 24, v2, 0).action);
+  TEST_ASSERT_EQUAL_STRING("2", agentsHit(60, 13 * 24, v2, 0).action);
+  TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(44, 0).bg);
+  d = g.dump();
+  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), " write the docs for the api "));
+  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "..."));
+  TEST_ASSERT_NULL(strstr(d.c_str(), "Permis \n"));
+  TEST_ASSERT_EQUAL(AgentsHit::BACK, agentsHit(240, 18 * 24 + 1, v, 0).kind);
+  TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(240, 17 * 24 + 1, v, 0).kind);
+  TEST_ASSERT_EQUAL(AgentsHit::BACK, agentsHit(20, 19 * 24 + 5, v, 0).kind);
+  TEST_ASSERT_EQUAL(2, agentIndex(v, "cccc3333"));
+  TEST_ASSERT_EQUAL(-1, agentIndex(v, "gone"));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_overview_matches_golden);
@@ -292,5 +405,6 @@ int main() {
   RUN_TEST(test_state_colours_in_every_theme);
   RUN_TEST(test_settings_preview_state_colours);
   RUN_TEST(test_wifi_bar_colours);
+  RUN_TEST(test_agents_grid);
   return UNITY_END();
 }

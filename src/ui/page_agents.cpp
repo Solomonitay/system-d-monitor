@@ -1,0 +1,235 @@
+// Agent grid page (local addition, not upstream). See agents.h.
+#include "agents.h"
+
+#include <stdio.h>
+#include <string.h>
+#include <strings.h>
+
+namespace {
+
+constexpr int PER_ROW = 4, TILE_W = GRID_COLS / PER_ROW, TILE_H = 4;
+constexpr int FOOT_ROW = GRID_ROWS - 2;
+constexpr int TEXT_W = GRID_COLS - 2, TEXT_ROW = 2, TEXT_ROWS = 5;
+// 2x letters are two rows tall, so buttons that use them have an even height
+// and the label sits exactly in the middle; normal letters get an odd height.
+constexpr int BTN_ROW = 8, BTN_ROWS = 8, STATUS_ROW = 17, BACK_ROW = 18;
+
+uint8_t stateRole(char s) {
+  return s == 'B' ? theme::STATE_BAD : s == 'Q' ? theme::STATE_WAIT : s == 'W' ? theme::STATE_OK : theme::DIM;
+}
+const char* stateLabel(char s) {
+  return s == 'B' ? "APPROVE?" : s == 'Q' ? "WAITING" : s == 'W' ? "WORKING" : "DONE";
+}
+
+// Copies the next '|'-separated field of a line; returns false at end of line.
+bool field(const char*& p, const char* end, char* out, size_t len, bool rest = false) {
+  if (p > end) return false;
+  const char* stop = rest ? end : (const char*)memchr(p, '|', end - p);
+  if (!stop) stop = end;
+  size_t n = (size_t)(stop - p) < len - 1 ? (size_t)(stop - p) : len - 1;
+  memcpy(out, p, n);
+  out[n] = '\0';
+  p = stop + 1;
+  return true;
+}
+
+// The agent's creature: 12x8 blocks of 5x6 px, one row per entry, leftmost
+// block in bit 11. Each agent keeps one colour (from its key) so several can be
+// told apart; the state is the coloured label under the name.
+constexpr int SPRITE_W = 12, SPRITE_H = 8;
+constexpr uint16_t CRITTER[SPRITE_H] = {0x000, 0x3FC, 0x2F4, 0xFFF, 0x3FC, 0x3FC, 0x294, 0x294};
+constexpr uint16_t ROBOT[SPRITE_H] = {0x060, 0x7FE, 0x4F2, 0x7FE, 0x70E, 0x7FE, 0x30C, 0x30C};
+constexpr uint16_t GHOST[SPRITE_H] = {0x1F8, 0x3FC, 0x6F6, 0x6F6, 0x7FE, 0x7FE, 0x7FE, 0x5B6};
+
+// One creature per kind of agent: Claude, the local agents on the Spark, the rest.
+const uint16_t* spriteFor(const char* type) {
+  if (strncmp(type, "claude", 6) == 0) return CRITTER;
+  return strcmp(type, "pi") == 0 || strcmp(type, "omp") == 0 ? ROBOT : GHOST;
+}
+
+void centred(Grid& g, int col, int row, const char* s, uint8_t fg, uint8_t attr) {
+  char line[TILE_W - 1];
+  snprintf(line, sizeof line, "%s", s);
+  g.text(col + (TILE_W - (int)strlen(line)) / 2, row, line, fg, attr);
+}
+
+void tile(Grid& g, int col, int row, const Agent& a) {
+  const uint8_t role = stateRole(a.state);
+  const uint16_t* sprite = spriteFor(a.type);
+  uint8_t colour = 0;
+  for (const char* k = a.key; *k; k++) colour += (uint8_t)*k;
+  colour %= theme::SPRITE_COLOURS;
+  for (int cy = 0; cy < SPRITE_H / 4; cy++)
+    for (int cx = 0; cx < SPRITE_W / 2; cx++) {
+      uint16_t ch = 0;
+      for (int bit = 0; bit < 8; bit++)
+        ch |= ((sprite[cy * 4 + bit / 2] >> (SPRITE_W - 1 - (cx * 2 + bit % 2))) & 1) << bit;
+      g.put(col + (TILE_W - SPRITE_W / 2) / 2 + cx, row + cy, ch, colour, ATTR_SPRITE);
+    }
+  centred(g, col, row + 2, a.name, theme::TITLE, ATTR_BOLD);
+  centred(g, col, row + 3, stateLabel(a.state), theme::BG, ATTR_BOLD);
+  g.shade(col + 1, row + 3, TILE_W - 2, role);
+}
+
+struct Btn {
+  int col, row, w, h;
+  const char* label;
+  const char* action;
+  uint8_t bg;
+  bool big;  // 2x letters; one size for every button in a group
+};
+
+// The answer buttons for one agent, shared by drawing and hit-testing. An agent
+// offering choices gets one button each; otherwise the state decides.
+int buttons(const Agent& a, Btn out[4]) {
+  static const char* const DIGIT[] = {"1", "2", "3", "4"};
+  const int half = GRID_COLS / 2 - 2, right = GRID_COLS / 2 + 1, full = GRID_COLS - 2;
+  if (a.state == 'W') {
+    out[0] = {1, BTN_ROW, full, BTN_ROWS, "STOP", "stop", theme::STATE_WAIT, true};
+    return 1;
+  }
+  if (a.nchoice == 0) {
+    if (a.state != 'B') {
+      out[0] = {1, BTN_ROW, full, BTN_ROWS, "CONTINUE", "go", theme::VALUE, true};
+      return 1;
+    }
+    out[0] = {1, BTN_ROW, half, BTN_ROWS, "OK", "ok", theme::STATE_OK, true};
+    out[1] = {right, BTN_ROW, half, BTN_ROWS, "NO", "no", theme::STATE_BAD, true};
+    return 2;
+  }
+  bool short_labels = true;  // all fit in 2x letters on a half-width button
+  for (int i = 0; i < a.nchoice; i++) short_labels &= 2 * (int)strlen(a.choices[i]) <= half - 2;
+  // Two long answers stack full-width so both keep the large letters; three or
+  // four sit 2x2 and share one letter size.
+  const bool stacked = a.nchoice == 2 && !short_labels;
+  for (int i = 0; i < a.nchoice; i++) {
+    const char* l = a.choices[i];
+    const uint8_t bg = strncasecmp(l, "no", 2) == 0 ? theme::STATE_BAD
+                       : strncasecmp(l, "yes", 3) == 0 ? theme::STATE_OK : theme::VALUE;
+    const bool wide = a.nchoice == 1 || stacked, big = a.nchoice <= 2 || short_labels;
+    const int h = a.nchoice > 2 || stacked ? (big ? 4 : 3) : BTN_ROWS;
+    out[i] = {wide || i % 2 == 0 ? 1 : right, BTN_ROW + (stacked ? i : i / 2) * (h + 1), wide ? full : half,
+              h, l, DIGIT[i], bg, big};
+  }
+  return a.nchoice;
+}
+
+void button(Grid& g, const Btn& b) {
+  const int len = (int)strlen(b.label);
+  if (b.big) {
+    g.big(b.col + (b.w - 2 * len) / 2, b.row + (b.h - 2) / 2, b.label, theme::BG);
+  } else {
+    g.text(b.col + (b.w - len) / 2, b.row + b.h / 2, b.label, theme::BG, ATTR_BOLD, b.col + b.w - 1);
+  }
+  for (int r = 0; r < b.h; r++) g.shade(b.col, b.row + r, b.w, b.bg);
+}
+
+// Word-wrapped text; "..." when it does not fit. Returns the rows used.
+int wrapped(Grid& g, int row, int rows, const char* s, uint8_t fg) {
+  int used = 0;
+  while (*s && used < rows) {
+    int n = (int)strlen(s);
+    if (n > TEXT_W) {
+      n = TEXT_W;
+      while (n > TEXT_W / 2 && s[n] != ' ') n--;  // break at a space unless the word is huge
+      if (s[n] != ' ') n = TEXT_W;
+    }
+    char line[TEXT_W + 1];
+    snprintf(line, sizeof line, "%.*s", n, s);
+    s += n;
+    while (*s == ' ') s++;
+    if (*s && used == rows - 1) memcpy(line + (n > TEXT_W - 3 ? TEXT_W - 3 : n), "...", 4);
+    g.text(1, row + used++, line, fg);
+  }
+  return used;
+}
+
+void detail(Grid& g, const Agent& a, const char* status) {
+  // Header: who it is, then the state as the same coloured label the grid uses.
+  const int col = g.text(1, 0, a.name, theme::TITLE, ATTR_BOLD);
+  g.text(col + 1, 0, a.type, theme::DIM);
+  char pill[14];
+  snprintf(pill, sizeof pill, " %s ", stateLabel(a.state));
+  const int at = g.textRight(GRID_COLS - 1, 0, pill, theme::BG, ATTR_BOLD);
+  g.shade(at, 0, (int)strlen(pill), stateRole(a.state));
+  g.fill(1, 1, GRID_COLS - 2, 0x2500, theme::BORDER);
+  // The task, then what it is doing or needs, with no gap when there is no task.
+  const int used = wrapped(g, TEXT_ROW, 2, a.task, theme::LABEL);
+  wrapped(g, TEXT_ROW + used, TEXT_ROWS - used, a.text, theme::VALUE);
+  Btn b[4];
+  for (int i = 0, n = buttons(a, b); i < n; i++) button(g, b[i]);
+  g.text(1, STATUS_ROW, status, theme::DIM, ATTR_NONE, GRID_COLS - 1);
+  button(g, {1, BACK_ROW, GRID_COLS - 2, GRID_ROWS - BACK_ROW, "< BACK", nullptr, theme::DIM, true});
+}
+
+}  // namespace
+
+int parseAgents(const char* body, AgentsView& v) {
+  v.n = 0;
+  for (const char* p = body; *p && v.n < AGENT_TILES;) {
+    const char* end = strchr(p, '\n');
+    if (!end) end = p + strlen(p);
+    Agent a{};
+    char st[4] = "", picks[92] = "";
+    if (field(p, end, a.key, sizeof a.key) && field(p, end, st, sizeof st) &&
+        field(p, end, a.type, sizeof a.type) && field(p, end, a.name, sizeof a.name) &&
+        field(p, end, picks, sizeof picks) && field(p, end, a.task, sizeof a.task) &&
+        field(p, end, a.text, sizeof a.text, true) && a.key[0] && strchr("BQWD", st[0]) && st[0]) {
+      a.state = st[0];
+      for (const char* c = picks; *c && a.nchoice < 4;) {
+        const char* stop = strchr(c, ';');
+        if (!stop) stop = c + strlen(c);
+        snprintf(a.choices[a.nchoice++], sizeof a.choices[0], "%.*s", (int)(stop - c), c);
+        c = *stop ? stop + 1 : stop;
+      }
+      v.a[v.n++] = a;
+    }
+    p = *end ? end + 1 : end;
+  }
+  return v.n;
+}
+
+int agentIndex(const AgentsView& v, const char* key) {
+  for (int i = 0; i < v.n; i++)
+    if (strcmp(v.a[i].key, key) == 0) return i;
+  return -1;
+}
+
+AgentsHit agentsHit(int x, int y, const AgentsView& v, int sel) {
+  const int row = y / 24, col = x / 10;
+  if (sel >= 0 && sel < v.n) {
+    if (row >= BACK_ROW) return {AgentsHit::BACK, -1, nullptr};
+    // Only the buttons act, so brushing the text cannot answer anything.
+    Btn b[4];
+    for (int i = 0, n = buttons(v.a[sel], b); i < n; i++)
+      if (col >= b[i].col && col < b[i].col + b[i].w && row >= b[i].row && row < b[i].row + b[i].h)
+        return {AgentsHit::ACT, sel, b[i].action};
+    return {AgentsHit::NONE, -1, nullptr};
+  }
+  if (row >= FOOT_ROW) return {AgentsHit::NAV, -1, nullptr};
+  const int i = (row / TILE_H) * PER_ROW + col / TILE_W;
+  if (row >= TILE_H * PER_ROW || i >= v.n) return {AgentsHit::NONE, -1, nullptr};
+  return {AgentsHit::OPEN, i, nullptr};
+}
+
+void pages::agents(Grid& g, const AgentsView& v, const char* clock, int sel) {
+  g.clear();
+  if (sel >= 0 && sel < v.n) return detail(g, v.a[sel], v.status);
+  int need = 0;
+  for (int i = 0; i < v.n; i++) {
+    tile(g, (i % PER_ROW) * TILE_W, (i / PER_ROW) * TILE_H, v.a[i]);
+    need += v.a[i].state == 'B' || v.a[i].state == 'Q';
+  }
+  if (v.n == 0) g.text(2, 8, "no agents running", theme::DIM);
+  char line[GRID_COLS + 1];
+  snprintf(line, sizeof line, "AGENTS %d", v.n);
+  int col = g.text(1, FOOT_ROW, line, theme::BRAND, ATTR_BOLD);
+  if (need) {
+    snprintf(line, sizeof line, "  %d need you", need);
+    g.text(col, FOOT_ROW, line, theme::STATE_BAD, ATTR_BOLD);
+  }
+  g.textRight(GRID_COLS - 1, FOOT_ROW, clock, theme::DIM);
+  g.text(1, FOOT_ROW + 1, "\xE2\x89\xA1", theme::TITLE, ATTR_BOLD);  // settings corner
+  g.text(4, FOOT_ROW + 1, v.status, theme::DIM, ATTR_NONE, GRID_COLS - 12);
+  g.textRight(GRID_COLS - 1, FOOT_ROW + 1, "tap: next", theme::DIM);
+}

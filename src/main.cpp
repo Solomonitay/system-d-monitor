@@ -27,8 +27,10 @@
 #include "hw/panel.h"
 #include "hw/screen.h"
 #include "hw/touch_gt911.h"
+#include "net/agents.h"
 #include "net/poller.h"
 #include "net/wifi.h"
+#include "ui/agents.h"
 #include "ui/pages.h"
 
 namespace {
@@ -70,7 +72,7 @@ void markChanged() {
 void saveIfSettled(uint32_t now) {
   if (!save_pending || now - changed_ms < SAVE_DELAY_MS) return;
   save_pending = false;
-  const uint8_t p = page == pages::Page::GRAPHS ? 1 : 0;
+  const uint8_t p = page == pages::Page::GRAPHS ? 1 : page == pages::Page::AGENTS ? 2 : 0;
   if (server != saved_server) {
     prefs.putUChar("server", (uint8_t)server);
     saved_server = (uint8_t)server;
@@ -115,11 +117,22 @@ void refreshView() {
   if (!CONFIG_PRESENT) snprintf(view.status, sizeof view.status, "no include/config.h");
 }
 
+AgentsView agents_view;
+char agents_sel[sizeof(Agent::key)] = "";  // agent shown full-screen; empty = the grid
+int agentsSel() { return agents_sel[0] ? agentIndex(agents_view, agents_sel) : -1; }
+
 pages::Settings settingsState() { return {poller::pollMs(), brightness_pct, theme_index, list_page, FW_VERSION}; }
 
 void redraw() {
   if (page == pages::Page::SETTINGS) {
     pages::settings(grid, settingsState());
+  } else if (page == pages::Page::AGENTS) {
+    char clock[sizeof view.clock];
+    net::clock(clock, sizeof clock);
+    agents::snapshot(agents_view);
+    const int sel = agentsSel();
+    if (sel < 0) agents_sel[0] = '\0';  // the agent went away: back to the grid
+    pages::agents(grid, agents_view, clock, sel);
   } else {
     refreshView();
     pages::draw(page, grid, view);
@@ -129,6 +142,7 @@ void redraw() {
 
 void openSettings() {
   back_to = page;
+  agents::setActive(false);
   page = pages::Page::SETTINGS;
   list_page = theme_index / pages::THEMES_PER_PAGE;
   redraw();
@@ -184,6 +198,7 @@ void onSettingsTap(int x, int y) {
       return;
     case pages::SettingsHit::DONE:
       page = back_to;
+      agents::setActive(page == pages::Page::AGENTS);
       return redraw();
     case pages::SettingsHit::NONE: return;
   }
@@ -201,10 +216,30 @@ void onTap(int x, int y) {
   LOGF("tap x=%d y=%d (col %d, row %d) on %s\n", x, y, x / 10, y / 24,
        page == pages::Page::SETTINGS ? "settings" : "dashboard");
   if (page == pages::Page::SETTINGS) return onSettingsTap(x, y);
-  if (pages::isSettingsCorner(x, y)) return openSettings();
+  // The detail view has a full-width BACK button where the settings corner is.
+  if (pages::isSettingsCorner(x, y) && !(page == pages::Page::AGENTS && agentsSel() >= 0)) return openSettings();
+  if (page == pages::Page::AGENTS) {
+    const AgentsHit h = agentsHit(x, y, agents_view, agentsSel());
+    if (h.kind == AgentsHit::OPEN) {
+      snprintf(agents_sel, sizeof agents_sel, "%s", agents_view.a[h.index].key);
+      agents::act(agents_sel, "show");  // the desktop follows: Orca switches to this agent
+    }
+    if (h.kind == AgentsHit::BACK) agents_sel[0] = '\0';
+    if (h.kind == AgentsHit::ACT) {
+      LOGF("  -> %s %s\n", h.action, agents_view.a[h.index].name);
+      agents::act(agents_view.a[h.index].key, h.action);
+    }
+    if (h.kind != AgentsHit::NAV) return redraw();
+    page = pages::Page::OVERVIEW;
+    agents::setActive(false);
+    markChanged();
+    return redraw();
+  }
   if (kServerCount > 1 && x < SCREEN_W / 3) return showServer(server - 1);
   if (kServerCount > 1 && x >= SCREEN_W * 2 / 3) return showServer(server + 1);
-  page = page == pages::Page::OVERVIEW ? pages::Page::GRAPHS : pages::Page::OVERVIEW;
+  page = page == pages::Page::OVERVIEW ? pages::Page::GRAPHS
+         : agents::enabled() ? pages::Page::AGENTS : pages::Page::OVERVIEW;  // graphs -> agents -> overview
+  agents::setActive(page == pages::Page::AGENTS);
   markChanged();
   redraw();
 }
@@ -289,8 +324,9 @@ void setup() {
   theme_index = theme::find(prefs.getString("theme", theme::DEFAULT_NAME).c_str());
   const uint32_t poll_ms = prefs.getUInt("poll_ms", POLL_MS);
   brightness_pct = prefs.getUChar("bright_pct", BRIGHTNESS_PCT);
-  saved_page = prefs.getUChar("page", 0) ? 1 : 0;
-  page = saved_page ? pages::Page::GRAPHS : pages::Page::OVERVIEW;
+  saved_page = prefs.getUChar("page", 0);
+  if (saved_page > 2 || (saved_page == 2 && !agents::enabled())) saved_page = 0;
+  page = saved_page == 2 ? pages::Page::AGENTS : saved_page ? pages::Page::GRAPHS : pages::Page::OVERVIEW;
   saved_server = prefs.getUChar("server", 0);
   server = saved_server % kServerCount;
 
@@ -316,6 +352,8 @@ void setup() {
   logMemory("after panel");
 
   poller::begin(kServers, kServerCount, server, poll_ms, CONNECT_MS, READ_MS);
+  agents::begin(CONNECT_MS, READ_MS);
+  agents::setActive(page == pages::Page::AGENTS);
 
   redraw();
   backlight::begin();  // after panel::begin(), see backlight.h
@@ -346,7 +384,7 @@ void loop() {
     last_rotate = now;
     showServer(server + 1);
   }
-  const uint32_t gen = poller::generation(server);
+  const uint32_t gen = page == pages::Page::AGENTS ? agents::generation() : poller::generation(server);
   if (page == pages::Page::SETTINGS) {
     // static screen: only redraws on touch
   } else if (gen != seen_gen || now - last_tick >= 1000) {

@@ -26,6 +26,9 @@ enum Attr : uint8_t {
   // 10–14. The bars are 3, 3 and 4 px wide, so a cell holds three samples
   // at full vertical pixel resolution (the TG sparkline, user request).
   ATTR_PIXBARS = 1 << 4,
+  // Sprite pixels (local addition): ch is not a codepoint but a 2x4 bitmap of
+  // 5x6 px blocks, bit (row * 2 + column), top-left first; fg indexes theme::SPRITE_RGB.
+  ATTR_SPRITE = 1 << 5,
 };
 constexpr uint8_t bigQuadrant(uint8_t attr) { return (attr >> 2) & 3; }
 constexpr uint8_t bigAttr(uint8_t quadrant) { return ATTR_BIG | (uint8_t)(quadrant << 2); }
@@ -67,6 +70,9 @@ class Grid {
   int big(int col, int row, const char* ascii, uint8_t fg);
 
   void fill(int col, int row, int count, uint32_t ch, uint8_t fg);
+
+  // Sets the background of cells already drawn (put/text reset it). Local addition.
+  void shade(int col, int row, int count, uint8_t bg);
 
   // Text dump for tests and golden files: one line per row. A 2× character
   // prints as its fullwidth form (U+FF01–FF5E) in its top-left cell, nothing

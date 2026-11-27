@@ -41,6 +41,15 @@ FAST_CODE void cell(const Cell& c, const theme::Theme& t, uint16_t* dst, int str
     return;
   }
 
+  if (c.attr & ATTR_SPRITE) {
+    const uint16_t fg = theme::SPRITE_RGB[c.fg % theme::SPRITE_COLOURS];
+    for (int y = 0; y < CELL_H; y++) {
+      uint16_t* p = dst + y * stride;
+      for (int x = 0; x < CELL_W; x++) p[x] = (c.ch >> (y / 6 * 2 + x / 5)) & 1 ? fg : bg;
+    }
+    return;
+  }
+
   // The 20-row glyph sits centred in the taller cell. Padding rows repeat the
   // glyph's first/last row: blank for text, but a continuous stroke for box
   // drawing (│ ┤ ├ …) and blocks, so frame lines and bars still join.

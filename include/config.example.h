@@ -31,3 +31,9 @@
 // IPs); on a network without internet, point this at a local NTP server.
 #define NTP_SERVERS { "pool.ntp.org", "time.cloudflare.com" }
 #define NTP_SYNC_H  12            // re-sync every N hours (1–168)
+
+// Agent grid (local addition): host running agent_grid.py and its token.
+// Leave the host empty to turn the agents page off.
+#define AGENTS_HOST  ""
+#define AGENTS_PORT  30003
+#define AGENTS_TOKEN ""
