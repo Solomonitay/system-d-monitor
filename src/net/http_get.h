@@ -20,6 +20,9 @@ struct Result {
   uint32_t ms = 0;       // total time
 };
 
+// A reply that closed before its Content-Length arrived is cut short: not a complete body.
+inline bool bodyShort(long content_length, size_t bytes) { return content_length >= 0 && (long)bytes < content_length; }
+
 using Sink = void (*)(const char* data, size_t len, void* ctx);
 
 Result get(const char* host, uint16_t port, const char* path, Sink sink, void* ctx,

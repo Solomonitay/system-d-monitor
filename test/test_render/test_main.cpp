@@ -11,6 +11,7 @@
 #include <sstream>
 #include <string>
 
+#include "net/http_get.h"
 #include "golden.h"
 #include "gfx/grid.h"
 #include "gfx/raster.h"
@@ -354,6 +355,7 @@ void test_agents_grid() {
   TEST_ASSERT_EQUAL(AgentsHit::NAV, agentsHit(240, 18 * 24 + 5, v).kind);
 
   // Detail: the command is readable and only the buttons act.
+  v.quiet = true;  // no tap result on the status line: the risky warning may show
   pages::agents(g, v, "3:04 PM", 0);
   check(g);
   d = g.dump();
@@ -362,27 +364,28 @@ void test_agents_grid() {
   TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "tidy up"));
   TEST_ASSERT_NOT_NULL(strstr(d.c_str(), " 12m  APPROVE? "));  // age beside the state label
   TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "RISKY COMMAND: tap twice to approve"));
-  TEST_ASSERT_EQUAL(theme::STATE_BAD, g.at(1, 7).fg);
-  TEST_ASSERT_EQUAL(theme::STATE_OK, g.at(5, 12).bg);
-  TEST_ASSERT_EQUAL(theme::STATE_BAD, g.at(40, 12).bg);
+  TEST_ASSERT_EQUAL(theme::STATE_BAD, g.at(1, 17).fg);  // the warning sits on the status row
+  TEST_ASSERT_EQUAL(theme::STATE_OK, g.at(5, 15).bg);
+  TEST_ASSERT_EQUAL(theme::STATE_BAD, g.at(40, 16).bg);
   TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(60, 4 * 24, v, 0).kind);
-  TEST_ASSERT_EQUAL_STRING("ok", agentsHit(60, 12 * 24, v, 0).action);
-  TEST_ASSERT_EQUAL_STRING("no", agentsHit(400, 12 * 24, v, 0).action);
-  TEST_ASSERT_EQUAL_STRING("stop", agentsHit(60, 12 * 24, v, 1).action);
-  TEST_ASSERT_EQUAL_STRING("go", agentsHit(60, 12 * 24, v, 3).action);
-  // Three choices sit 2x2; the gap row and the empty fourth slot are inert.
-  TEST_ASSERT_EQUAL_STRING("1", agentsHit(60, 9 * 24, v, 2).action);
-  TEST_ASSERT_EQUAL_STRING("2", agentsHit(400, 9 * 24, v, 2).action);
-  TEST_ASSERT_EQUAL_STRING("3", agentsHit(60, 13 * 24, v, 2).action);
-  TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(400, 13 * 24, v, 2).kind);
-  TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(60, 11 * 24, v, 2).kind);
+  TEST_ASSERT_EQUAL_STRING("ok", agentsHit(60, 15 * 24, v, 0).action);
+  TEST_ASSERT_EQUAL_STRING("no", agentsHit(400, 16 * 24, v, 0).action);
+  TEST_ASSERT_EQUAL_STRING("stop", agentsHit(60, 15 * 24, v, 1).action);
+  TEST_ASSERT_EQUAL_STRING("go", agentsHit(60, 16 * 24, v, 3).action);
+  // Three choices sit in one row of three; the gaps and everything off the two button rows are inert.
+  TEST_ASSERT_EQUAL_STRING("1", agentsHit(60, 15 * 24, v, 2).action);
+  TEST_ASSERT_EQUAL_STRING("2", agentsHit(240, 16 * 24, v, 2).action);
+  TEST_ASSERT_EQUAL_STRING("3", agentsHit(400, 15 * 24, v, 2).action);
+  TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(150, 15 * 24, v, 2).kind);
+  TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(60, 14 * 24, v, 2).kind);
   pages::agents(g, v, "3:04 PM", 2);
   check(g);
   TEST_ASSERT_NULL(strstr(g.dump().c_str(), "RISKY"));  // only a risky agent is warned about
-  TEST_ASSERT_EQUAL(theme::VALUE, g.at(5, 9).bg);
-  TEST_ASSERT_EQUAL(theme::STATE_BAD, g.at(40, 9).bg);
-  TEST_ASSERT_EQUAL(theme::STATE_OK, g.at(5, 13).bg);
-  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "Yes, a longer answer"));
+  TEST_ASSERT_EQUAL(theme::VALUE, g.at(5, 15).bg);
+  TEST_ASSERT_EQUAL(theme::STATE_BAD, g.at(20, 15).bg);
+  TEST_ASSERT_EQUAL(theme::STATE_OK, g.at(40, 16).bg);
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "Yes, a longer"));  // 13 letters fit a third button
+  TEST_ASSERT_NULL(strstr(g.dump().c_str(), "longer answer"));
   // Two long answers stack full-width in one letter size; the header carries a state label.
   AgentsView v2;
   parseAgents("ffff6666|Q|claude|api||5|No, exit;Yes, I accept|write the docs for the api|"
@@ -390,18 +393,16 @@ void test_agents_grid() {
               "and it will keep waiting here until somebody answers the question on the screen right now please\n", v2);
   pages::agents(g, v2, "3:04 PM", 0);
   check(g);
-  TEST_ASSERT_EQUAL(theme::STATE_BAD, g.at(40, 9).bg);
-  TEST_ASSERT_EQUAL(theme::STATE_OK, g.at(40, 13).bg);
-  TEST_ASSERT_TRUE(g.at(20, 9).attr & ATTR_BIG);
-  TEST_ASSERT_TRUE(g.at(20, 14).attr & ATTR_BIG);
-  TEST_ASSERT_FALSE(g.at(20, 8).attr & ATTR_BIG);   // one clear row above and below the letters
-  TEST_ASSERT_FALSE(g.at(20, 11).attr & ATTR_BIG);
-  TEST_ASSERT_EQUAL_STRING("1", agentsHit(400, 9 * 24, v2, 0).action);
-  TEST_ASSERT_EQUAL_STRING("2", agentsHit(60, 13 * 24, v2, 0).action);
+  TEST_ASSERT_EQUAL(theme::STATE_BAD, g.at(5, 15).bg);  // side by side now
+  TEST_ASSERT_EQUAL(theme::STATE_OK, g.at(40, 15).bg);
+  TEST_ASSERT_FALSE(g.at(35, 15).attr & ATTR_BIG);  // "Yes, I accept" is too long for 2x: both labels are bold
+  TEST_ASSERT_FALSE(g.at(10, 15).attr & ATTR_BIG);
+  TEST_ASSERT_EQUAL_STRING("1", agentsHit(60, 15 * 24, v2, 0).action);
+  TEST_ASSERT_EQUAL_STRING("2", agentsHit(400, 16 * 24, v2, 0).action);
   TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(44, 0).bg);
   d = g.dump();
   TEST_ASSERT_NOT_NULL(strstr(d.c_str(), " write the docs for the api "));
-  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "..."));
+  TEST_ASSERT_NULL(strstr(d.c_str(), "..."));  // 11 rows hold it all
   TEST_ASSERT_NULL(strstr(d.c_str(), "Permis \n"));
   TEST_ASSERT_EQUAL(AgentsHit::BACK, agentsHit(240, 18 * 24 + 1, v, 0).kind);
   TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(240, 17 * 24 + 1, v, 0).kind);
@@ -538,7 +539,7 @@ void test_agents_age_bulk_confirm() {
   TEST_ASSERT_EQUAL(-1, h.index);
   TEST_ASSERT_EQUAL_STRING("new", h.action);
   TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(300, 16 * 24 + 5, none).kind);
-  TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(60, 16 * 24 + 5, v, 0).kind);  // not on the detail page
+  TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(60, 17 * 24 + 5, v, 0).kind);  // not on the detail page
   pages::agents(g, v, "3:04 PM", 0);
   check(g);
   TEST_ASSERT_NULL(strstr(g.dump().c_str(), "+ NEW"));
@@ -546,15 +547,16 @@ void test_agents_age_bulk_confirm() {
   // Two taps: a safe approval sends at once, a risky one arms first.
   using T = AgentsTap;
   AgentsArm arm;
-  const AgentsHit ok0 = agentsHit(60, 12 * 24, q, 0);
+  const AgentsHit ok0 = agentsHit(60, 15 * 24, q, 0);
   TEST_ASSERT_EQUAL_STRING("ok", ok0.action);
   TEST_ASSERT_EQUAL(T::SEND, agentsConfirm(q, ok0, 1000, arm));
   TEST_ASSERT_FALSE(agentsArmed(arm, 1000));
+  q.quiet = true;
   pages::agents(g, q, "3:04 PM", 1);
   check(g);
   TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "RISKY COMMAND"));
-  const AgentsHit yes = agentsHit(60, 9 * 24, q, 1), always = agentsHit(400, 9 * 24, q, 1),
-                  no = agentsHit(60, 13 * 24, q, 1), miss = agentsHit(60, 4 * 24, q, 1);
+  const AgentsHit yes = agentsHit(60, 15 * 24, q, 1), always = agentsHit(240, 15 * 24, q, 1),
+                  no = agentsHit(400, 16 * 24, q, 1), miss = agentsHit(60, 4 * 24, q, 1);
   TEST_ASSERT_EQUAL_STRING("1", yes.action);
   TEST_ASSERT_EQUAL_STRING("2", always.action);
   TEST_ASSERT_EQUAL_STRING("3", no.action);
@@ -1024,6 +1026,468 @@ void test_agents_answer_flow() {
   TEST_ASSERT_TRUE(g.at(37, 19).ch == ' ' || g.at(37, 19).ch == 0);
 }
 
+void test_agents_text_parse() {
+  AgentText t;
+  {
+    std::string body = std::string("#|pages=3|p=1|w=46|h=11\nhello\n\nworld\n");
+    TEST_ASSERT_TRUE(parseText(body.c_str(), 1, t));
+    TEST_ASSERT_EQUAL_UINT8(t.state, AgentText::READY);
+    TEST_ASSERT_EQUAL(3, t.pages);
+    TEST_ASSERT_EQUAL(1, t.page);
+    TEST_ASSERT_EQUAL(3, t.n);
+    TEST_ASSERT_EQUAL_STRING("hello", t.line[0]);
+    TEST_ASSERT_EQUAL_STRING("", t.line[1]);
+    TEST_ASSERT_EQUAL_STRING("world", t.line[2]);
+  }
+  {  // exactly 11 lines parses; 12 lines leaves t untouched
+    AgentText a, b;
+    std::string ok, full;
+    for (int i = 0; i < 11; i++) ok += "l" + std::to_string(i) + "\n";
+    ok.insert(0, "#|pages=3|p=1|w=46|h=11\n");
+    full = ok;
+    full += "l11\n";
+    TEST_ASSERT_TRUE(parseText(ok.c_str(), 1, a));
+    TEST_ASSERT_EQUAL(11, a.n);
+    TEST_ASSERT_FALSE(parseText(full.c_str(), 1, b));
+    TEST_ASSERT_EQUAL_UINT8(b.state, AgentText::NONE);
+    TEST_ASSERT_EQUAL(0, b.n);
+  }
+  {  // 46 chars fits, 47 does not
+    AgentText a, b;
+    std::string ok = "#|pages=3|p=1|w=46|h=11\n";
+    for (int i = 0; i < 46; i++) ok += 'x';
+    TEST_ASSERT_TRUE(parseText(ok.c_str(), 1, a));
+    std::string bad = ok;
+    bad += 'x';
+    TEST_ASSERT_FALSE(parseText(bad.c_str(), 1, b));
+  }
+  {  // meta problems
+    AgentText a;
+    TEST_ASSERT_FALSE(parseText("hello\nworld\n", 1, a));
+    TEST_ASSERT_FALSE(parseText("#|pages=3|p=0|w=46|h=11\nline\n", 1, a));
+    TEST_ASSERT_FALSE(parseText("#|pages=3|p=1|w=40|h=11\nline\n", 1, a));
+    TEST_ASSERT_FALSE(parseText("#|pages=3|p=1|w=46|h=10\nline\n", 1, a));
+    TEST_ASSERT_FALSE(parseText("#|pages=0|p=0|w=46|h=11\nline\n", 0, a));
+    TEST_ASSERT_FALSE(parseText("#|pages=33|p=0|w=46|h=11\nline\n", 0, a));
+    TEST_ASSERT_TRUE(parseText("#|pages=32|p=31|w=46|h=11\nline\n", 31, a));
+    TEST_ASSERT_FALSE(parseText("#|pages=3|p=3|w=46|h=11\nline\n", 3, a));
+  }
+  {  // zero-line body
+    AgentText a;
+    TEST_ASSERT_TRUE(parseText("#|pages=1|p=0|w=46|h=11\n", 0, a));
+    TEST_ASSERT_EQUAL(0, a.n);
+  }
+  {  // control char becomes '?'
+    AgentText a;
+    std::string body = std::string("#|pages=3|p=1|w=46|h=11\nh\x01llo\n");
+    TEST_ASSERT_TRUE(parseText(body.c_str(), 1, a));
+    TEST_ASSERT_EQUAL_STRING("h?llo", a.line[0]);
+  }
+  {  // agentsTextError
+    char out[28];
+    agentsTextError("request changed\n", out, sizeof(out));
+    TEST_ASSERT_EQUAL_STRING("request changed", out);
+    agentsTextError("", out, sizeof(out));
+    TEST_ASSERT_EQUAL_STRING("text unavailable", out);
+    agentsTextError("bad\x01line\n", out, sizeof(out));
+    TEST_ASSERT_EQUAL_STRING("text unavailable", out);
+  }
+}
+
+void test_agents_presets_parse() {
+  AgentPresets p;
+  TEST_ASSERT_EQUAL(2, parsePresets("1|Claude\n2|Codex x\n", p));
+  TEST_ASSERT_EQUAL(1, p.p[0].idx);
+  TEST_ASSERT_EQUAL_STRING("Claude", p.p[0].label);
+  TEST_ASSERT_EQUAL(2, p.p[1].idx);
+  TEST_ASSERT_EQUAL_STRING("Codex x", p.p[1].label);
+  {  // label length boundary: 10 kept, 11 skipped
+    AgentPresets a, b;
+    std::string ten = "1|" + std::string(10, 'a') + "\n";
+    std::string eleven = "1|" + std::string(11, 'a') + "\n";
+    TEST_ASSERT_EQUAL(1, parsePresets(ten.c_str(), a));
+    TEST_ASSERT_EQUAL(0, parsePresets(eleven.c_str(), b));
+  }
+  {  // malformed lines skipped, valid ones kept
+    AgentPresets a;
+    TEST_ASSERT_EQUAL(1, parsePresets("x\n9|bad\n0|bad\n3|\n|nolabel\n4noBar\n5|ok\n", a));
+    TEST_ASSERT_EQUAL(1, a.n);
+    TEST_ASSERT_EQUAL(5, a.p[0].idx);
+    TEST_ASSERT_EQUAL_STRING("ok", a.p[0].label);
+  }
+  {  // ninth line ignored
+    AgentPresets a;
+    std::string body;
+    for (char c = 'a'; c <= 'h'; c++) body += std::to_string(c - 'a' + 1) + "|" + std::string(1, c) + "\n";
+    body += "1|i\n2|j\n";
+    TEST_ASSERT_EQUAL(8, parsePresets(body.c_str(), a));
+    TEST_ASSERT_EQUAL(8, a.n);
+    TEST_ASSERT_EQUAL(8, a.p[7].idx);
+  }
+  {  // empty body
+    AgentPresets a;
+    TEST_ASSERT_EQUAL(0, parsePresets("", a));
+    TEST_ASSERT_EQUAL(0, a.n);
+  }
+  {  // control char in label skipped
+    AgentPresets a;
+    TEST_ASSERT_EQUAL(0, parsePresets("1|h\x01\n", a));
+  }
+}
+
+// Detail page: button rows, paged text, read-to-the-end approvals, risky warning, presets (local addition).
+void test_agents_detail_layout() {
+  auto check = [](const Grid& g) {
+    std::istringstream in(g.dump());
+    std::string line;
+    int rows = 0;
+    while (std::getline(in, line)) { TEST_ASSERT_EQUAL(GRID_COLS, displayCols(line)); rows++; }
+    TEST_ASSERT_EQUAL(GRID_ROWS, rows);
+  };
+  Grid g;
+  const auto px = [](int col) { return col * 10 + 5; };
+  const auto py = [](int row) { return row * 24 + 5; };
+  const auto hitAt = [&](const AgentsView& v, int col, int row) { return agentsHit(px(col), py(row), v, 0); };
+  // Buttons are in rows 15-16 for 1..4 answers: boxes, letter size per group, label cut.
+  struct { const char* line; int n; int cols[4][2]; bool big; } cases[] = {
+      {"k1|Q|pi|a||5|Continue|t|x\n", 1, {{1, 46}}, true},
+      {"k1|Q|pi|a||5|Yes;No|t|x\n", 2, {{1, 22}, {25, 46}}, true},
+      {"k1|Q|pi|a||5|Yes, I accept;No|t|x\n", 2, {{1, 22}, {25, 46}}, false},
+      {"k1|Q|pi|a||5|One;Two;Three|t|x\n", 3, {{1, 14}, {17, 30}, {33, 46}}, true},
+      {"k1|Q|pi|a||5|One;Two;Three-ish|t|x\n", 3, {{1, 14}, {17, 30}, {33, 46}}, false},
+      {"k1|Q|pi|a||5|Aaaa;Bbbb;Cccc;Dddd|t|x\n", 4, {{1, 10}, {13, 22}, {25, 34}, {37, 46}}, true},
+      {"k1|Q|pi|a||5|Aaaa;Bbbb;Cccc;Ddddd|t|x\n", 4, {{1, 10}, {13, 22}, {25, 34}, {37, 46}}, false},
+  };
+  for (const auto& c : cases) {
+    AgentsView v;
+    parseAgents(c.line, v);
+    if (c.n == 1) v.a[0].nchoice = 1, snprintf(v.a[0].choices[0], 22, "Continue");  // one answer on offer
+    TEST_ASSERT_EQUAL(c.n, v.a[0].nchoice);
+    pages::agents(g, v, "", 0);
+    check(g);
+    for (int i = 0; i < c.n; i++) {
+      char act[2] = {(char)('1' + i), 0};
+      for (int row = 15; row <= 16; row++) {
+        TEST_ASSERT_EQUAL_STRING(act, hitAt(v, c.cols[i][0], row).action);
+        TEST_ASSERT_EQUAL_STRING(act, hitAt(v, c.cols[i][1], row).action);
+      }
+      TEST_ASSERT_EQUAL(AgentsHit::NONE, hitAt(v, c.cols[i][0] - 1, 15).kind);  // before the button: the gap or margin
+      TEST_ASSERT_EQUAL(AgentsHit::NONE, hitAt(v, c.cols[i][1] + 1, 16).kind);
+      TEST_ASSERT_EQUAL(AgentsHit::NONE, hitAt(v, c.cols[i][0] + 1, 14).kind);  // text above, status below
+      TEST_ASSERT_EQUAL(AgentsHit::NONE, hitAt(v, c.cols[i][0] + 1, 17).kind);
+      bool any_big = false;
+      for (int col = c.cols[i][0]; col <= c.cols[i][1]; col++) any_big |= (g.at(col, 15).attr & ATTR_BIG) != 0;
+      TEST_ASSERT_EQUAL_MESSAGE(c.big, any_big, c.line);
+    }
+  }
+  // A label too long for its button is cut with no ellipsis: three buttons keep 13 bold letters, four keep 9.
+  AgentsView v3;
+  parseAgents("k1|Q|pi|a||5|Yes, a longer answer;No;Maybe|t|x\n", v3);
+  pages::agents(g, v3, "", 0);
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "Yes, a longer"));
+  TEST_ASSERT_NULL(strstr(g.dump().c_str(), "Yes, a longer a"));
+  AgentsView v4;
+  parseAgents("k1|Q|pi|a||5|Abcdefghijkl;B;C;D|t|x\n", v4);
+  pages::agents(g, v4, "", 0);
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "Abcdefghi"));
+  TEST_ASSERT_NULL(strstr(g.dump().c_str(), "Abcdefghij"));
+
+  // An agent whose text fits: the task in the label colour on rows 2-3, the wrapped text follows.
+  AgentsView f;
+  parseAgents("k1|B|pi|a||5||do the task|run this command now\n", f);
+  pages::agents(g, f, "", 0);
+  TEST_ASSERT_EQUAL(theme::LABEL, g.at(1, 2).fg);
+  TEST_ASSERT_EQUAL('r', g.at(1, 3).ch);
+  TEST_ASSERT_EQUAL(theme::VALUE, g.at(1, 3).fg);
+  TEST_ASSERT_NULL(strstr(g.dump().c_str(), "page "));  // no pager without flag M
+
+  // Flag M: paged text in rows 2-12 as given, the pager in rows 13-14 only with several pages.
+  AgentsView m;
+  parseAgents("mmmm0001|B|claude|big|MX|5|Yes;No|the task|a short text\n", m);
+  TEST_ASSERT_TRUE(m.a[0].more);
+  pages::agents(g, m, "", 0);  // nothing fetched yet
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "loading..."));
+  TEST_ASSERT_NULL(strstr(g.dump().c_str(), "the task"));
+  snprintf(m.text.key, sizeof m.text.key, "mmmm0001");
+  m.text.state = AgentText::READY;
+  m.text.pages = 3, m.text.page = 0, m.text.n = 2;
+  snprintf(m.text.line[0], sizeof m.text.line[0], "first line of text");
+  snprintf(m.text.line[1], sizeof m.text.line[1], "  indented, kept as given");
+  pages::agents(g, m, "", 0);
+  check(g);
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), " first line of text"));
+  TEST_ASSERT_EQUAL(theme::VALUE, g.at(1, 2).fg);
+  TEST_ASSERT_EQUAL(' ', g.at(1, 3).ch);
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "page 1/3"));
+  TEST_ASSERT_TRUE(g.at(7, 13).attr & ATTR_BIG);  // "<" drawn two rows tall
+  TEST_ASSERT_EQUAL(theme::DIM, g.at(7, 13).fg);  // at the first page it is dead
+  TEST_ASSERT_EQUAL(theme::TITLE, g.at(39, 13).fg);
+  TEST_ASSERT_EQUAL(AgentsHit::TEXT, hitAt(m, 0, 13).kind);
+  TEST_ASSERT_EQUAL(-1, hitAt(m, 0, 13).index);
+  TEST_ASSERT_EQUAL(-1, hitAt(m, 15, 14).index);  // left third: 16 columns wide
+  TEST_ASSERT_EQUAL(AgentsHit::NONE, hitAt(m, 16, 13).kind);
+  TEST_ASSERT_EQUAL(AgentsHit::NONE, hitAt(m, 31, 14).kind);
+  TEST_ASSERT_EQUAL(1, hitAt(m, 32, 13).index);
+  TEST_ASSERT_EQUAL(1, hitAt(m, 47, 14).index);
+  TEST_ASSERT_EQUAL(AgentsHit::NONE, hitAt(m, 0, 12).kind);  // text above: nothing to tap
+  m.text.pages = 1;  // one page: rows 13-14 are blank margin and inert
+  pages::agents(g, m, "", 0);
+  TEST_ASSERT_NULL(strstr(g.dump().c_str(), "page 1/1"));
+  TEST_ASSERT_EQUAL(AgentsHit::NONE, hitAt(m, 0, 13).kind);
+  m.text.pages = 3;
+  // Lines fetched for another key are never drawn; a failed fetch shows its reason.
+  snprintf(m.text.key, sizeof m.text.key, "other");
+  pages::agents(g, m, "", 0);
+  TEST_ASSERT_NULL(strstr(g.dump().c_str(), "first line"));
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "loading..."));
+  TEST_ASSERT_EQUAL(AgentsHit::NONE, hitAt(m, 0, 13).kind);  // and no pager for it
+  snprintf(m.text.key, sizeof m.text.key, "mmmm0001");
+  m.text.state = AgentText::FAILED;
+  snprintf(m.text.err, sizeof m.text.err, "unavailable now");
+  pages::agents(g, m, "", 0);
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "unavailable now"));
+  TEST_ASSERT_NULL(strstr(g.dump().c_str(), "first line"));
+  m.text.state = AgentText::READY;
+
+  // The pager never wraps.
+  TEST_ASSERT_EQUAL(0, agentsTextPage(0, 5, -1));
+  TEST_ASSERT_EQUAL(1, agentsTextPage(0, 5, 1));
+  TEST_ASSERT_EQUAL(3, agentsTextPage(2, 5, 1));
+  TEST_ASSERT_EQUAL(4, agentsTextPage(4, 5, 1));
+  TEST_ASSERT_EQUAL(3, agentsTextPage(4, 5, -1));
+
+  // Approving waits for every page; a new key starts over; No never waits.
+  AgentsRead r;
+  TEST_ASSERT_FALSE(agentsMayApprove(r, "mmmm0001", 3));
+  agentsMarkRead(r, "mmmm0001", 0);
+  agentsMarkRead(r, "mmmm0001", 1);
+  TEST_ASSERT_FALSE(agentsMayApprove(r, "mmmm0001", 3));
+  agentsMarkRead(r, "mmmm0001", -1);  // following the key marks nothing
+  TEST_ASSERT_FALSE(agentsMayApprove(r, "mmmm0001", 3));
+  agentsMarkRead(r, "mmmm0001", 2);
+  TEST_ASSERT_TRUE(agentsMayApprove(r, "mmmm0001", 3));
+  TEST_ASSERT_FALSE(agentsMayApprove(r, "mmmm0001", 4));  // more pages than seen
+  TEST_ASSERT_FALSE(agentsMayApprove(r, "mmmm0001", 0));  // length unknown
+  TEST_ASSERT_FALSE(agentsMayApprove(r, "mmmm0002", 3));  // other key
+  agentsMarkRead(r, "mmmm0002", 0);                        // key change: starts over
+  TEST_ASSERT_FALSE(agentsMayApprove(r, "mmmm0001", 3));
+  TEST_ASSERT_FALSE(agentsMayApprove(r, "mmmm0002", 3));
+  AgentsRead big;
+  for (int p = 0; p < AGENT_TEXT_PAGES; p++) agentsMarkRead(big, "k", p);
+  TEST_ASSERT_TRUE(agentsMayApprove(big, "k", AGENT_TEXT_PAGES));
+
+  pages::agents(g, m, "", 0);  // before the last page: Yes dimmed, No normal
+  check(g);
+  TEST_ASSERT_EQUAL(theme::DIM, g.at(5, 15).bg);
+  TEST_ASSERT_EQUAL(theme::STATE_BAD, g.at(40, 15).bg);
+  AgentsHit yes = hitAt(m, 5, 15), no = hitAt(m, 40, 16);
+  TEST_ASSERT_EQUAL(AgentsHit::LOCKED, yes.kind);
+  TEST_ASSERT_EQUAL(AgentsHit::ACT, no.kind);
+  TEST_ASSERT_EQUAL_STRING("2", no.action);
+  AgentsArm arm;
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, agentsConfirm(m, yes, 1000, arm));
+  TEST_ASSERT_FALSE(agentsArmed(arm, 1000));  // a locked tap does not arm
+  TEST_ASSERT_EQUAL(AgentsTap::SEND, agentsConfirm(m, no, 1100, arm));
+  AgentsView okm;  // an agent with no choices: OK is locked, NO is not
+  parseAgents("mmmm0003|B|claude|plain|M|5|||x\n", okm);
+  pages::agents(g, okm, "", 0);
+  TEST_ASSERT_EQUAL(AgentsHit::LOCKED, hitAt(okm, 5, 15).kind);
+  TEST_ASSERT_EQUAL_STRING("no", hitAt(okm, 40, 15).action);
+  m.read = r = AgentsRead{};
+  for (int p = 0; p < 3; p++) agentsMarkRead(m.read, "mmmm0001", p);  // all pages shown
+  pages::agents(g, m, "", 0);
+  TEST_ASSERT_EQUAL(theme::STATE_OK, g.at(5, 15).bg);
+  yes = hitAt(m, 5, 15);
+  TEST_ASSERT_EQUAL(AgentsHit::ACT, yes.kind);  // risky: still two taps
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, agentsConfirm(m, yes, 2000, arm));
+  TEST_ASSERT_EQUAL(AgentsTap::CONFIRMED, agentsConfirm(m, yes, 3000, arm));
+
+  // The risky warning takes the status row only while nothing else is on it.
+  m.quiet = false;
+  snprintf(m.status, sizeof m.status, "sent");
+  pages::agents(g, m, "", 0);
+  TEST_ASSERT_NULL(strstr(g.dump().c_str(), "RISKY"));
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "sent"));
+  m.quiet = true;
+  pages::agents(g, m, "", 0);
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "RISKY COMMAND: tap twice to approve"));
+  TEST_ASSERT_EQUAL(theme::STATE_BAD, g.at(1, 17).fg);
+  AgentsView qv;
+  TEST_ASSERT_FALSE(agentsQuiet(qv, 1000));  // "connecting"
+  qv.status[0] = '\0';
+  TEST_ASSERT_TRUE(agentsQuiet(qv, 1000));
+  snprintf(qv.status, sizeof qv.status, "sent");
+  qv.status_ms = 1000;
+  TEST_ASSERT_FALSE(agentsQuiet(qv, 1000 + AGENTS_RESULT_MS));
+  TEST_ASSERT_TRUE(agentsQuiet(qv, 1001 + AGENTS_RESULT_MS));
+
+  // An answer always goes before a text fetch.
+  TEST_ASSERT_TRUE(agentsNextReq(true, true) == AgentsReq::ANSWER);
+  TEST_ASSERT_TRUE(agentsNextReq(true, false) == AgentsReq::ANSWER);
+  TEST_ASSERT_TRUE(agentsNextReq(false, true) == AgentsReq::TEXT);
+  TEST_ASSERT_TRUE(agentsNextReq(false, false) == AgentsReq::NONE);
+}
+
+// + NEW: without presets it still launches the default; with them it opens the preset page.
+void test_agents_presets_page() {
+  auto check = [](const Grid& g) {
+    std::istringstream in(g.dump());
+    std::string line;
+    int rows = 0;
+    while (std::getline(in, line)) { TEST_ASSERT_EQUAL(GRID_COLS, displayCols(line)); rows++; }
+    TEST_ASSERT_EQUAL(GRID_ROWS, rows);
+  };
+  Grid g;
+  AgentsView v;
+  parseAgents("aaaa1111|W|pi|a||5|||x\n", v);
+  AgentsHit h = agentsHit(60, 16 * 24 + 5, v);
+  TEST_ASSERT_EQUAL(AgentsHit::ACT, h.kind);
+  TEST_ASSERT_EQUAL_STRING("new", h.action);
+  AgentsArm arm;
+  TEST_ASSERT_EQUAL(AgentsTap::SEND, agentsConfirm(v, h, 1000, arm));  // plain new, sent at once
+  parsePresets("1|Claude\n2|Codex\n3|Pi\n4|Omp\n5|Cursor\n6|Hermes\n7|Opencode\n8|Review\n", v.presets);
+  for (int n : {1, 5, 8}) {
+    v.presets.n = (uint8_t)n;
+    h = agentsHit(60, 16 * 24 + 5, v);
+    TEST_ASSERT_EQUAL(AgentsHit::PRESETS, h.kind);
+    TEST_ASSERT_EQUAL(AgentsTap::HOLD, agentsConfirm(v, h, 1000, arm));
+    TEST_ASSERT_EQUAL_STRING("stopall", agentsHit(300, 16 * 24 + 5, v).action);  // the rest of the strip is unchanged
+    pages::agents(g, v, "", -1, 0, true);
+    check(g);
+    TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "START A NEW AGENT"));
+    TEST_ASSERT_NULL(strstr(g.dump().c_str(), "+ NEW"));
+    TEST_ASSERT_EQUAL(AgentsHit::BACK, agentsPresetHit(240, 18 * 24 + 1, v).kind);
+    TEST_ASSERT_EQUAL(AgentsHit::BACK, agentsPresetHit(5, 19 * 24 + 20, v).kind);
+    TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsPresetHit(240, 17 * 24 + 1, v).kind);
+    for (int i = 0; i < 8; i++) {  // two columns, two rows each, every 3 rows; the gaps are inert
+      const int col = i % 2 ? 25 : 1, row = 2 + i / 2 * 3;
+      const AgentsHit p = agentsPresetHit(col * 10 + 5, row * 24 + 30, v);  // second row of the button
+      TEST_ASSERT_EQUAL(i < n ? AgentsHit::PRESET : AgentsHit::NONE, p.kind);
+      if (i < n) {
+        TEST_ASSERT_EQUAL(i + 1, p.index);
+        TEST_ASSERT_EQUAL(theme::VALUE, g.at(col + 2, row).bg);
+        TEST_ASSERT_TRUE(g.at(col + 11, row).attr & ATTR_BIG);  // large letters
+        TEST_ASSERT_EQUAL(AgentsHit::PRESET, agentsPresetHit((col + 21) * 10, row * 24, v).kind);  // last column
+      }
+      TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsPresetHit(col * 10 + 5, (row + 2) * 24 + 5, v).kind);  // gap rows
+    }
+    TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsPresetHit(235, 2 * 24 + 5, v).kind);  // gap column
+  }
+  TEST_ASSERT_EQUAL(8, agentsPresetHit(400, 11 * 24 + 5, v).index);
+  for (int row = 14; row <= 17; row++)  // rows 14-17 (where + NEW sits on the grid) launch nothing
+    for (int col = 0; col < GRID_COLS; col++)
+      TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsPresetHit(col * 10 + 5, row * 24 + 5, v).kind);
+}
+
+// Truncated tap replies, quiet shows, and the open-guard: bodyShort,
+// agentsShowQuiet, the RISKY line only while the tile's status is quiet,
+// and agentsTapTooEarly right after opening a preset.
+void test_agents_truncation_show_guard() {
+  TEST_ASSERT_FALSE(http::bodyShort(-1, 5));   // no Content-Length: a close is not a truncation
+  TEST_ASSERT_FALSE(http::bodyShort(10, 10));  // read to the end
+  TEST_ASSERT_TRUE(http::bodyShort(10, 9));    // one byte short
+  TEST_ASSERT_FALSE(http::bodyShort(0, 0));    // empty body, empty read
+  TEST_ASSERT_TRUE(http::bodyShort(100, 0));   // nothing read of a 100-byte body
+
+  TEST_ASSERT_TRUE(agentsShowQuiet(true, true));
+  TEST_ASSERT_FALSE(agentsShowQuiet(true, false));
+  TEST_ASSERT_FALSE(agentsShowQuiet(false, true));
+
+  AgentsView v;
+  parseAgents("rrrr0001|B|claude|danger|X|5|||sudo x\n", v);
+  v.status[0] = '\0';
+  v.quiet = agentsQuiet(v, 1000);
+  TEST_ASSERT_TRUE(v.quiet);
+  Grid g;
+  pages::agents(g, v, "", 0);
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "RISKY COMMAND: tap twice to approve"));
+  snprintf(v.status, sizeof v.status, "tap failed");
+  v.status_ms = 1000;
+  v.quiet = agentsQuiet(v, 2000);
+  TEST_ASSERT_FALSE(v.quiet);
+  pages::agents(g, v, "", 0);
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "tap failed"));
+  TEST_ASSERT_NULL(strstr(g.dump().c_str(), "RISKY"));
+
+  TEST_ASSERT_TRUE(agentsTapTooEarly(10100, 10100, 10000, false));  // 100 ms after opening
+  TEST_ASSERT_TRUE(agentsTapTooEarly(10499, 10499, 10000, false));
+  TEST_ASSERT_FALSE(agentsTapTooEarly(10500, 10500, 10000, false));
+}
+
+// Cut labels never send on the first tap; a failed text page is retried by tapping the text area.
+void test_agents_cut_label_and_retry() {
+  Grid g;
+  const auto hitAt = [](const AgentsView& v, int col, int row) { return agentsHit(col * 10 + 5, row * 24 + 5, v, 0); };
+  AgentsView v;
+  parseAgents("kkkk0001|Q|claude|a||5|Yes;Yes, and don't ask again for npm;Yes, and always allow in repo;"
+              "No, and tell Claude what to do|t|run npm\n", v);
+  TEST_ASSERT_EQUAL(4, v.a[0].nchoice);
+  const AgentsHit h1 = hitAt(v, 5, 15), h2 = hitAt(v, 17, 15), h4 = hitAt(v, 40, 16);
+  TEST_ASSERT_NULL(agentsCutLabel(v.a[0], "1"));  // "Yes" fits
+  TEST_ASSERT_EQUAL_STRING("Yes, and don't ask ag", agentsCutLabel(v.a[0], "2"));
+  TEST_ASSERT_EQUAL_STRING("No, and tell Claude w", agentsCutLabel(v.a[0], "4"));
+  AgentsArm arm;
+  TEST_ASSERT_EQUAL(AgentsTap::SEND, agentsConfirm(v, h1, 1000, arm));  // uncut: at once
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, agentsConfirm(v, h2, 2000, arm));  // cut: arms, sends nothing
+  char st[48];
+  agentsArmStatus(arm, st, sizeof st);
+  TEST_ASSERT_EQUAL_STRING("tap again: Yes, and don't ask ag", st);
+  TEST_ASSERT_TRUE(strlen(st) <= 46);
+  v.prompt = true;
+  snprintf(v.status, sizeof v.status, "%s", st);
+  pages::agents(g, v, "", 0);
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "tap again: Yes, and don't ask ag"));
+  TEST_ASSERT_EQUAL(theme::VALUE, g.at(1, 17).fg);
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, agentsConfirm(v, h2, 2100, arm));       // bounce: still waiting
+  TEST_ASSERT_EQUAL(AgentsTap::SEND, agentsConfirm(v, h2, 2500, arm));       // second tap sends (not risky: no x=1)
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, agentsConfirm(v, h2, 3000, arm));
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, agentsConfirm(v, h4, 3500, arm));       // another button in between: arms that one
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, agentsConfirm(v, h2, 4000, arm));       // so h2 starts over
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, agentsConfirm(v, h2, 4000 + AGENTS_CONFIRM_MS + 1, arm));  // too late
+  TEST_ASSERT_EQUAL(AgentsTap::SEND, agentsConfirm(v, h2, 4000 + AGENTS_CONFIRM_MS + 600, arm));
+  // A declining cut label is held as well; a bulk or uncut button is unchanged.
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, agentsConfirm(v, h4, 9000, arm));
+  TEST_ASSERT_EQUAL(AgentsTap::SEND, agentsConfirm(v, h4, 9500, arm));
+  // Risky + cut approving: exactly two taps, the second confirmed.
+  AgentsView r;
+  parseAgents("kkkk0002|B|claude|b|X|5|Yes;Yes, and don't ask again for npm;No|t|sudo x\n", r);
+  const AgentsHit rh = hitAt(r, 17, 15);
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, agentsConfirm(r, rh, 1000, arm));
+  agentsArmStatus(arm, st, sizeof st);
+  TEST_ASSERT_NOT_NULL(strstr(st, "tap again: Yes, and don't"));
+  TEST_ASSERT_EQUAL(AgentsTap::CONFIRMED, agentsConfirm(r, rh, 2000, arm));
+  // Risky and uncut keeps its old prompt.
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, agentsConfirm(r, hitAt(r, 1, 15), 5000, arm));
+  agentsArmStatus(arm, st, sizeof st);
+  TEST_ASSERT_EQUAL_STRING("tap again to confirm", st);
+  // A cut label on a locked M button stays locked.
+  AgentsView m;
+  parseAgents("kkkk0003|B|claude|c|M|5|Yes;Yes, and don't ask again for npm;No|t|x\n", m);
+  snprintf(m.text.key, sizeof m.text.key, "kkkk0003");
+  m.text.state = AgentText::READY, m.text.pages = 2, m.text.n = 0;
+  TEST_ASSERT_EQUAL(AgentsHit::LOCKED, hitAt(m, 17, 15).kind);
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, agentsConfirm(m, hitAt(m, 17, 15), 1000, arm));
+  TEST_ASSERT_FALSE(agentsArmed(arm, 1000));
+
+  // Retry: tapping the text area re-fetches a failed page only.
+  AgentsView t;
+  parseAgents("kkkk0003|B|claude|c|M|5|Yes;No|t|x\n", t);
+  snprintf(t.text.key, sizeof t.text.key, "kkkk0003");
+  t.text.pages = 2;
+  t.text.state = AgentText::FAILED;
+  for (int row : {2, 7, 12}) TEST_ASSERT_EQUAL(AgentsHit::RETRY, hitAt(t, 20, row).kind);
+  TEST_ASSERT_EQUAL(AgentsHit::NONE, hitAt(t, 20, 1).kind);
+  TEST_ASSERT_EQUAL(AgentsHit::TEXT, hitAt(t, 1, 13).kind);  // the pager stays
+  TEST_ASSERT_EQUAL(AgentsHit::LOCKED, hitAt(t, 5, 15).kind);  // approving stays locked
+  t.text.state = AgentText::READY;
+  TEST_ASSERT_EQUAL(AgentsHit::NONE, hitAt(t, 20, 7).kind);
+  t.text.state = AgentText::LOADING;
+  TEST_ASSERT_EQUAL(AgentsHit::NONE, hitAt(t, 20, 7).kind);
+  t.text.state = AgentText::FAILED;
+  snprintf(t.text.key, sizeof t.text.key, "other");  // an error for another tile is not this one's
+  TEST_ASSERT_EQUAL(AgentsHit::NONE, hitAt(t, 20, 7).kind);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_overview_matches_golden);
@@ -1048,5 +1512,11 @@ int main() {
   RUN_TEST(test_agents_answer_flow);
   RUN_TEST(test_sprite_palette);
   RUN_TEST(test_night_brightness);
+  RUN_TEST(test_agents_text_parse);
+  RUN_TEST(test_agents_presets_parse);
+  RUN_TEST(test_agents_detail_layout);
+  RUN_TEST(test_agents_presets_page);
+  RUN_TEST(test_agents_truncation_show_guard);
+  RUN_TEST(test_agents_cut_label_and_retry);
   return UNITY_END();
 }

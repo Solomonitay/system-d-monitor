@@ -117,6 +117,7 @@ Result get(const char* host, uint16_t port, const char* path, Sink sink, void* c
     delay(1);
   }
   if (r.err == Err::OK && (int32_t)(hard - millis()) <= 0) r.err = Err::TIMEOUT;
+  if (r.err == Err::OK && bodyShort(content_length, r.bytes)) r.err = Err::BAD_RESPONSE;  // closed early
   c.stop();
   if (r.status != 200) r.err = Err::STATUS;  // a read problem in an error body does not change what the reply was
   r.ms = millis() - t0;

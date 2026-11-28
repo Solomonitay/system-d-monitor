@@ -17,6 +17,7 @@ struct Agent {
   char name[20];
   bool risky;      // this approval is risky: approving takes two taps
   bool remote;     // flag P: it lives on the laptop, not on the Spark
+  bool more;       // flag M: its text is longer than the field below; the full text is paged via /text
   uint32_t age_s;  // seconds in the current state
   char choices[4][22];  // answers it is offering (a menu, or replies to its question)
   uint8_t nchoice;
@@ -24,16 +25,57 @@ struct Agent {
   char text[188];  // pending command, or a one-line summary of what it is doing or needs
 };
 
+// Paged full text of the open agent (flag M), laid out by the bridge: 46 columns x 11 rows per page.
+constexpr int AGENT_TEXT_W = 46, AGENT_TEXT_H = 11, AGENT_TEXT_PAGES = 32;
+struct AgentText {
+  enum State : uint8_t { NONE, LOADING, READY, FAILED } state = NONE;
+  char key[sizeof(Agent::key)] = "";  // the tile these lines were fetched for; never draw them for another
+  int page = 0, pages = 0;            // page shown (or being fetched) of `pages`; 0 = not known yet
+  uint8_t n = 0;                      // lines on this page
+  char line[AGENT_TEXT_H][AGENT_TEXT_W + 1] = {};
+  char err[28] = "";                  // why FAILED
+};
+// Parses a /text reply for the page asked: "#|pages=N|p=P|w=46|h=11" then at most 11 lines of at most 46
+// printable characters (blank ones count). Worst case 16 lines x 61 bytes + the meta line, all well within
+// the bridge reply buffer. false (and `t` untouched) for anything else; fills pages/page/n/line, state READY.
+bool parseText(const char* body, int page, AgentText& t);
+void agentsTextError(const char* body, char* out, size_t len);  // the bridge's short reason, else "text unavailable"
+int agentsTextPage(int page, int pages, int dir);                // page after an arrow (dir -1/+1): never wraps
+// Pages the user has had on screen for the open agent: approving waits until all of them were.
+struct AgentsRead {
+  char key[sizeof(Agent::key)] = "";
+  uint32_t seen = 0;  // bit p set = page p was displayed
+};
+void agentsMarkRead(AgentsRead& r, const char* key, int page);  // page < 0: just follow the key; a new key starts over
+bool agentsMayApprove(const AgentsRead& r, const char* key, int pages);  // every page 0..pages-1 seen for this key
+// The network task's next request: an answer always goes before a text fetch.
+enum class AgentsReq : uint8_t { NONE, ANSWER, TEXT };
+AgentsReq agentsNextReq(bool answer_pending, bool text_pending);
+
+// Launchable agent presets from /presets: "<1..8>|<label up to 10 chars>" lines.
+constexpr int AGENT_PRESETS = 8;
+struct AgentPresets {
+  uint8_t n = 0;
+  struct { uint8_t idx; char label[11]; } p[AGENT_PRESETS];
+};
+// Valid lines only (a malformed or over-long one is skipped, the ninth and later ignored); returns the count.
+int parsePresets(const char* body, AgentPresets& out);
+
 struct AgentsView {
   Agent a[AGENT_TILES];
   int n = 0;
-  char status[40] = "connecting";  // bottom line: link state or the last tap's result
+  char status[48] = "connecting";  // bottom line: link state or the last tap's result
   uint32_t status_ms = 0;          // when status became a tap result (millis()); 0 = a link state
   int total = 0;                   // agents matching the filter on all pages
   int need = 0;                    // agents in B or Q, whatever the filter
   char health[41] = "";            // why the bridge is unwell; empty = fine
   uint8_t filter = 0;              // AGENTS_FILTER_* shown (set by the caller, not parsed)
   int offset = 0;                  // first agent of the page shown (ditto)
+  AgentText text;                  // the open M agent's page (from the network task)
+  AgentPresets presets;            // what + NEW can launch (ditto); none = + NEW launches the default
+  AgentsRead read;                 // set by the caller: pages shown so far
+  bool prompt = false;             // set by the caller: the status line is a confirmation prompt
+  bool quiet = false;              // set by the caller: no tap result or confirmation prompt is showing
 };
 
 // Grid filter, cycled by tapping its label; the names are what the bridge takes as f=.
@@ -64,6 +106,10 @@ void agentsTapStatus(int status, bool complete, const char* body, char* out, siz
 // A tap result older than this gives way to the health line (only while there is one).
 constexpr uint32_t AGENTS_RESULT_MS = 5000;
 void agentsExpireResult(AgentsView& v, uint32_t now_ms);
+// A successful "show" (opening a tile) leaves the status line alone; only its failure is worth showing.
+inline bool agentsShowQuiet(bool show, bool ok) { return show && ok; }
+// Nothing worth reading on the status line: empty, or a tap result older than AGENTS_RESULT_MS.
+bool agentsQuiet(const AgentsView& v, uint32_t now_ms);
 
 // Parses an optional meta line "#|total=N|need=N|health=..." then "key|state|type|name|flags|age|choices|task|text\n"
 // (choices joined by ';') lines; returns the number of agents. Without a meta line total/need are counted here.
@@ -85,13 +131,16 @@ bool agentsTapFresh(uint32_t queued_ms, uint32_t now_ms);
 struct AgentsHit {
   // NAV leaves the page, OPEN shows a tile's agent, BACK returns to the grid.
   // FILTER cycles the filter; PAGE has index -1/+1 for the arrow tapped.
-  enum Kind : uint8_t { NONE, NAV, ACT, OPEN, BACK, FILTER, PAGE } kind;
-  int index;           // agent, for ACT and OPEN; -1 for the grid's bulk buttons
+  // TEXT: a pager arrow on the detail page (index -1/+1). LOCKED: an approving button of an M agent not
+  // read to the end. RETRY: the text area while its page failed to load. PRESETS: + NEW with presets on offer opens their page; PRESET (there) launches index.
+  enum Kind : uint8_t { NONE, NAV, ACT, OPEN, BACK, FILTER, PAGE, TEXT, LOCKED, PRESETS, PRESET, RETRY } kind;
+  int index;           // agent, for ACT, OPEN and LOCKED; -1 for the grid's bulk buttons
   const char* action;  // "ok", "no", "go", "stop", "1".."4" for a choice, or "new"/"stopall"/"clear", for ACT
 };
 // Touch -> action (pixel coordinates). sel is the agent shown full-screen, or -1
 // for the grid. The grid never acts on an agent: approving takes a second tap.
 AgentsHit agentsHit(int x, int y, const AgentsView& v, int sel = -1);
+AgentsHit agentsPresetHit(int x, int y, const AgentsView& v);  // on the preset page: BACK, PRESET or NONE
 
 // Two-tap confirmation for risky approvals and the bulk buttons (not + NEW).
 struct AgentsArm {
@@ -101,7 +150,13 @@ struct AgentsArm {
   // What was on screen when it was armed: the second tap only confirms that.
   char label[sizeof(Agent::choices[0])] = "";
   char text[sizeof(Agent::text)] = "";
+  bool cut = false;  // the label is cut on screen: the prompt shows it whole
 };
+// The full label of the button for `action` if the screen cuts it, else nullptr. A cut label never
+// sends on the first tap, since two different answers can look the same.
+const char* agentsCutLabel(const Agent& a, const char* action);
+// Status line while a button is armed: "tap again: <label>" for a cut label, else "tap again to confirm".
+void agentsArmStatus(const AgentsArm& arm, char* out, size_t len);
 // A second tap counts from MIN (sooner is touch bounce) until CONFIRM.
 constexpr uint32_t AGENTS_CONFIRM_MS = 3000, AGENTS_CONFIRM_MIN_MS = 400;
 bool agentsArmed(const AgentsArm& arm, uint32_t now_ms);
@@ -114,5 +169,6 @@ AgentsTap agentsConfirm(const AgentsView& v, const AgentsHit& h, uint32_t now_ms
 
 namespace pages {
 // frame: animation step; working creatures on the grid alternate on its parity.
-void agents(Grid& g, const AgentsView& v, const char* clock, int sel = -1, int frame = 0);
+// presets: the preset page (opened by + NEW) instead of the grid.
+void agents(Grid& g, const AgentsView& v, const char* clock, int sel = -1, int frame = 0, bool presets = false);
 }

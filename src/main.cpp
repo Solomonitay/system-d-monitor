@@ -131,6 +131,9 @@ void refreshView() {
 AgentsView agents_view;
 char agents_sel[sizeof(Agent::key)] = "";  // agent shown full-screen; empty = the grid
 int agentsSel() { return agents_sel[0] ? agentIndex(agents_view, agents_sel) : -1; }
+AgentsRead agents_read;  // pages of the open M agent shown so far
+char agents_text_key[sizeof(Agent::key)] = "";  // the M agent whose text was asked for; empty = none
+bool agents_presets_open = false;  // the preset page (from + NEW) instead of the grid
 AgentsArm agents_arm;  // risky approval or bulk button waiting for its second tap
 int agents_frame = 0;  // creature animation step, bumped once a second by loop()
 uint8_t agents_filter = AGENTS_ALL;  // grid filter and page offset: what the poll asks for
@@ -150,19 +153,40 @@ void redraw() {
     char clock[sizeof view.clock];
     net::clock(clock, sizeof clock);
     agents::snapshot(agents_view);
+    // The open M agent's text is fetched on opening and dropped on leaving (or when its key changes).
+    // sel and the key come from the snapshot that is drawn, so a poll cannot slip another agent's page in.
+    int sel = agentsSel();
+    if (sel < 0) agents_sel[0] = '\0';  // the agent went away: back to the grid
+    char text_key[sizeof agents_text_key];
+    snprintf(text_key, sizeof text_key, "%s", sel >= 0 && agents_view.a[sel].more ? agents_view.a[sel].key : "");
+    if (strcmp(agents_text_key, text_key) != 0) {
+      snprintf(agents_text_key, sizeof agents_text_key, "%s", text_key);
+      agents_read = {};
+      if (text_key[0]) agents::wantText(text_key, 0);
+      else agents::dropText();
+      agents::snapshot(agents_view);
+      sel = agentsSel();
+      if (sel < 0) agents_sel[0] = '\0';
+    }
+    if (sel >= 0 || !agents_view.presets.n) agents_presets_open = false;
+    const AgentText& t = agents_view.text;
+    if (sel >= 0 && !strcmp(agents_view.a[sel].key, agents_text_key) && agents_text_key[0])
+      agentsMarkRead(agents_read, agents_text_key, t.state == AgentText::READY && !strcmp(t.key, agents_text_key) ? t.page : -1);
+    agents_view.read = agents_read;
     // A shorter list can leave the page shown past its end: step back.
     const int off = agentsPageOffset(agents_offset, agents_view.total, 0);
     if (off != agents_offset) agentsQuery(agents_filter, off);
     agents_view.filter = agents_filter;
     agents_view.offset = agents_offset;
     agentsExpireResult(agents_view, millis());
-    const int sel = agentsSel();
-    if (sel < 0) agents_sel[0] = '\0';  // the agent went away: back to the grid
+    agents_view.quiet = agentsQuiet(agents_view, millis());
     // Drawn over the bridge's status, so it goes away by itself when the arming expires.
-    if (agentsArmed(agents_arm, millis()))
-      snprintf(agents_view.status, sizeof agents_view.status, "tap again to confirm");
-    else agents_arm = {};  // expired: or it would read as armed again when millis() wraps
-    pages::agents(grid, agents_view, clock, sel, agents_frame);
+    if (agentsArmed(agents_arm, millis())) {
+      agentsArmStatus(agents_arm, agents_view.status, sizeof agents_view.status);
+      agents_view.quiet = false;
+      agents_view.prompt = true;
+    } else agents_arm = {};  // expired: or it would read as armed again when millis() wraps
+    pages::agents(grid, agents_view, clock, sel, agents_frame, agents_presets_open);
   } else {
     refreshView();
     pages::draw(page, grid, view);
@@ -188,6 +212,7 @@ void updateBacklight(uint32_t now) {
 void openSettings() {
   back_to = page;
   agents_arm = {};
+  agents_presets_open = false;
   agents::setActive(false);
   page = pages::Page::SETTINGS;
   list_page = theme_index / pages::THEMES_PER_PAGE;
@@ -266,7 +291,14 @@ void onTap(int x, int y, uint32_t press_ms) {
   if (agentsTapTooEarly(press_ms, millis(), answered_ms, answered_advanced)) return;
   if (page == pages::Page::SETTINGS) return onSettingsTap(x, y);
   // The detail view has a full-width BACK button where the settings corner is.
-  if (pages::isSettingsCorner(x, y) && !(page == pages::Page::AGENTS && agentsSel() >= 0)) return openSettings();
+  if (pages::isSettingsCorner(x, y) && !(page == pages::Page::AGENTS && (agentsSel() >= 0 || agents_presets_open)))
+    return openSettings();
+  if (page == pages::Page::AGENTS && agents_presets_open) {  // pick what + NEW launches; BACK launches nothing
+    const AgentsHit h = agentsPresetHit(x, y, agents_view);
+    if (h.kind == AgentsHit::PRESET) agents::act("all", "new", false, h.index);
+    if (h.kind != AgentsHit::NONE) agents_presets_open = false;
+    return redraw();
+  }
   if (page == pages::Page::AGENTS) {
     const AgentsHit h = agentsHit(x, y, agents_view, agentsSel());
     if (h.kind == AgentsHit::OPEN) {
@@ -274,6 +306,16 @@ void onTap(int x, int y, uint32_t press_ms) {
       agents::act(agents_sel, "show");  // the desktop follows: Orca switches to this agent
     }
     if (h.kind == AgentsHit::BACK) agents_sel[0] = '\0';
+    if (h.kind == AgentsHit::PRESETS) {
+      agents_presets_open = true;
+      answered_ms = millis(), answered_advanced = false;  // the existing guard: taps for 500 ms go nowhere
+    }
+    if (h.kind == AgentsHit::RETRY) agents::wantText(agents_sel, agents_view.text.page);
+    if (h.kind == AgentsHit::LOCKED) agents::note("read to the last page first");
+    if (h.kind == AgentsHit::TEXT) {  // a pager arrow: the next page is fetched on demand, no wrap
+      const int p = agentsTextPage(agents_view.text.page, agents_view.text.pages, h.index);
+      if (p != agents_view.text.page) agents::wantText(agents_sel, p);
+    }
     const AgentsTap tap = agentsConfirm(agents_view, h, millis(), agents_arm);  // every tap: others disarm
     const bool send = tap != AgentsTap::HOLD;
     if (h.kind == AgentsHit::ACT) {
@@ -293,6 +335,7 @@ void onTap(int x, int y, uint32_t press_ms) {
     if (h.kind == AgentsHit::PAGE) agentsQuery(agents_filter, agentsPageOffset(agents_offset, agents_view.total, h.index));
     if (h.kind != AgentsHit::NAV) return redraw();
     agentsQuery(agents_filter, 0);  // leaving the page: back to the first
+    agents_presets_open = false;
     page = pages::Page::OVERVIEW;
     auto_jumped = false;
     agents::setActive(false);

@@ -15,10 +15,15 @@ constexpr int FOOT_ROW = GRID_ROWS - 2, BULK_ROW = FOOT_ROW - 2, BULK_ROWS = 2;
 // (the clock string is up to 20 columns, from col 27) and "tap: next"; "need you" ends by col 25.
 constexpr int PAGER_COL = 27, ARROW_W = 7, PAGER_W = 3 * ARROW_W;
 constexpr int STATUS_END = GRID_COLS - 11;  // the status text stops here (exclusive), before "tap: next"
-constexpr int TEXT_W = GRID_COLS - 2, TEXT_ROW = 2, TEXT_ROWS = 5;
-// 2x letters are two rows tall, so buttons that use them have an even height
-// and the label sits exactly in the middle; normal letters get an odd height.
-constexpr int WARN_ROW = 7, BTN_ROW = 8, BTN_ROWS = 8, STATUS_ROW = 17, BACK_ROW = 18;
+// Detail page: text rows 2-12, pager 13-14 (only with several pages), buttons 15-16, status 17, BACK 18-19.
+// 2x letters are two rows tall, so the two-row buttons hold them exactly.
+constexpr int TEXT_W = GRID_COLS - 2, TEXT_ROW = 2, TEXT_ROWS = 11;
+static_assert(TEXT_W == AGENT_TEXT_W && TEXT_ROWS == AGENT_TEXT_H, "the text area is what /text is asked for");
+constexpr int TPAGER_ROW = 13, THIRD = GRID_COLS / 3;  // arrows: the outer thirds (16 columns), both rows
+constexpr int BTN_ROW = 15, BTN_ROWS = 2, STATUS_ROW = 17, BACK_ROW = 18;
+// Preset page: title row 0, two columns of two-row buttons at rows 2-3, 5-6, 8-9, 11-12; rows 14-17 stay empty
+// (+ NEW sits at rows 16-17 on the grid, so the tap that opened the page cannot launch one), BACK bar.
+constexpr int PRESET_ROW = 2, PRESET_STEP = 3;
 
 uint8_t stateRole(char s) {
   return s == 'B' ? theme::STATE_BAD : s == 'Q' ? theme::STATE_WAIT : s == 'W' ? theme::STATE_OK : theme::DIM;
@@ -104,38 +109,37 @@ struct Btn {
 };
 
 // The answer buttons for one agent, shared by drawing and hit-testing. An agent
-// offering choices gets one button each; otherwise the state decides.
+// offering choices gets one button each; otherwise the state decides. They sit in one
+// row of equal buttons with 2-column gaps (full width, 22, 14 or 10 wide for 1-4), all
+// in 2x letters if every label fits (up to 22, 10, 6, 4 characters), else all bold normal
+// letters, cut to width - 1 (up to 45, 21, 13, 9 characters) with no ellipsis.
 int buttons(const Agent& a, Btn out[4]) {
   static const char* const DIGIT[] = {"1", "2", "3", "4"};
-  const int half = GRID_COLS / 2 - 2, right = GRID_COLS / 2 + 1, full = GRID_COLS - 2;
+  int n = 0;
   if (a.state == 'W') {
-    out[0] = {1, BTN_ROW, full, BTN_ROWS, "STOP", "stop", theme::STATE_WAIT, true};
-    return 1;
-  }
-  if (a.nchoice == 0) {
+    out[n++] = {0, 0, 0, 0, "STOP", "stop", theme::STATE_WAIT, true};
+  } else if (a.nchoice == 0) {
     if (a.state != 'B') {
-      out[0] = {1, BTN_ROW, full, BTN_ROWS, "CONTINUE", "go", theme::VALUE, true};
-      return 1;
+      out[n++] = {0, 0, 0, 0, "CONTINUE", "go", theme::VALUE, true};
+    } else {
+      out[n++] = {0, 0, 0, 0, "OK", "ok", theme::STATE_OK, true};
+      out[n++] = {0, 0, 0, 0, "NO", "no", theme::STATE_BAD, true};
     }
-    out[0] = {1, BTN_ROW, half, BTN_ROWS, "OK", "ok", theme::STATE_OK, true};
-    out[1] = {right, BTN_ROW, half, BTN_ROWS, "NO", "no", theme::STATE_BAD, true};
-    return 2;
+  } else {
+    for (int i = 0; i < a.nchoice; i++) {
+      const char* l = a.choices[i];
+      const uint8_t bg = strncasecmp(l, "no", 2) == 0 ? theme::STATE_BAD
+                         : strncasecmp(l, "yes", 3) == 0 ? theme::STATE_OK : theme::VALUE;
+      out[n++] = {0, 0, 0, 0, l, DIGIT[i], bg, true};
+    }
   }
-  bool short_labels = true;  // all fit in 2x letters on a half-width button
-  for (int i = 0; i < a.nchoice; i++) short_labels &= 2 * (int)strlen(a.choices[i]) <= half - 2;
-  // Two long answers stack full-width so both keep the large letters; three or
-  // four sit 2x2 and share one letter size.
-  const bool stacked = a.nchoice == 2 && !short_labels;
-  for (int i = 0; i < a.nchoice; i++) {
-    const char* l = a.choices[i];
-    const uint8_t bg = strncasecmp(l, "no", 2) == 0 ? theme::STATE_BAD
-                       : strncasecmp(l, "yes", 3) == 0 ? theme::STATE_OK : theme::VALUE;
-    const bool wide = a.nchoice == 1 || stacked, big = a.nchoice <= 2 || short_labels;
-    const int h = a.nchoice > 2 || stacked ? (big ? 4 : 3) : BTN_ROWS;
-    out[i] = {wide || i % 2 == 0 ? 1 : right, BTN_ROW + (stacked ? i : i / 2) * (h + 1), wide ? full : half,
-              h, l, DIGIT[i], bg, big};
+  const int w = (GRID_COLS - 2 - 2 * (n - 1)) / n;
+  bool big = true;
+  for (int i = 0; i < n; i++) big &= 2 * (int)strlen(out[i].label) <= w - 2;
+  for (int i = 0; i < n; i++) {
+    out[i].col = 1 + i * (w + 2), out[i].row = BTN_ROW, out[i].w = w, out[i].h = BTN_ROWS, out[i].big = big;
   }
-  return a.nchoice;
+  return n;
 }
 
 // The grid's strip buttons, shared by drawing and hit-testing: + NEW and the filter
@@ -173,12 +177,24 @@ const char* approving(const Agent& a, const char* action) {
   return i >= 0 && i < a.nchoice && !declines(a.choices[i]) ? a.choices[i] : nullptr;
 }
 
+// An M agent's approving answers wait until every page was on screen (No never waits).
+bool mayApprove(const AgentsView& v, const Agent& a) {
+  return !a.more || agentsMayApprove(v.read, a.key, strcmp(v.text.key, a.key) == 0 ? v.text.pages : 0);
+}
+bool pagerShown(const AgentsView& v, const Agent& a) {
+  return a.more && strcmp(v.text.key, a.key) == 0 && v.text.pages > 1;
+}
+
+int fitLen(const Btn& b) { return b.big ? (b.w - 2) / 2 : b.w - 1; }  // letters a button's label may show
+
 void button(Grid& g, const Btn& b) {
-  const int len = (int)strlen(b.label);
+  char s[24];  // a label too long for its button is cut, never wrapped
+  snprintf(s, sizeof s, "%.*s", fitLen(b), b.label);
+  const int len = (int)strlen(s);
   if (b.big) {
-    g.big(b.col + (b.w - 2 * len) / 2, b.row + (b.h - 2) / 2, b.label, theme::BG);
+    g.big(b.col + (b.w - 2 * len) / 2, b.row + (b.h - 2) / 2, s, theme::BG);
   } else {
-    g.text(b.col + (b.w - len) / 2, b.row + b.h / 2, b.label, theme::BG, ATTR_BOLD, b.col + b.w - 1);
+    g.text(b.col + (b.w - len) / 2, b.row + b.h / 2, s, theme::BG, ATTR_BOLD, b.col + b.w);
   }
   for (int r = 0; r < b.h; r++) g.shade(b.col, b.row + r, b.w, b.bg);
 }
@@ -203,7 +219,31 @@ int wrapped(Grid& g, int row, int rows, const char* s, uint8_t fg) {
   return used;
 }
 
-void detail(Grid& g, const Agent& a, const char* status) {
+// The text area (rows 2-12) and, with several pages, the pager (rows 13-14).
+void detailText(Grid& g, const AgentsView& v, const Agent& a) {
+  if (!a.more) {  // fits: the task (label colour), then what it is doing or needs, no gap without a task
+    const int used = wrapped(g, TEXT_ROW, 2, a.task, theme::LABEL);
+    wrapped(g, TEXT_ROW + used, TEXT_ROWS - used, a.text, theme::VALUE);
+    return;
+  }
+  const AgentText& t = v.text;
+  const bool mine = strcmp(t.key, a.key) == 0;  // a page fetched for another key is never drawn
+  if (!mine || t.state == AgentText::NONE || t.state == AgentText::LOADING) {
+    g.text(1, TEXT_ROW, "loading...", theme::DIM);
+  } else if (t.state == AgentText::FAILED) {
+    g.text(1, TEXT_ROW, t.err, theme::STATE_BAD, ATTR_BOLD);
+  } else {
+    for (int i = 0; i < t.n; i++) g.text(1, TEXT_ROW + i, t.line[i], theme::VALUE);  // as the bridge laid it out
+  }
+  if (!pagerShown(v, a)) return;
+  char label[32];
+  snprintf(label, sizeof label, "page %d/%d", t.page + 1, t.pages);
+  g.big(THIRD / 2 - 1, TPAGER_ROW, "<", t.page > 0 ? theme::TITLE : theme::DIM);
+  g.text(GRID_COLS / 2 - (int)strlen(label) / 2, TPAGER_ROW, label, theme::TITLE, ATTR_BOLD);
+  g.big(GRID_COLS - THIRD / 2 - 1, TPAGER_ROW, ">", t.page + 1 < t.pages ? theme::TITLE : theme::DIM);
+}
+
+void detail(Grid& g, const AgentsView& v, const Agent& a) {
   // Header: who it is, then the state as the same coloured label the grid uses.
   const int col = g.text(1, 0, a.name, theme::TITLE, ATTR_BOLD);
   g.text(col + 1, 0, a.type, theme::DIM);
@@ -214,13 +254,34 @@ void detail(Grid& g, const Agent& a, const char* status) {
   agentAge(a.age_s, age, sizeof age);
   g.textRight(at - 1, 0, age, theme::DIM);
   g.fill(1, 1, GRID_COLS - 2, 0x2500, theme::BORDER);
-  // The task, then what it is doing or needs, with no gap when there is no task.
-  const int used = wrapped(g, TEXT_ROW, 2, a.task, theme::LABEL);
-  wrapped(g, TEXT_ROW + used, TEXT_ROWS - used, a.text, theme::VALUE);
-  if (a.risky) g.text(1, WARN_ROW, "RISKY COMMAND: tap twice to approve", theme::STATE_BAD, ATTR_BOLD);
+  detailText(g, v, a);
   Btn b[4];
-  for (int i = 0, n = buttons(a, b); i < n; i++) button(g, b[i]);
-  g.text(1, STATUS_ROW, status, theme::DIM, ATTR_NONE, GRID_COLS - 1);
+  const bool locked = !mayApprove(v, a);
+  for (int i = 0, n = buttons(a, b); i < n; i++) {
+    if (locked && approving(a, b[i].action)) b[i].bg = theme::DIM;
+    button(g, b[i]);
+  }
+  // The warning waits for a quiet status line: a tap result or the confirmation prompt matters more.
+  if (a.risky && v.quiet) g.text(1, STATUS_ROW, "RISKY COMMAND: tap twice to approve", theme::STATE_BAD, ATTR_BOLD);
+  else g.text(1, STATUS_ROW, v.status, v.prompt ? theme::VALUE : theme::DIM, ATTR_NONE, GRID_COLS - 1);
+  button(g, {1, BACK_ROW, GRID_COLS - 2, GRID_ROWS - BACK_ROW, "< BACK", nullptr, theme::DIM, true});
+}
+
+// The preset buttons (two columns, row-major), shared by drawing and hit-testing; the action is the preset's index.
+int presetButtons(const AgentsView& v, Btn out[AGENT_PRESETS]) {
+  static const char* const DIGIT[] = {"1", "2", "3", "4", "5", "6", "7", "8"};
+  const int half = GRID_COLS / 2 - 2;
+  for (int i = 0; i < v.presets.n; i++)
+    out[i] = {i % 2 ? GRID_COLS / 2 + 1 : 1, PRESET_ROW + i / 2 * PRESET_STEP, half, 2, v.presets.p[i].label,
+              DIGIT[v.presets.p[i].idx - 1], theme::VALUE, true};
+  return v.presets.n;
+}
+
+void presetPage(Grid& g, const AgentsView& v) {
+  g.text(1, 0, "START A NEW AGENT", theme::TITLE, ATTR_BOLD);
+  g.fill(1, 1, GRID_COLS - 2, 0x2500, theme::BORDER);
+  Btn b[AGENT_PRESETS];
+  for (int i = 0, n = presetButtons(v, b); i < n; i++) button(g, b[i]);
   button(g, {1, BACK_ROW, GRID_COLS - 2, GRID_ROWS - BACK_ROW, "< BACK", nullptr, theme::DIM, true});
 }
 
@@ -277,6 +338,7 @@ int parseAgents(const char* body, AgentsView& v) {
       a.state = st[0];
       a.risky = strchr(flags, 'X') != nullptr;
       a.remote = strchr(flags, 'P') != nullptr;
+      a.more = strchr(flags, 'M') != nullptr;
       const unsigned long long s = strtoull(age, nullptr, 10);  // ten digits can pass 2^32: saturate
       a.age_s = s > UINT32_MAX ? UINT32_MAX : (uint32_t)s;
       for (const char* c = picks; *c && a.nchoice < 4;) {
@@ -295,6 +357,87 @@ int parseAgents(const char* body, AgentsView& v) {
     for (int i = 0; i < v.n; i++) v.need += v.a[i].state == 'B' || v.a[i].state == 'Q';
   }
   return v.n;
+}
+
+bool parseText(const char* body, int page, AgentText& t) {
+  if (*body != '#') return false;
+  const char* end = strchr(body, '\n');
+  if (!end) end = body + strlen(body);
+  char tag[2], pg[16], pp[16], ww[16], hh[16];
+  const char* p = body;
+  int pages, got, w, h;
+  if (!(field(p, end, tag, sizeof tag) && field(p, end, pg, sizeof pg) && field(p, end, pp, sizeof pp) &&
+        field(p, end, ww, sizeof ww) && field(p, end, hh, sizeof hh, true)) ||
+      !number(pg, "pages=", pages) || !number(pp, "p=", got) || !number(ww, "w=", w) || !number(hh, "h=", h) ||
+      pages < 1 || pages > AGENT_TEXT_PAGES || got != page || page >= pages || w != AGENT_TEXT_W || h != AGENT_TEXT_H)
+    return false;
+  static AgentText lines;  // not t until the whole reply is known good (host-tested and one task: static is fine)
+  lines.n = 0;
+  for (p = *end ? end + 1 : end; *p;) {
+    const char* e = strchr(p, '\n');
+    if (!e) e = p + strlen(p);
+    size_t len = (size_t)(e - p);
+    if (len && p[len - 1] == '\r') len--;
+    if (len > AGENT_TEXT_W || lines.n >= AGENT_TEXT_H) return false;
+    for (size_t i = 0; i < len; i++) lines.line[lines.n][i] = p[i] >= ' ' && p[i] <= '~' ? p[i] : '?';
+    lines.line[lines.n++][len] = '\0';
+    p = *e ? e + 1 : e;
+  }
+  t.state = AgentText::READY;
+  t.pages = pages, t.page = page, t.n = lines.n;
+  memcpy(t.line, lines.line, sizeof t.line);
+  t.err[0] = '\0';
+  return true;
+}
+
+void agentsTextError(const char* body, char* out, size_t len) {
+  size_t n = strlen(body);
+  while (n && (body[n - 1] == '\n' || body[n - 1] == '\r' || body[n - 1] == ' ')) n--;
+  bool ok = n > 0 && n < len;
+  for (size_t i = 0; ok && i < n; i++) ok = body[i] >= ' ' && body[i] <= '~';
+  if (ok) snprintf(out, len, "%.*s", (int)n, body);
+  else snprintf(out, len, "text unavailable");
+}
+
+int agentsTextPage(int page, int pages, int dir) {
+  const int p = page + dir;
+  return p < 0 || p >= pages ? page : p;
+}
+
+void agentsMarkRead(AgentsRead& r, const char* key, int page) {
+  if (strcmp(r.key, key) != 0) {
+    snprintf(r.key, sizeof r.key, "%s", key);
+    r.seen = 0;
+  }
+  if (page >= 0 && page < AGENT_TEXT_PAGES) r.seen |= 1u << page;
+}
+
+bool agentsMayApprove(const AgentsRead& r, const char* key, int pages) {
+  if (pages < 1 || pages > AGENT_TEXT_PAGES || strcmp(r.key, key) != 0) return false;
+  const uint32_t all = pages == 32 ? 0xFFFFFFFFu : (1u << pages) - 1;
+  return (r.seen & all) == all;
+}
+
+AgentsReq agentsNextReq(bool answer_pending, bool text_pending) {
+  return answer_pending ? AgentsReq::ANSWER : text_pending ? AgentsReq::TEXT : AgentsReq::NONE;
+}
+
+int parsePresets(const char* body, AgentPresets& out) {
+  out.n = 0;
+  for (const char* p = body; *p && out.n < AGENT_PRESETS;) {
+    const char* end = strchr(p, '\n');
+    if (!end) end = p + strlen(p);
+    size_t len = (size_t)(end - p);
+    if (len && p[len - 1] == '\r') len--;
+    bool ok = len >= 3 && len <= 2 + sizeof out.p[0].label - 1 && p[0] >= '1' && p[0] <= '8' && p[1] == '|';
+    for (size_t i = 2; ok && i < len; i++) ok = p[i] >= ' ' && p[i] <= '~';
+    if (ok) {
+      out.p[out.n].idx = (uint8_t)(p[0] - '0');
+      snprintf(out.p[out.n++].label, sizeof out.p[0].label, "%.*s", (int)len - 2, p + 2);
+    }
+    p = *end ? end + 1 : end;
+  }
+  return out.n;
 }
 
 void agentAge(uint32_t s, char* out, size_t len) {
@@ -369,6 +512,10 @@ void agentsExpireResult(AgentsView& v, uint32_t now_ms) {
   if (v.health[0] && v.status_ms && now_ms - v.status_ms > AGENTS_RESULT_MS) v.status[0] = '\0';
 }
 
+bool agentsQuiet(const AgentsView& v, uint32_t now_ms) {
+  return !v.status[0] || (v.status_ms && now_ms - v.status_ms > AGENTS_RESULT_MS);
+}
+
 bool agentsAlert(int prev_need, int need) { return prev_need >= 0 && need > prev_need; }
 
 bool agentsJump(pages::Page page, uint32_t since_touch_ms) {
@@ -387,9 +534,18 @@ AgentsHit agentsHit(int x, int y, const AgentsView& v, int sel) {
   const int row = y / 24, col = x / 10;
   if (sel >= 0 && sel < v.n) {
     if (row >= BACK_ROW) return {AgentsHit::BACK, -1, nullptr};
+    const Agent& a = v.a[sel];
+    if (a.more && v.text.state == AgentText::FAILED && strcmp(v.text.key, a.key) == 0 && row >= TEXT_ROW &&
+        row < TEXT_ROW + TEXT_ROWS)
+      return {AgentsHit::RETRY, sel, nullptr};  // a tap on the error asks for that page again
+    if (pagerShown(v, a) && row >= TPAGER_ROW && row < TPAGER_ROW + 2) {
+      const int third = col / THIRD;  // the middle third does nothing
+      return {third == 1 ? AgentsHit::NONE : AgentsHit::TEXT, third - 1, nullptr};
+    }
     // Only the buttons act, so brushing the text cannot answer anything.
     Btn b[4];
-    if (const char* action = pressed(b, buttons(v.a[sel], b), col, row)) return {AgentsHit::ACT, sel, action};
+    if (const char* action = pressed(b, buttons(a, b), col, row))
+      return {approving(a, action) && !mayApprove(v, a) ? AgentsHit::LOCKED : AgentsHit::ACT, sel, action};
     return {AgentsHit::NONE, -1, nullptr};
   }
   if (row >= FOOT_ROW) {
@@ -400,11 +556,33 @@ AgentsHit agentsHit(int x, int y, const AgentsView& v, int sel) {
     return {AgentsHit::NAV, -1, nullptr};
   }
   Btn bulk[4];
-  if (const char* action = pressed(bulk, bulkButtons(v, bulk), col, row))
+  if (const char* action = pressed(bulk, bulkButtons(v, bulk), col, row)) {
+    if (strcmp(action, "new") == 0 && v.presets.n) return {AgentsHit::PRESETS, -1, nullptr};  // pick one first
     return strcmp(action, "filter") == 0 ? AgentsHit{AgentsHit::FILTER, -1, nullptr} : AgentsHit{AgentsHit::ACT, -1, action};
+  }
   const int i = (row / TILE_H) * PER_ROW + col / TILE_W;
   if (row >= TILE_H * PER_ROW || i >= v.n) return {AgentsHit::NONE, -1, nullptr};
   return {AgentsHit::OPEN, i, nullptr};
+}
+
+AgentsHit agentsPresetHit(int x, int y, const AgentsView& v) {
+  const int row = y / 24, col = x / 10;
+  if (row >= BACK_ROW) return {AgentsHit::BACK, -1, nullptr};
+  Btn b[AGENT_PRESETS];
+  const char* action = pressed(b, presetButtons(v, b), col, row);
+  return action ? AgentsHit{AgentsHit::PRESET, atoi(action), nullptr} : AgentsHit{AgentsHit::NONE, -1, nullptr};
+}
+
+const char* agentsCutLabel(const Agent& a, const char* action) {
+  Btn b[4];
+  for (int i = 0, n = buttons(a, b); i < n; i++)
+    if (strcmp(b[i].action, action) == 0) return (int)strlen(b[i].label) > fitLen(b[i]) ? b[i].label : nullptr;
+  return nullptr;
+}
+
+void agentsArmStatus(const AgentsArm& arm, char* out, size_t len) {
+  if (arm.cut && arm.key[0]) snprintf(out, len, "tap again: %s", arm.label);
+  else snprintf(out, len, "tap again to confirm");
 }
 
 bool agentsArmed(const AgentsArm& arm, uint32_t now_ms) {
@@ -418,29 +596,33 @@ AgentsTap agentsConfirm(const AgentsView& v, const AgentsHit& h, uint32_t now_ms
   const bool bulk = h.index < 0;
   const char* key = bulk ? "" : v.a[h.index].key;
   const char* text = bulk ? "" : v.a[h.index].text;
+  // A risky approval needs two taps; so does any button whose label the screen cuts (one arm serves both).
+  const char* cut = bulk ? nullptr : agentsCutLabel(v.a[h.index], h.action);
+  const char* risky = bulk || !v.a[h.index].risky ? nullptr : approving(v.a[h.index], h.action);
   // + NEW sends at once (an empty agent is harmless); the other bulk buttons arm.
-  const char* label = bulk ? (strcmp(h.action, "new") == 0 ? nullptr : "")
-                           : v.a[h.index].risky ? approving(v.a[h.index], h.action) : nullptr;
+  const char* label = bulk ? (strcmp(h.action, "new") == 0 ? nullptr : "") : risky ? risky : cut;
   if (!label) return AgentsTap::SEND;
   // Same button on the same prompt: a poll may have swapped the command or the
   // choices under the finger, and that was never armed.
   if (agentsArmed(was, now_ms) && strcmp(was.action, h.action) == 0 && strcmp(was.key, key) == 0 &&
       strcmp(was.label, label) == 0 && strcmp(was.text, text) == 0) {
-    if (now_ms - was.at_ms >= AGENTS_CONFIRM_MIN_MS) return bulk ? AgentsTap::SEND : AgentsTap::CONFIRMED;
+    if (now_ms - was.at_ms >= AGENTS_CONFIRM_MIN_MS) return risky ? AgentsTap::CONFIRMED : AgentsTap::SEND;
     arm = was;  // touch bounce: still waiting for the real second tap
     return AgentsTap::HOLD;
   }
   snprintf(arm.key, sizeof arm.key, "%s", key);
   snprintf(arm.label, sizeof arm.label, "%s", label);
   snprintf(arm.text, sizeof arm.text, "%s", text);
+  arm.cut = cut != nullptr;
   arm.action = h.action;
   arm.at_ms = now_ms;
   return AgentsTap::HOLD;
 }
 
-void pages::agents(Grid& g, const AgentsView& v, const char* clock, int sel, int frame) {
+void pages::agents(Grid& g, const AgentsView& v, const char* clock, int sel, int frame, bool presets) {
   g.clear();
-  if (sel >= 0 && sel < v.n) return detail(g, v.a[sel], v.status);
+  if (sel >= 0 && sel < v.n) return detail(g, v, v.a[sel]);
+  if (presets) return presetPage(g, v);
   const int need = agentsNeed(v);
   for (int i = 0; i < v.n; i++) tile(g, (i % PER_ROW) * TILE_W, (i / PER_ROW) * TILE_H, v.a[i], frame);
   if (v.n == 0) g.text(2, 8, emptyMessage(v.filter), theme::DIM);

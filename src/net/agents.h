@@ -13,7 +13,13 @@ void setActive(bool on);                        // the page is visible: poll at 
 void setPaused(bool on);                        // display asleep: no polling unless the page is the one shown
 // Queue one tap; sent by the task. confirmed: a risky approval that got its second tap.
 // False if it was refused: an earlier tap is still waiting (the status line says so).
-bool act(const char* key, const char* action, bool confirmed = false);
+// preset 1..8: a launch (a=new) of that preset; 0 = the default.
+bool act(const char* key, const char* action, bool confirmed = false, int preset = 0);
+// Ask for page `page` of the agent's full text (flag M): the view's text shows LOADING until it arrives, and
+// the page is kept only if it is still the one wanted. A tap in the queue always goes first.
+void wantText(const char* key, int page);
+void dropText();  // the agent was left or its key changed: forget the page
+void note(const char* s);  // show s as a tap result on the status line
 // Which agents the poll asks for (filter AGENTS_*, page offset); polls again at once.
 void setQuery(uint8_t filter, int offset);
 void snapshot(AgentsView& v);

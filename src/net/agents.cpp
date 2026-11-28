@@ -18,8 +18,14 @@ namespace {
 
 constexpr uint32_t POLL_EVERY_MS = 2000, BACKGROUND_EVERY_MS = 5000;  // page shown / another page shown
 
+// Longest request path: /act with x=1 and p=N is 39 bytes + the token; /text is 37 bytes + the token
+// ("/text?t=" 8, "&k=" 3 + key 11, "&p=" 3 + 2 digits, "&w=46&h=11" 10).
+constexpr size_t PATH_LEN = 128;
+
 struct Body {
-  char data[7168];  // 16 lines of at most 414 bytes (the bridge's field caps + 8 bars + newline) = 6624
+  // 16 lines of at most 414 bytes (the bridge's field caps + 8 bars + newline) = 6624; a /text reply is at
+  // most 16 lines x 61 bytes + the meta line, and /presets 8 short lines: both far below.
+  char data[7168];
   size_t len = 0;
 };
 void toBody(const char* d, size_t n, void* ctx) {
@@ -34,7 +40,12 @@ void toBody(const char* d, size_t n, void* ctx) {
 SemaphoreHandle_t g_lock;
 AgentsView g_view;          // guarded by g_lock
 bool g_pending_show = false;  // guarded by g_lock: the pending tap is a "show"
-char g_pending[96] = "";    // guarded by g_lock: "/act?..." path waiting to be sent
+char g_pending[PATH_LEN] = "";  // guarded by g_lock: "/act?..." path waiting to be sent
+// The text page wanted (guarded by g_lock): its own slot, so a fetch can never displace a pending answer.
+char g_want_key[sizeof(Agent::key)] = "";
+int g_want_page = 0;
+bool g_want_new = false;  // not fetched yet
+std::atomic<bool> g_want_presets{false};
 uint32_t g_pending_ms = 0;  // guarded by g_lock: when it was queued
 std::atomic<bool> g_active{false}, g_paused{false}, g_kick{false};
 std::atomic<uint8_t> g_filter{0};
@@ -50,17 +61,55 @@ void setStatus(const char* s, bool result = false) {  // result: a tap's outcome
   g_gen++;
 }
 
-http::Result fetch(const char* path, Body& body, bool error_body = false) {
+http::Result fetch(const char* path, Body& body, bool error_body = false, uint32_t extra_ms = 8000) {
   body.len = 0;
   body.data[0] = '\0';
   // Taps wait on the Orca CLI, so allow far longer than a metrics read.
-  return http::get(AGENTS_HOST, AGENTS_PORT, path, toBody, &body, g_connect_ms, g_read_ms + 8000, error_body);
+  return http::get(AGENTS_HOST, AGENTS_PORT, path, toBody, &body, g_connect_ms, g_read_ms + extra_ms, error_body);
+}
+
+// One /text page, kept only if it is still the page wanted (else the user moved on while it was in flight).
+void fetchText(const char* key, int page, Body& body) {
+  static_assert(sizeof(AGENTS_TOKEN) - 1 + 37 < PATH_LEN, "AGENTS_TOKEN too long for the /text path");
+  static AgentText t;
+  char path[PATH_LEN];
+  snprintf(path, sizeof path, "/text?t=%s&k=%s&p=%d&w=%d&h=%d", AGENTS_TOKEN, key, page, AGENT_TEXT_W, AGENT_TEXT_H);
+  const http::Result r = fetch(path, body, true, 0);
+  const bool ok = r.err == http::Err::OK && r.status == 200 && parseText(body.data, page, t);
+  xSemaphoreTake(g_lock, portMAX_DELAY);
+  if (strcmp(g_want_key, key) == 0 && g_want_page == page) {
+    if (ok) {
+      snprintf(t.key, sizeof t.key, "%s", key);
+      g_view.text = t;
+    } else {
+      g_view.text.state = AgentText::FAILED;
+      agentsTextError(r.status == 200 ? "" : body.data, g_view.text.err, sizeof g_view.text.err);
+    }
+  }
+  xSemaphoreGive(g_lock);
+  g_gen++;
+}
+
+// /presets: a reply with none (or a 404 from an older bridge) means + NEW launches the default; a failure keeps the list.
+void fetchPresets(Body& body) {
+  static_assert(sizeof(AGENTS_TOKEN) - 1 + 20 < PATH_LEN, "AGENTS_TOKEN too long for the /presets path");
+  static AgentPresets p;
+  char path[PATH_LEN];
+  snprintf(path, sizeof path, "/presets?t=%s", AGENTS_TOKEN);
+  const http::Result r = fetch(path, body, true, 0);
+  if (r.err == http::Err::OK && r.status == 200) parsePresets(body.data, p);
+  else if (r.status == 404) p.n = 0;
+  else return;
+  xSemaphoreTake(g_lock, portMAX_DELAY);
+  g_view.presets = p;
+  xSemaphoreGive(g_lock);
+  g_gen++;
 }
 
 void task(void*) {
   static Body body;
   static AgentsView parsed;
-  char path[96];
+  char path[PATH_LEN];
   int need = -1;  // agents needing the user at the last successful poll; -1 = none yet
   for (;;) {
     if (!net::up()) {
@@ -73,6 +122,11 @@ void task(void*) {
     memcpy(path, g_pending, sizeof path);
     g_pending[0] = '\0';
     const bool fresh = agentsTapFresh(g_pending_ms, millis());
+    char text_key[sizeof g_want_key];
+    int text_page = g_want_page;
+    memcpy(text_key, g_want_key, sizeof text_key);
+    const bool want_text = g_want_new && text_key[0];
+    if (agentsNextReq(path[0], want_text) == AgentsReq::TEXT) g_want_new = false;  // an answer first: text waits
     xSemaphoreGive(g_lock);
     if (path[0] && !fresh) {
       LOGF("[agents] %s expired unsent\n", strchr(path, 'k'));
@@ -83,8 +137,11 @@ void task(void*) {
       // A short reply says what happened ("stopped 3", or why a tap failed); show it instead of a bare "sent".
       char msg[sizeof g_view.status];
       agentsTapStatus(r.status, r.err == http::Err::OK, body.data, msg, sizeof msg);
-      setStatus(msg, true);
+      // A show that worked stays off the status line, which would hide the risky warning; a failure is shown.
+      if (!agentsShowQuiet(strstr(path, "&a=show"), r.err == http::Err::OK && r.status == 200)) setStatus(msg, true);
     }
+    if (agentsNextReq(path[0], want_text) == AgentsReq::TEXT) fetchText(text_key, text_page, body);
+    if (g_want_presets.exchange(false)) fetchPresets(body);
     // Asleep on another page: nothing to refresh. The agents page keeps polling, so it never wakes stale.
     if (g_paused && !g_active) {
       vTaskDelay(pdMS_TO_TICKS(200));
@@ -121,7 +178,7 @@ void task(void*) {
     for (uint32_t waited = 0; waited < (g_active ? POLL_EVERY_MS : BACKGROUND_EVERY_MS) && (g_active || !g_paused);
          waited += 50) {
       xSemaphoreTake(g_lock, portMAX_DELAY);
-      const bool tap = g_pending[0];
+      const bool tap = g_pending[0] || g_want_new;
       xSemaphoreGive(g_lock);
       if (tap || g_kick.exchange(false)) break;
       vTaskDelay(pdMS_TO_TICKS(50));
@@ -141,7 +198,10 @@ void begin(uint32_t connect_ms, uint32_t read_ms) {
   xTaskCreatePinnedToCore(task, "agents", 8192, nullptr, 1, nullptr, 0);
 }
 
-void setActive(bool on) { g_active = on && enabled(); }
+void setActive(bool on) {
+  if (on && enabled() && !g_active) g_want_presets = true;  // each time the page is entered
+  g_active = on && enabled();
+}
 void setPaused(bool on) { g_paused = on; }
 void setQuery(uint8_t filter, int offset) {
   g_filter = filter;
@@ -149,7 +209,36 @@ void setQuery(uint8_t filter, int offset) {
   g_kick = true;
 }
 
-bool act(const char* key, const char* action, bool confirmed) {
+void wantText(const char* key, int page) {
+  if (!enabled()) return;
+  xSemaphoreTake(g_lock, portMAX_DELAY);
+  snprintf(g_want_key, sizeof g_want_key, "%s", key);
+  g_want_page = page;
+  g_want_new = true;
+  const int pages = strcmp(g_view.text.key, key) == 0 ? g_view.text.pages : 0;  // known once page 0 came
+  g_view.text = AgentText{};
+  g_view.text.state = AgentText::LOADING;
+  snprintf(g_view.text.key, sizeof g_view.text.key, "%s", key);
+  g_view.text.page = page;
+  g_view.text.pages = pages;
+  xSemaphoreGive(g_lock);
+  g_gen++;
+}
+
+void dropText() {
+  if (!enabled()) return;
+  xSemaphoreTake(g_lock, portMAX_DELAY);
+  g_want_key[0] = '\0';
+  g_want_new = false;
+  g_view.text = AgentText{};
+  xSemaphoreGive(g_lock);
+}
+
+void note(const char* s) {
+  if (enabled()) setStatus(s, true);
+}
+
+bool act(const char* key, const char* action, bool confirmed, int preset) {
   if (!enabled()) return false;
   const bool show = strcmp(action, "show") == 0;
   xSemaphoreTake(g_lock, portMAX_DELAY);
@@ -163,14 +252,18 @@ bool act(const char* key, const char* action, bool confirmed) {
     if (slot == AgentsSlot::REJECT) g_gen++;
     return slot == AgentsSlot::DROP;
   }
-  // Worst case 35 bytes + the token: "/act?t=" 7, "&k=" 3 + key 11, "&a=" 3 + "stopall" 7, "&x=1" 4;
+  // Worst case 39 bytes + the token: "/act?t=" 7, "&k=" 3 + key 11, "&a=" 3 + "stopall" 7, "&x=1" 4, "&p=N" 4;
   // a longer path would lose its tail, and without x=1 the bridge refuses a risky approval.
-  static_assert(sizeof(AGENTS_TOKEN) - 1 + 35 < sizeof g_pending, "AGENTS_TOKEN too long for g_pending");
-  snprintf(g_pending, sizeof g_pending, "/act?t=%s&k=%s&a=%s%s", AGENTS_TOKEN, key, action, confirmed ? "&x=1" : "");
+  static_assert(sizeof(AGENTS_TOKEN) - 1 + 39 < sizeof g_pending, "AGENTS_TOKEN too long for g_pending");
+  char p[8] = "";
+  if (preset > 0 && preset <= AGENT_PRESETS) snprintf(p, sizeof p, "&p=%d", preset);
+  snprintf(g_pending, sizeof g_pending, "/act?t=%s&k=%s&a=%s%s%s", AGENTS_TOKEN, key, action, confirmed ? "&x=1" : "", p);
   g_pending_show = show;
   g_pending_ms = millis();
-  snprintf(g_view.status, sizeof g_view.status, "sending %s...", action);
-  g_view.status_ms = g_pending_ms;
+  if (!show) {
+    snprintf(g_view.status, sizeof g_view.status, "sending %s...", action);
+    g_view.status_ms = g_pending_ms;
+  }
   xSemaphoreGive(g_lock);
   g_gen++;
   return true;
