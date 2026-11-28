@@ -441,26 +441,30 @@ void test_agents_age_bulk_confirm() {
   std::string d = g.dump();
   TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "+ NEW"));
   TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "STOP ALL"));
-  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "CLEAR DONE"));
+  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "CLR DONE"));
   for (int row = 16; row < 18; row++) {
     TEST_ASSERT_EQUAL(theme::BG, g.at(0, row).bg);
     TEST_ASSERT_EQUAL(theme::VALUE, g.at(1, row).bg);  // + NEW: the CONTINUE button's colour
-    TEST_ASSERT_EQUAL(theme::VALUE, g.at(14, row).bg);
-    TEST_ASSERT_EQUAL(theme::BG, g.at(15, row).bg);  // the gaps between the thirds
-    TEST_ASSERT_EQUAL(theme::BG, g.at(16, row).bg);
-    TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(17, row).bg);
-    TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(30, row).bg);
-    TEST_ASSERT_EQUAL(theme::BG, g.at(31, row).bg);
-    TEST_ASSERT_EQUAL(theme::BG, g.at(32, row).bg);
-    TEST_ASSERT_EQUAL(theme::DIM, g.at(33, row).bg);
+    TEST_ASSERT_EQUAL(theme::VALUE, g.at(10, row).bg);
+    TEST_ASSERT_EQUAL(theme::BG, g.at(11, row).bg);  // the gaps between the buttons
+    TEST_ASSERT_EQUAL(theme::BG, g.at(12, row).bg);
+    TEST_ASSERT_EQUAL(theme::LABEL, g.at(13, row).bg);  // the filter: a neutral colour of its own
+    TEST_ASSERT_EQUAL(theme::LABEL, g.at(22, row).bg);
+    TEST_ASSERT_EQUAL(theme::BG, g.at(23, row).bg);
+    TEST_ASSERT_EQUAL(theme::BG, g.at(24, row).bg);
+    TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(25, row).bg);
+    TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(34, row).bg);
+    TEST_ASSERT_EQUAL(theme::BG, g.at(35, row).bg);
+    TEST_ASSERT_EQUAL(theme::BG, g.at(36, row).bg);
+    TEST_ASSERT_EQUAL(theme::DIM, g.at(37, row).bg);
     TEST_ASSERT_EQUAL(theme::DIM, g.at(46, row).bg);
     TEST_ASSERT_EQUAL(theme::BG, g.at(47, row).bg);
   }
-  for (int col : {5, 20, 35}) {  // first letter of each label: dark, bold
+  for (int col : {3, 15, 26, 38}) {  // first letter of each label: dark, bold
     TEST_ASSERT_EQUAL(theme::BG, g.at(col, 17).fg);
     TEST_ASSERT_TRUE(g.at(col, 17).attr & ATTR_BOLD);
   }
-  AgentsHit h = agentsHit(200, 16 * 24 + 5, v);
+  AgentsHit h = agentsHit(300, 16 * 24 + 5, v);
   TEST_ASSERT_EQUAL(AgentsHit::ACT, h.kind);
   TEST_ASSERT_EQUAL(-1, h.index);
   TEST_ASSERT_EQUAL_STRING("stopall", h.action);
@@ -472,18 +476,19 @@ void test_agents_age_bulk_confirm() {
   TEST_ASSERT_EQUAL(AgentsHit::ACT, h.kind);
   TEST_ASSERT_EQUAL(-1, h.index);
   TEST_ASSERT_EQUAL_STRING("new", h.action);
-  // Every column of the strip, both rows: three hit boxes with inert gaps.
+  // Every column of the strip, both rows: four hit boxes (1-10, 13-22, 25-34, 37-46) with inert gaps.
   for (int col = 0; col < GRID_COLS; col++)
     for (int y : {16 * 24, 17 * 24 + 23}) {
-      const char* want = col >= 1 && col <= 14 ? "new" : col >= 17 && col <= 30 ? "stopall"
-                         : col >= 33 && col <= 46 ? "clear" : nullptr;
+      const char* want = col >= 1 && col <= 10 ? "new" : col >= 13 && col <= 22 ? "filter"
+                         : col >= 25 && col <= 34 ? "stopall" : col >= 37 && col <= 46 ? "clear" : nullptr;
       h = agentsHit(col * 10 + 9, y, v);
-      TEST_ASSERT_EQUAL_MESSAGE(want ? AgentsHit::ACT : AgentsHit::NONE, h.kind, "strip column");
-      if (want) TEST_ASSERT_EQUAL_STRING(want, h.action);
+      TEST_ASSERT_EQUAL_MESSAGE(want ? (strcmp(want, "filter") ? AgentsHit::ACT : AgentsHit::FILTER) : AgentsHit::NONE,
+                                h.kind, "strip column");
+      if (want && strcmp(want, "filter")) TEST_ASSERT_EQUAL_STRING(want, h.action);
     }
   TEST_ASSERT_EQUAL(AgentsHit::OPEN, agentsHit(60, 15 * 24 + 20, v).kind);  // last tile row still opens
   TEST_ASSERT_EQUAL(12, agentsHit(60, 15 * 24 + 20, v).index);
-  TEST_ASSERT_EQUAL(AgentsHit::NAV, agentsHit(60, 18 * 24, v).kind);
+  TEST_ASSERT_EQUAL(AgentsHit::NAV, agentsHit(200, 18 * 24, v).kind);
   // Nothing working or done: only + NEW, and the rest of the strip is inert.
   AgentsView q;
   parseAgents("aaaa1111|B|claude|sac||5|||ls\n"
@@ -492,13 +497,13 @@ void test_agents_age_bulk_confirm() {
   check(g);
   d = g.dump();
   TEST_ASSERT_NULL(strstr(d.c_str(), "STOP ALL"));
-  TEST_ASSERT_NULL(strstr(d.c_str(), "CLEAR DONE"));
+  TEST_ASSERT_NULL(strstr(d.c_str(), "CLR DONE"));
   TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "+ NEW"));
   TEST_ASSERT_EQUAL(theme::VALUE, g.at(5, 16).bg);
-  TEST_ASSERT_EQUAL(theme::BG, g.at(20, 16).bg);
+  TEST_ASSERT_EQUAL(theme::BG, g.at(30, 16).bg);
   TEST_ASSERT_EQUAL(theme::BG, g.at(35, 16).bg);
   TEST_ASSERT_EQUAL_STRING("new", agentsHit(60, 16 * 24 + 5, q).action);
-  TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(200, 16 * 24 + 5, q).kind);
+  TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(300, 16 * 24 + 5, q).kind);
   TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(400, 17 * 24 + 5, q).kind);
   // Only one kind: + NEW and its button, the other third stays inert.
   AgentsView w;
@@ -507,18 +512,18 @@ void test_agents_age_bulk_confirm() {
   check(g);
   TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "+ NEW"));
   TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "STOP ALL"));
-  TEST_ASSERT_NULL(strstr(g.dump().c_str(), "CLEAR DONE"));
+  TEST_ASSERT_NULL(strstr(g.dump().c_str(), "CLR DONE"));
   TEST_ASSERT_EQUAL_STRING("new", agentsHit(60, 17 * 24, w).action);
-  TEST_ASSERT_EQUAL_STRING("stopall", agentsHit(200, 17 * 24, w).action);
+  TEST_ASSERT_EQUAL_STRING("stopall", agentsHit(300, 17 * 24, w).action);
   TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(400, 17 * 24, w).kind);
   parseAgents("cccc3333|D|pi|idle||5|||\n", w);
   pages::agents(g, w, "3:04 PM");
   check(g);
   TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "+ NEW"));
   TEST_ASSERT_NULL(strstr(g.dump().c_str(), "STOP ALL"));
-  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "CLEAR DONE"));
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "CLR DONE"));
   TEST_ASSERT_EQUAL_STRING("new", agentsHit(60, 17 * 24, w).action);
-  TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(200, 17 * 24, w).kind);
+  TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(300, 17 * 24, w).kind);
   TEST_ASSERT_EQUAL_STRING("clear", agentsHit(400, 17 * 24, w).action);
   // No agents at all: the message stays and + NEW is still there.
   const AgentsView none{};
@@ -527,12 +532,12 @@ void test_agents_age_bulk_confirm() {
   TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "no agents running"));
   TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "+ NEW"));
   TEST_ASSERT_EQUAL(theme::VALUE, g.at(1, 16).bg);
-  TEST_ASSERT_EQUAL(theme::VALUE, g.at(14, 17).bg);
+  TEST_ASSERT_EQUAL(theme::VALUE, g.at(10, 17).bg);
   h = agentsHit(60, 16 * 24 + 5, none);
   TEST_ASSERT_EQUAL(AgentsHit::ACT, h.kind);
   TEST_ASSERT_EQUAL(-1, h.index);
   TEST_ASSERT_EQUAL_STRING("new", h.action);
-  TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(200, 16 * 24 + 5, none).kind);
+  TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(300, 16 * 24 + 5, none).kind);
   TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(60, 16 * 24 + 5, v, 0).kind);  // not on the detail page
   pages::agents(g, v, "3:04 PM", 0);
   check(g);
@@ -611,7 +616,7 @@ void test_agents_age_bulk_confirm() {
   TEST_ASSERT_EQUAL(T::SEND, agentsConfirm(r, {AgentsHit::ACT, 0, "no"}, 1000, arm));  // action "no" never arms
   // STOP ALL and CLEAR DONE always take two taps, each on its own, and are not risky approvals.
   arm = {};
-  const AgentsHit stop = agentsHit(200, 16 * 24, v), clear = agentsHit(400, 16 * 24, v);
+  const AgentsHit stop = agentsHit(300, 16 * 24, v), clear = agentsHit(400, 16 * 24, v);
   const AgentsHit fresh = agentsHit(60, 16 * 24, v);
   TEST_ASSERT_EQUAL_STRING("stopall", stop.action);
   TEST_ASSERT_EQUAL_STRING("clear", clear.action);
@@ -768,6 +773,257 @@ void test_night_brightness() {
   TEST_ASSERT_GREATER_THAN_INT(0, pages::brightnessDuty(15));  // the cap is dim, not off
 }
 
+void test_agents_pages_filter_queue() {
+  auto check = [](const Grid& g) {
+    std::istringstream in(g.dump());
+    std::string line;
+    int rows = 0;
+    while (std::getline(in, line)) { TEST_ASSERT_EQUAL(GRID_COLS, displayCols(line)); rows++; }
+    TEST_ASSERT_EQUAL(GRID_ROWS, rows);
+  };
+  // Meta line: total/need/health come from the bridge, not the agent lines.
+  AgentsView v;
+  TEST_ASSERT_EQUAL(1, parseAgents("#|total=40|need=3|health=orca down\naaaa1111|B|pi|a||5|||\n", v));
+  TEST_ASSERT_EQUAL(40, v.total);
+  TEST_ASSERT_EQUAL(3, v.need);
+  TEST_ASSERT_EQUAL_STRING("orca down", v.health);
+  AgentsView no_meta;
+  TEST_ASSERT_EQUAL(1, parseAgents("aaaa1111|B|pi|a||5|||\n", no_meta));
+  TEST_ASSERT_EQUAL(1, no_meta.total);
+  TEST_ASSERT_EQUAL(1, no_meta.need);
+  TEST_ASSERT_EQUAL_STRING("", no_meta.health);
+  AgentsView bad_meta;
+  TEST_ASSERT_EQUAL(1, parseAgents("#|total=x|need=3|health=h\naaaa1111|B|pi|a||5|||\n", bad_meta));
+  TEST_ASSERT_EQUAL(1, bad_meta.total);  // the meta line failed: what we got
+  TEST_ASSERT_EQUAL_STRING("", bad_meta.health);
+  // Flag letters: P = remote, X = risky.
+  AgentsView flag;
+  parseAgents("k1|W|pi|a|PZ|5|||\n", flag);
+  TEST_ASSERT_TRUE(flag.a[0].remote);
+  TEST_ASSERT_FALSE(flag.a[0].risky);
+  parseAgents("k1|W|pi|a|X|5|||\n", flag);
+  TEST_ASSERT_FALSE(flag.a[0].remote);
+  TEST_ASSERT_TRUE(flag.a[0].risky);
+  Grid g;
+  // Footer "need you" uses the meta count, not the agents on this page.
+  AgentsView need7;
+  parseAgents("#|total=9|need=7|health=\nw1|W|pi|a||5|||\n", need7);
+  pages::agents(g, need7, "3:04 PM");
+  check(g);
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "7 need you"));
+  // Page control: the pager only shows past 16 agents; thirds of it act.
+  AgentsView p;
+  parseAgents("#|total=40|need=0|health=\naaaa1111|W|pi|a||5|||\n", p);
+  pages::agents(g, p, "3:04 PM");
+  check(g);
+  {
+    std::string d = g.dump();
+    TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "1/3"));
+    TEST_ASSERT_EQUAL('<', g.at(30, 18).ch);  // centres of the three 7-column thirds (27-33, 34-40, 41-47)
+    TEST_ASSERT_EQUAL('>', g.at(44, 18).ch);
+    TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "AGENTS 40"));
+    TEST_ASSERT_NULL(strstr(d.c_str(), "tap: next"));  // dropped while the pager is there
+  }
+  AgentsHit h = agentsHit(30 * 10 + 5, 18 * 24 + 5, p);
+  TEST_ASSERT_EQUAL(AgentsHit::PAGE, h.kind);
+  TEST_ASSERT_EQUAL(-1, h.index);
+  h = agentsHit(44 * 10 + 5, 19 * 24 + 5, p);
+  TEST_ASSERT_EQUAL(AgentsHit::PAGE, h.kind);
+  TEST_ASSERT_EQUAL(1, h.index);
+  TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(37 * 10 + 5, 18 * 24 + 5, p).kind);  // middle third
+  TEST_ASSERT_EQUAL(AgentsHit::NAV, agentsHit(26 * 10 + 5, 18 * 24 + 5, p).kind);
+  TEST_ASSERT_EQUAL(AgentsHit::PAGE, agentsHit(27 * 10, 18 * 24, p).kind);   // first and last column of the control
+  TEST_ASSERT_EQUAL(AgentsHit::PAGE, agentsHit(47 * 10 + 9, 19 * 24 + 23, p).kind);
+  TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(40 * 10 + 5, 18 * 24 + 5, p).kind);
+  TEST_ASSERT_EQUAL(AgentsHit::NAV, agentsHit(5 * 10, 19 * 24 + 5, p).kind);
+  // The real clock is 20 columns and would run under the pager: with 2+ pages it is not drawn.
+  {
+    const char* clk = "11-28-26 12:47:33 PM";
+    pages::agents(g, p, clk);
+    check(g);
+    TEST_ASSERT_NULL(strstr(g.dump().c_str(), "12:47"));
+    TEST_ASSERT_EQUAL('<', g.at(30, 18).ch);
+    TEST_ASSERT_EQUAL('>', g.at(44, 18).ch);
+    AgentsView one;
+    parseAgents("#|total=3|need=0|health=\naaaa1111|W|pi|a||5|||\n", one);
+    pages::agents(g, one, clk);
+    check(g);
+    TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), clk));  // one page: the clock as today
+    TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "tap: next"));
+    TEST_ASSERT_EQUAL(AgentsHit::NAV, agentsHit(30 * 10, 18 * 24, one).kind);
+    // Worst-case left side: a 4-digit total and 3-digit need stay clear of col 27.
+    AgentsView wide;
+    parseAgents("#|total=9999|need=999|health=\naaaa1111|W|pi|a||5|||\n", wide);
+    pages::agents(g, wide, clk);
+    TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "999 need you"));
+    TEST_ASSERT_TRUE(g.at(26, 18).ch == ' ' || g.at(26, 18).ch == 0);
+  }
+  AgentsView p16;
+  parseAgents("#|total=16|need=0|health=\naaaa1111|W|pi|a||5|||\n", p16);
+  pages::agents(g, p16, "3:04 PM");
+  check(g);
+  TEST_ASSERT_NULL(strstr(g.dump().c_str(), "1/1"));
+  TEST_ASSERT_EQUAL(AgentsHit::NAV, agentsHit(30 * 10 + 5, 18 * 24 + 5, p16).kind);
+  // agentsPageOffset clamps, never wraps.
+  TEST_ASSERT_EQUAL(16, agentsPageOffset(0, 40, 1));
+  TEST_ASSERT_EQUAL(32, agentsPageOffset(32, 40, 1));
+  TEST_ASSERT_EQUAL(0, agentsPageOffset(0, 40, -1));
+  TEST_ASSERT_EQUAL(0, agentsPageOffset(16, 40, -1));
+  TEST_ASSERT_EQUAL(32, agentsPageOffset(48, 40, 0));
+  TEST_ASSERT_EQUAL(0, agentsPageOffset(5, 0, 0));
+  // Filter cycling, names, and the footer label.
+  TEST_ASSERT_EQUAL(AGENTS_NEED, agentsFilterNext(0));
+  TEST_ASSERT_EQUAL(AGENTS_WORK, agentsFilterNext(1));
+  TEST_ASSERT_EQUAL(AGENTS_DONE, agentsFilterNext(2));
+  TEST_ASSERT_EQUAL(AGENTS_ALL, agentsFilterNext(3));
+  TEST_ASSERT_EQUAL_STRING("need", agentsFilterName(1));
+  AgentsView fl;
+  fl.filter = AGENTS_NEED;
+  fl.total = 3;
+  char label[16];
+  agentsFilterLabel(fl, label, sizeof label);
+  TEST_ASSERT_EQUAL_STRING("NEED 3", label);
+  // The filter is the second strip button (cols 13-22, rows 16-17): one tap, not a bulk action.
+  TEST_ASSERT_EQUAL(AgentsHit::FILTER, agentsHit(13 * 10, 16 * 24, p).kind);
+  TEST_ASSERT_EQUAL(AgentsHit::FILTER, agentsHit(22 * 10 + 9, 17 * 24 + 23, p).kind);
+  TEST_ASSERT_EQUAL(AgentsHit::NAV, agentsHit(5 * 10 + 5, 18 * 24 + 5, p).kind);  // the footer label is static
+  pages::agents(g, fl, "3:04 PM");
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "NEED 3"));
+  // Empty message per filter.
+  for (int f = 0; f <= 3; f++) {
+    AgentsView e{};
+    e.filter = f;
+    pages::agents(g, e, "3:04 PM");
+    check(g);
+    const char* want = f == AGENTS_NEED ? "nothing needs you" : f == AGENTS_WORK ? "nothing working"
+                        : f == AGENTS_DONE ? "nothing finished" : "no agents running";
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(g.dump().c_str(), want), want);
+  }
+  // agentsNext: the first B, else the first Q, skipping the just-answered.
+  AgentsView nv;
+  parseAgents("k1|W|pi|a||5|||\nk2|Q|pi|b||5|||\nk3|B|pi|c||5|||\nk4|B|pi|d||5|||\n", nv);
+  TEST_ASSERT_EQUAL(2, agentsNext(nv, "k0"));
+  TEST_ASSERT_EQUAL(3, agentsNext(nv, "k3"));
+  parseAgents("k1|W|pi|a||5|||\nk2|Q|pi|b||5|||\n", nv);
+  TEST_ASSERT_EQUAL(-1, agentsNext(nv, "k2"));
+  TEST_ASSERT_EQUAL(1, agentsNext(nv, "k9"));
+  // Health line: red while there is no tap result; a fresh result hides it.
+  AgentsView hv;
+  snprintf(hv.health, sizeof hv.health, "%s", "orca down");
+  hv.status[0] = '\0';
+  pages::agents(g, hv, "3:04 PM");
+  check(g);
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "orca down"));
+  TEST_ASSERT_EQUAL(theme::STATE_BAD, g.at(4, 19).fg);
+  snprintf(hv.status, sizeof hv.status, "%s", "sent");
+  pages::agents(g, hv, "3:04 PM");
+  check(g);
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "sent"));
+  TEST_ASSERT_NULL(strstr(g.dump().c_str(), "orca down"));
+  AgentsView ex;
+  snprintf(ex.health, sizeof ex.health, "%s", "x");
+  snprintf(ex.status, sizeof ex.status, "%s", "sent");
+  ex.status_ms = 1000;
+  agentsExpireResult(ex, 1000 + AGENTS_RESULT_MS);
+  TEST_ASSERT_EQUAL_STRING("sent", ex.status);  // still within the window
+  agentsExpireResult(ex, 1000 + AGENTS_RESULT_MS + 1);
+  TEST_ASSERT_EQUAL_STRING("", ex.status);
+  ex.health[0] = '\0';
+  snprintf(ex.status, sizeof ex.status, "%s", "sent");
+  agentsExpireResult(ex, 99999);
+  TEST_ASSERT_EQUAL_STRING("sent", ex.status);  // no health to give way to
+  snprintf(ex.health, sizeof ex.health, "%s", "x");
+  ex.status_ms = 0;
+  agentsExpireResult(ex, 99999);
+  TEST_ASSERT_EQUAL_STRING("sent", ex.status);  // a link state, not a tap result
+  // L marks a remote agent's tile.
+  AgentsView lp;
+  parseAgents("k1|W|pi|a|P|5|||\n", lp);
+  pages::agents(g, lp, "3:04 PM");
+  check(g);
+  TEST_ASSERT_EQUAL('L', g.at(11, 0).ch);
+  TEST_ASSERT_EQUAL(theme::DIM, g.at(11, 0).fg);
+  AgentsView ln;
+  parseAgents("k1|W|pi|a||5|||\n", ln);
+  pages::agents(g, ln, "3:04 PM");
+  check(g);
+  TEST_ASSERT_NOT_EQUAL('L', g.at(11, 0).ch);
+}
+
+void test_agents_answer_flow() {
+  // 1: the guard after an answer. Back on the grid it judges the release; after an advance, the press.
+  TEST_ASSERT_TRUE(agentsTapTooEarly(1000, 1499, 1000, false));
+  TEST_ASSERT_FALSE(agentsTapTooEarly(1000, 1500, 1000, false));
+  TEST_ASSERT_TRUE(agentsTapTooEarly(1450, 1600, 1000, true));  // pressed 450 ms after: ignored
+  TEST_ASSERT_TRUE(agentsTapTooEarly(2499, 2700, 1000, true));
+  TEST_ASSERT_FALSE(agentsTapTooEarly(2500, 2600, 1000, true));  // pressed 1500 ms after: allowed
+  TEST_ASSERT_TRUE(agentsTapTooEarly(900, 3000, 1000, true));    // went down before the answer
+  TEST_ASSERT_TRUE(agentsTapTooEarly(1700, 1900, 1000, true));   // a "did it register?" tap at 700-900 ms
+  TEST_ASSERT_FALSE(agentsTapTooEarly(1000, 1600, 1000, false));  // back on the grid: 600 ms is enough
+  TEST_ASSERT_TRUE(agentsTapTooEarly(5, 20, 0xFFFFFFF0u, true));  // across the millis() wrap
+  // 24.8 days idle after an advancing answer must not swallow taps (a signed gap would).
+  TEST_ASSERT_FALSE(agentsTapTooEarly(1000u + 0x80000000u, 1100u + 0x80000000u, 1000, true));
+  TEST_ASSERT_FALSE(agentsTapTooEarly(1000u + 0x80000000u + 86400000u, 2000u + 0x80000000u + 86400000u, 1000, true));
+  TEST_ASSERT_TRUE(agentsTapTooEarly(1000u - 4000u, 3000, 1000, true));   // held from 4 s before the answer
+  // 4: the queue. Others needing the user on this page win; else the NEED filter if more exist elsewhere.
+  AgentsView v;
+  parseAgents("#|total=3|need=1|health=\nk1|B|pi|a||5|||\nk2|W|pi|b||5|||\n", v);
+  AgentsQueue q = agentsQueue(v, "k1");
+  TEST_ASSERT_EQUAL(-1, q.next);
+  TEST_ASSERT_FALSE(q.need_filter);  // the one that needed the user was the one answered
+  parseAgents("#|total=40|need=3|health=\nk1|B|pi|a||5|||\nk2|W|pi|b||5|||\n", v);
+  q = agentsQueue(v, "k1");
+  TEST_ASSERT_EQUAL(-1, q.next);
+  TEST_ASSERT_TRUE(q.need_filter);  // two more elsewhere
+  q = agentsQueue(v, "k2");         // answered a working one: k1 still needs the user, on this page
+  TEST_ASSERT_EQUAL(0, q.next);
+  parseAgents("#|total=2|need=2|health=\nk1|B|pi|a||5|||\nk2|Q|pi|b||5|||\n", v);
+  q = agentsQueue(v, "k1");
+  TEST_ASSERT_EQUAL(1, q.next);
+  TEST_ASSERT_FALSE(q.need_filter);
+  // 5: the pending slot never loses an answer.
+  TEST_ASSERT_TRUE(AgentsSlot::STORE == agentsSlot(false, false, false));
+  TEST_ASSERT_TRUE(AgentsSlot::STORE == agentsSlot(false, false, true));
+  TEST_ASSERT_TRUE(AgentsSlot::REJECT == agentsSlot(true, false, false));  // answer over answer
+  TEST_ASSERT_TRUE(AgentsSlot::DROP == agentsSlot(true, false, true));     // show never replaces an answer
+  TEST_ASSERT_TRUE(AgentsSlot::STORE == agentsSlot(true, true, false));    // a pending show gives way
+  TEST_ASSERT_TRUE(AgentsSlot::STORE == agentsSlot(true, true, true));
+  // 8: what the status line says about a tap's reply.
+  char out[40];
+  agentsTapStatus(200, true, "", out, sizeof out);
+  TEST_ASSERT_EQUAL_STRING("sent", out);
+  agentsTapStatus(200, true, "stopped 3\n", out, sizeof out);
+  TEST_ASSERT_EQUAL_STRING("stopped 3", out);
+  agentsTapStatus(200, false, "stopped 3", out, sizeof out);
+  TEST_ASSERT_EQUAL_STRING("tap failed", out);
+  agentsTapStatus(409, true, "stale: revision moved", out, sizeof out);
+  TEST_ASSERT_EQUAL_STRING("stale: revision moved", out);
+  agentsTapStatus(409, true, "stale", out, sizeof out);
+  TEST_ASSERT_EQUAL_STRING("too late: agent moved on", out);  // a bare "stale" keeps the friendly words
+  agentsTapStatus(409, true, "", out, sizeof out);
+  TEST_ASSERT_EQUAL_STRING("too late: agent moved on", out);
+  agentsTapStatus(503, false, "orca: timed out", out, sizeof out);
+  TEST_ASSERT_EQUAL_STRING("orca: timed out", out);
+  agentsTapStatus(503, true, "", out, sizeof out);
+  TEST_ASSERT_EQUAL_STRING("tap failed", out);
+  agentsTapStatus(503, true, "bad\x01text", out, sizeof out);  // not printable: the fixed words
+  TEST_ASSERT_EQUAL_STRING("tap failed", out);
+  agentsTapStatus(409, true, "0123456789012345678901234567890123456789", out, sizeof out);  // 40: too long
+  TEST_ASSERT_EQUAL_STRING("too late: agent moved on", out);
+  agentsTapStatus(0, false, "", out, sizeof out);
+  TEST_ASSERT_EQUAL_STRING("tap failed", out);
+  // 7: all 40 characters of health survive parsing; the status line shows as many as fit.
+  AgentsView h;
+  parseAgents("#|total=1|need=0|health=0123456789012345678901234567890123456789\nk1|W|pi|a||5|||\n", h);
+  TEST_ASSERT_EQUAL_STRING("0123456789012345678901234567890123456789", h.health);
+  h.status[0] = '\0';
+  Grid g;
+  pages::agents(g, h, "3:04 PM");
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "012345678901234567890123456789012"));  // cols 4-36
+  TEST_ASSERT_EQUAL('0' + 9, g.at(4 + 29, 19).ch);
+  TEST_ASSERT_TRUE(g.at(37, 19).ch == ' ' || g.at(37, 19).ch == 0);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_overview_matches_golden);
@@ -788,6 +1044,8 @@ int main() {
   RUN_TEST(test_agents_alert);
   RUN_TEST(test_agents_animation);
   RUN_TEST(test_agents_sprites);
+  RUN_TEST(test_agents_pages_filter_queue);
+  RUN_TEST(test_agents_answer_flow);
   RUN_TEST(test_sprite_palette);
   RUN_TEST(test_night_brightness);
   return UNITY_END();

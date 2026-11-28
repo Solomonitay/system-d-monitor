@@ -33,24 +33,28 @@ void toBody(const char* d, size_t n, void* ctx) {
 
 SemaphoreHandle_t g_lock;
 AgentsView g_view;          // guarded by g_lock
+bool g_pending_show = false;  // guarded by g_lock: the pending tap is a "show"
 char g_pending[96] = "";    // guarded by g_lock: "/act?..." path waiting to be sent
 uint32_t g_pending_ms = 0;  // guarded by g_lock: when it was queued
-std::atomic<bool> g_active{false}, g_paused{false};
+std::atomic<bool> g_active{false}, g_paused{false}, g_kick{false};
+std::atomic<uint8_t> g_filter{0};
+std::atomic<int> g_offset{0};
 std::atomic<uint32_t> g_gen{0}, g_alerts{0};
 uint32_t g_connect_ms, g_read_ms;
 
-void setStatus(const char* s) {
+void setStatus(const char* s, bool result = false) {  // result: a tap's outcome, which later gives way to health
   xSemaphoreTake(g_lock, portMAX_DELAY);
   snprintf(g_view.status, sizeof g_view.status, "%s", s);
+  g_view.status_ms = result ? millis() : 0;
   xSemaphoreGive(g_lock);
   g_gen++;
 }
 
-http::Result fetch(const char* path, Body& body) {
+http::Result fetch(const char* path, Body& body, bool error_body = false) {
   body.len = 0;
   body.data[0] = '\0';
   // Taps wait on the Orca CLI, so allow far longer than a metrics read.
-  return http::get(AGENTS_HOST, AGENTS_PORT, path, toBody, &body, g_connect_ms, g_read_ms + 8000);
+  return http::get(AGENTS_HOST, AGENTS_PORT, path, toBody, &body, g_connect_ms, g_read_ms + 8000, error_body);
 }
 
 void task(void*) {
@@ -72,27 +76,36 @@ void task(void*) {
     xSemaphoreGive(g_lock);
     if (path[0] && !fresh) {
       LOGF("[agents] %s expired unsent\n", strchr(path, 'k'));
-      setStatus("tap expired");
+      setStatus("tap expired", true);
     } else if (path[0]) {
-      const http::Result r = fetch(path, body);
+      const http::Result r = fetch(path, body, true);
       LOGF("[agents] %s -> %d %s\n", strchr(path, 'k'), r.status, body.data);
-      // A short reply says what happened ("stopped 3"); show it instead of a bare "sent".
-      setStatus(r.err == http::Err::OK && r.status == 200
-                    ? (body.len && body.len < sizeof g_view.status ? body.data : "sent") :
-                r.status == 409 ? "too late: agent moved on" : "tap failed");
+      // A short reply says what happened ("stopped 3", or why a tap failed); show it instead of a bare "sent".
+      char msg[sizeof g_view.status];
+      agentsTapStatus(r.status, r.err == http::Err::OK, body.data, msg, sizeof msg);
+      setStatus(msg, true);
     }
     // Asleep on another page: nothing to refresh. The agents page keeps polling, so it never wakes stale.
     if (g_paused && !g_active) {
       vTaskDelay(pdMS_TO_TICKS(200));
       continue;
     }
-    snprintf(path, sizeof path, "/agents?t=%s", AGENTS_TOKEN);
+    // Worst case 25 bytes + the token: "/agents?t=" 10, "&o=" 3 + 5 digits, "&f=" 3 + "need" 4.
+    static_assert(sizeof(AGENTS_TOKEN) - 1 + 25 < sizeof path, "AGENTS_TOKEN too long for path");
+    const uint8_t filter = g_filter;
+    const int offset = g_offset;
+    snprintf(path, sizeof path, "/agents?t=%s&o=%d&f=%s", AGENTS_TOKEN, offset, agentsFilterName(filter));
     const http::Result r = fetch(path, body);
     if (r.err == http::Err::OK && r.status == 200) {
       parseAgents(body.data, parsed);
       xSemaphoreTake(g_lock, portMAX_DELAY);
-      memcpy(g_view.a, parsed.a, sizeof g_view.a);
-      g_view.n = parsed.n;
+      if (filter == g_filter && offset == g_offset) {  // else the answer is for a page no longer asked for
+        memcpy(g_view.a, parsed.a, sizeof g_view.a);
+        g_view.n = parsed.n;
+        g_view.total = parsed.total;
+        g_view.need = parsed.need;
+        memcpy(g_view.health, parsed.health, sizeof g_view.health);
+      }
       if (strcmp(g_view.status, "connecting") == 0 || strncmp(g_view.status, "bridge", 6) == 0)
         g_view.status[0] = '\0';
       xSemaphoreGive(g_lock);
@@ -110,7 +123,7 @@ void task(void*) {
       xSemaphoreTake(g_lock, portMAX_DELAY);
       const bool tap = g_pending[0];
       xSemaphoreGive(g_lock);
-      if (tap) break;
+      if (tap || g_kick.exchange(false)) break;
       vTaskDelay(pdMS_TO_TICKS(50));
     }
   }
@@ -130,18 +143,37 @@ void begin(uint32_t connect_ms, uint32_t read_ms) {
 
 void setActive(bool on) { g_active = on && enabled(); }
 void setPaused(bool on) { g_paused = on; }
+void setQuery(uint8_t filter, int offset) {
+  g_filter = filter;
+  g_offset = offset;
+  g_kick = true;
+}
 
-void act(const char* key, const char* action, bool confirmed) {
-  if (!enabled()) return;
+bool act(const char* key, const char* action, bool confirmed) {
+  if (!enabled()) return false;
+  const bool show = strcmp(action, "show") == 0;
   xSemaphoreTake(g_lock, portMAX_DELAY);
+  const AgentsSlot slot = agentsSlot(g_pending[0], g_pending_show, show);
+  if (slot != AgentsSlot::STORE) {  // never overwrite an answer that has not gone out yet
+    if (slot == AgentsSlot::REJECT) {
+      snprintf(g_view.status, sizeof g_view.status, "busy: tap again");
+      g_view.status_ms = millis();
+    }
+    xSemaphoreGive(g_lock);
+    if (slot == AgentsSlot::REJECT) g_gen++;
+    return slot == AgentsSlot::DROP;
+  }
   // Worst case 35 bytes + the token: "/act?t=" 7, "&k=" 3 + key 11, "&a=" 3 + "stopall" 7, "&x=1" 4;
   // a longer path would lose its tail, and without x=1 the bridge refuses a risky approval.
   static_assert(sizeof(AGENTS_TOKEN) - 1 + 35 < sizeof g_pending, "AGENTS_TOKEN too long for g_pending");
   snprintf(g_pending, sizeof g_pending, "/act?t=%s&k=%s&a=%s%s", AGENTS_TOKEN, key, action, confirmed ? "&x=1" : "");
+  g_pending_show = show;
   g_pending_ms = millis();
   snprintf(g_view.status, sizeof g_view.status, "sending %s...", action);
+  g_view.status_ms = g_pending_ms;
   xSemaphoreGive(g_lock);
   g_gen++;
+  return true;
 }
 
 void snapshot(AgentsView& v) {

@@ -37,7 +37,7 @@ bool readLine(WiFiClient& c, char* buf, size_t len, uint32_t deadline) {
 }  // namespace
 
 Result get(const char* host, uint16_t port, const char* path, Sink sink, void* ctx,
-           uint32_t connect_ms, uint32_t read_ms) {
+           uint32_t connect_ms, uint32_t read_ms, bool error_body) {
   Result r;
   const uint32_t t0 = millis();
   IPAddress ip;
@@ -89,7 +89,7 @@ Result get(const char* host, uint16_t port, const char* path, Sink sink, void* c
       content_length = atol(line + 15);
     }
   }
-  if (r.status != 200) {
+  if (r.status != 200 && !error_body) {
     r.err = Err::STATUS;
     r.ms = millis() - t0;
     return r;
@@ -118,6 +118,7 @@ Result get(const char* host, uint16_t port, const char* path, Sink sink, void* c
   }
   if (r.err == Err::OK && (int32_t)(hard - millis()) <= 0) r.err = Err::TIMEOUT;
   c.stop();
+  if (r.status != 200) r.err = Err::STATUS;  // a read problem in an error body does not change what the reply was
   r.ms = millis() - t0;
   return r;
 }

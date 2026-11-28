@@ -16,6 +16,7 @@ struct Agent {
   char type[10];  // claude, codex, ...
   char name[20];
   bool risky;      // this approval is risky: approving takes two taps
+  bool remote;     // flag P: it lives on the laptop, not on the Spark
   uint32_t age_s;  // seconds in the current state
   char choices[4][22];  // answers it is offering (a menu, or replies to its question)
   uint8_t nchoice;
@@ -27,13 +28,49 @@ struct AgentsView {
   Agent a[AGENT_TILES];
   int n = 0;
   char status[40] = "connecting";  // bottom line: link state or the last tap's result
+  uint32_t status_ms = 0;          // when status became a tap result (millis()); 0 = a link state
+  int total = 0;                   // agents matching the filter on all pages
+  int need = 0;                    // agents in B or Q, whatever the filter
+  char health[41] = "";            // why the bridge is unwell; empty = fine
+  uint8_t filter = 0;              // AGENTS_FILTER_* shown (set by the caller, not parsed)
+  int offset = 0;                  // first agent of the page shown (ditto)
 };
 
-// Parses "key|state|type|name|flags|age|choices|task|text\n" (choices joined by ';') lines; returns the number of agents.
+// Grid filter, cycled by tapping its label; the names are what the bridge takes as f=.
+enum : uint8_t { AGENTS_ALL, AGENTS_NEED, AGENTS_WORK, AGENTS_DONE };
+const char* agentsFilterName(uint8_t f);                 // "all", "need", "work", "done"
+uint8_t agentsFilterNext(uint8_t f);                     // ALL -> NEED -> WORK -> DONE -> ALL
+void agentsFilterLabel(const AgentsView& v, char* out, size_t len);  // "NEED 3"
+// Page offset after a tap on an arrow (dir -1/+1; 0 just clamps): never wraps.
+int agentsPageOffset(int offset, int total, int dir);
+// The agent to open after answering `answered`: the first B, else the first Q, on
+// this page; -1 if none. The list is stale after an answer, hence the exclusion.
+int agentsNext(const AgentsView& v, const char* answered);
+// Taps after an answer: back on the grid, a tap is ignored for ANSWER ms after the answer; when the
+// answer opened the next agent, any touch that went down within ADVANCE ms of it is ignored.
+constexpr uint32_t AGENTS_ANSWER_GUARD_MS = 500, AGENTS_ADVANCE_GUARD_MS = 1500;
+bool agentsTapTooEarly(uint32_t press_ms, uint32_t now_ms, uint32_t answered_ms, bool advanced);
+// Where an answer leads: open agent `next` (>= 0); else the grid, on the NEED filter at page 0 if
+// need_filter (others still need the user, on another page or outside this filter).
+struct AgentsQueue { int next; bool need_filter; };
+AgentsQueue agentsQueue(const AgentsView& v, const char* answered);
+// The network task has one pending slot: STORE the new tap, REJECT it (an answer is pending), or DROP
+// it (a show must never replace a pending answer). A pending show gives way to anything.
+enum class AgentsSlot : uint8_t { STORE, REJECT, DROP };
+AgentsSlot agentsSlot(bool pending, bool pending_show, bool show);
+// Status text for a tap's reply: the bridge's short printable body if it sent one, else fixed words.
+// status 0 = no reply; complete = the 200 body was read to the end.
+void agentsTapStatus(int status, bool complete, const char* body, char* out, size_t len);
+// A tap result older than this gives way to the health line (only while there is one).
+constexpr uint32_t AGENTS_RESULT_MS = 5000;
+void agentsExpireResult(AgentsView& v, uint32_t now_ms);
+
+// Parses an optional meta line "#|total=N|need=N|health=..." then "key|state|type|name|flags|age|choices|task|text\n"
+// (choices joined by ';') lines; returns the number of agents. Without a meta line total/need are counted here.
 int parseAgents(const char* body, AgentsView& v);
 void agentAge(uint32_t s, char* out, size_t len);  // "45s", "4m", "2h", "3d"
 int agentIndex(const AgentsView& v, const char* key);  // -1 if it is no longer listed
-int agentsNeed(const AgentsView& v);  // how many are B or Q: waiting on the user
+int agentsNeed(const AgentsView& v);  // how many are B or Q (all pages): waiting on the user
 // Should this poll alert? prev_need is the count at the previous successful
 // poll, or -1 before the first one (which only sets the baseline).
 bool agentsAlert(int prev_need, int need);
@@ -47,7 +84,8 @@ bool agentsTapFresh(uint32_t queued_ms, uint32_t now_ms);
 
 struct AgentsHit {
   // NAV leaves the page, OPEN shows a tile's agent, BACK returns to the grid.
-  enum Kind : uint8_t { NONE, NAV, ACT, OPEN, BACK } kind;
+  // FILTER cycles the filter; PAGE has index -1/+1 for the arrow tapped.
+  enum Kind : uint8_t { NONE, NAV, ACT, OPEN, BACK, FILTER, PAGE } kind;
   int index;           // agent, for ACT and OPEN; -1 for the grid's bulk buttons
   const char* action;  // "ok", "no", "go", "stop", "1".."4" for a choice, or "new"/"stopall"/"clear", for ACT
 };

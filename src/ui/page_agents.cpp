@@ -11,6 +11,10 @@ namespace {
 
 constexpr int PER_ROW = 4, TILE_W = GRID_COLS / PER_ROW, TILE_H = 4;
 constexpr int FOOT_ROW = GRID_ROWS - 2, BULK_ROW = FOOT_ROW - 2, BULK_ROWS = 2;
+// Pager (only with more than one page): cols 27-47, rows 18-19, thirds of 7. It takes the clock's place
+// (the clock string is up to 20 columns, from col 27) and "tap: next"; "need you" ends by col 25.
+constexpr int PAGER_COL = 27, ARROW_W = 7, PAGER_W = 3 * ARROW_W;
+constexpr int STATUS_END = GRID_COLS - 11;  // the status text stops here (exclusive), before "tap: next"
 constexpr int TEXT_W = GRID_COLS - 2, TEXT_ROW = 2, TEXT_ROWS = 5;
 // 2x letters are two rows tall, so buttons that use them have an even height
 // and the label sits exactly in the middle; normal letters get an odd height.
@@ -81,6 +85,7 @@ void tile(Grid& g, int col, int row, const Agent& a, int frame) {
       }
       g.put(col + (TILE_W - SPRITE_W / 2) / 2 + cx, row + cy, ch, colour, ATTR_SPRITE);
     }
+  if (a.remote) g.text(col + TILE_W - 1, row, "L", theme::DIM);  // laptop; the sprite spans cols 3-8
   centred(g, col, row + 2, a.name, theme::TITLE, ATTR_BOLD);
   // The age rides in the label only when both fit; the state word matters more.
   char label[24], age[8];
@@ -133,16 +138,19 @@ int buttons(const Agent& a, Btn out[4]) {
   return a.nchoice;
 }
 
-// The grid's bulk buttons, shared by drawing and hit-testing: + NEW always, the
-// other two only when some agent is in the state they act on.
-int bulkButtons(const AgentsView& v, Btn out[3]) {
+// The grid's strip buttons, shared by drawing and hit-testing: + NEW and the filter
+// always, the other two only when some agent is in the state they act on.
+int bulkButtons(const AgentsView& v, Btn out[4]) {
   bool working = false, done = false;
   for (int i = 0; i < v.n; i++) working |= v.a[i].state == 'W', done |= v.a[i].state == 'D';
-  const int w = GRID_COLS / 3 - 2, step = GRID_COLS / 3;  // columns 1-14, 17-30, 33-46
+  const int w = 10, step = 12;  // columns 1-10, 13-22, 25-34, 37-46
+  static char filter[12];       // the filter button's label ("NEED 3"); the grid is drawn on one thread
+  agentsFilterLabel(v, filter, sizeof filter);
   int n = 0;
   out[n++] = {1, BULK_ROW, w, BULK_ROWS, "+ NEW", "new", theme::VALUE, false};
-  if (working) out[n++] = {1 + step, BULK_ROW, w, BULK_ROWS, "STOP ALL", "stopall", theme::STATE_WAIT, false};
-  if (done) out[n++] = {1 + 2 * step, BULK_ROW, w, BULK_ROWS, "CLEAR DONE", "clear", theme::DIM, false};
+  out[n++] = {1 + step, BULK_ROW, w, BULK_ROWS, filter, "filter", theme::LABEL, false};
+  if (working) out[n++] = {1 + 2 * step, BULK_ROW, w, BULK_ROWS, "STOP ALL", "stopall", theme::STATE_WAIT, false};
+  if (done) out[n++] = {1 + 3 * step, BULK_ROW, w, BULK_ROWS, "CLR DONE", "clear", theme::DIM, false};
   return n;
 }
 
@@ -216,13 +224,46 @@ void detail(Grid& g, const Agent& a, const char* status) {
   button(g, {1, BACK_ROW, GRID_COLS - 2, GRID_ROWS - BACK_ROW, "< BACK", nullptr, theme::DIM, true});
 }
 
+const char* emptyMessage(uint8_t f) {
+  return f == AGENTS_NEED ? "nothing needs you" : f == AGENTS_WORK ? "nothing working" : f == AGENTS_DONE ? "nothing finished" : "no agents running";
+}
+
+// "name=123" -> 123; false if the name differs or the rest is not 1-6 digits.
+bool number(const char* s, const char* name, int& out) {
+  const size_t l = strlen(name), d = strspn(s + l, "0123456789");
+  if (strncmp(s, name, l) || d == 0 || d > 6 || s[l + d]) return false;
+  out = atoi(s + l);
+  return true;
+}
+
+// "#|total=N|need=N|health=text"; anything else is not a meta line and changes nothing.
+bool meta(const char* p, const char* end, AgentsView& v) {
+  char tag[2], t[16], n[16], h[7 + sizeof v.health];  // room for "health=" + all 40
+  int total, need;
+  if (!(field(p, end, tag, sizeof tag) && field(p, end, t, sizeof t) && field(p, end, n, sizeof n) &&
+        field(p, end, h, sizeof h, true)) || strncmp(h, "health=", 7) || !number(t, "total=", total) ||
+      !number(n, "need=", need))
+    return false;
+  v.total = total, v.need = need;
+  snprintf(v.health, sizeof v.health, "%s", h + 7);
+  for (char* c = v.health; *c; c++) if (*c < ' ' || *c > '~') *c = '?';
+  return true;
+}
+
 }  // namespace
 
 int parseAgents(const char* body, AgentsView& v) {
   v.n = 0;
+  v.total = v.need = -1;  // until a meta line says
+  v.health[0] = '\0';
   for (const char* p = body; *p && v.n < AGENT_TILES;) {
     const char* end = strchr(p, '\n');
     if (!end) end = p + strlen(p);
+    if (*p == '#') {  // a meta line, or a malformed one: never an agent
+      meta(p, end, v);
+      p = *end ? end + 1 : end;
+      continue;
+    }
     Agent a{};
     char st[4] = "", flags[8] = "", age[12] = "", picks[92] = "";
     // The age must be a number, which is also what turns away an old-format
@@ -235,6 +276,7 @@ int parseAgents(const char* body, AgentsView& v) {
         age[0] && strlen(age) <= 10 && age[strspn(age, "0123456789")] == '\0') {  // 11 = cut short: too long
       a.state = st[0];
       a.risky = strchr(flags, 'X') != nullptr;
+      a.remote = strchr(flags, 'P') != nullptr;
       const unsigned long long s = strtoull(age, nullptr, 10);  // ten digits can pass 2^32: saturate
       a.age_s = s > UINT32_MAX ? UINT32_MAX : (uint32_t)s;
       for (const char* c = picks; *c && a.nchoice < 4;) {
@@ -247,6 +289,11 @@ int parseAgents(const char* body, AgentsView& v) {
     }
     p = *end ? end + 1 : end;
   }
+  if (v.total < 0) v.total = v.n;  // an old bridge: what we got
+  if (v.need < 0) {
+    v.need = 0;
+    for (int i = 0; i < v.n; i++) v.need += v.a[i].state == 'B' || v.a[i].state == 'Q';
+  }
   return v.n;
 }
 
@@ -257,10 +304,69 @@ void agentAge(uint32_t s, char* out, size_t len) {
   else snprintf(out, len, "%ud", (unsigned)(s / 86400));
 }
 
-int agentsNeed(const AgentsView& v) {
-  int need = 0;
-  for (int i = 0; i < v.n; i++) need += v.a[i].state == 'B' || v.a[i].state == 'Q';
-  return need;
+int agentsNeed(const AgentsView& v) { return v.need; }
+
+const char* agentsFilterName(uint8_t f) {
+  static const char* const NAMES[] = {"all", "need", "work", "done"};
+  return NAMES[f % 4];
+}
+uint8_t agentsFilterNext(uint8_t f) { return (f + 1) % 4; }
+void agentsFilterLabel(const AgentsView& v, char* out, size_t len) {
+  snprintf(out, len, "%s %d", agentsFilterName(v.filter), v.total);
+  for (char* c = out; *c && *c != ' '; c++) *c = (char)toupper((unsigned char)*c);
+}
+
+int agentsPageOffset(int offset, int total, int dir) {
+  const int last = total > 0 ? (total - 1) / AGENT_TILES * AGENT_TILES : 0, o = offset + dir * AGENT_TILES;
+  return o < 0 ? 0 : o > last ? last : o;
+}
+
+int agentsNext(const AgentsView& v, const char* answered) {
+  for (const char want : {'B', 'Q'})
+    for (int i = 0; i < v.n; i++)
+      if (v.a[i].state == want && strcmp(v.a[i].key, answered) != 0) return i;
+  return -1;
+}
+
+bool agentsTapTooEarly(uint32_t press_ms, uint32_t now_ms, uint32_t answered_ms, bool advanced) {
+  // Advanced to the next agent: its buttons sit under the finger that just answered, so judge by when the
+  // touch went down; a finger that landed within the guard is a double tap or a "did it work?" tap.
+  // Unsigned on purpose: a signed gap goes negative after 24.8 idle days and would swallow every tap.
+  // A touch that went down up to 5 s BEFORE the answer (still held) wraps to a huge gap and is ignored too.
+  const uint32_t gap = press_ms - answered_ms;
+  if (advanced) return gap < AGENTS_ADVANCE_GUARD_MS || gap > UINT32_MAX - 5000u;
+  return now_ms - answered_ms < AGENTS_ANSWER_GUARD_MS;
+}
+
+AgentsQueue agentsQueue(const AgentsView& v, const char* answered) {
+  AgentsQueue q{agentsNext(v, answered), false};
+  if (q.next >= 0) return q;
+  const int i = agentIndex(v, answered);
+  const int others = v.need - (i >= 0 && (v.a[i].state == 'B' || v.a[i].state == 'Q') ? 1 : 0);
+  q.need_filter = others > 0;  // more need the user, but on another page or outside this filter
+  return q;
+}
+
+AgentsSlot agentsSlot(bool pending, bool pending_show, bool show) {
+  if (!pending || pending_show) return AgentsSlot::STORE;  // a show is never worth keeping over a newer tap
+  return show ? AgentsSlot::DROP : AgentsSlot::REJECT;
+}
+
+void agentsTapStatus(int status, bool complete, const char* body, char* out, size_t len) {
+  char reason[40];
+  size_t n = strlen(body);
+  while (n && (body[n - 1] == '\n' || body[n - 1] == '\r' || body[n - 1] == ' ')) n--;
+  bool ok = n > 0 && n < len && n < sizeof reason;
+  for (size_t i = 0; ok && i < n; i++) ok = body[i] >= ' ' && body[i] <= '~';
+  snprintf(reason, sizeof reason, "%.*s", ok ? (int)n : 0, body);
+  if (status == 200) snprintf(out, len, "%s", !complete ? "tap failed" : reason[0] ? reason : "sent");
+  else if (status == 409 && (!reason[0] || strcmp(reason, "stale") == 0))  // a bare "stale" says nothing
+    snprintf(out, len, "too late: agent moved on");
+  else snprintf(out, len, "%s", reason[0] ? reason : "tap failed");
+}
+
+void agentsExpireResult(AgentsView& v, uint32_t now_ms) {
+  if (v.health[0] && v.status_ms && now_ms - v.status_ms > AGENTS_RESULT_MS) v.status[0] = '\0';
 }
 
 bool agentsAlert(int prev_need, int need) { return prev_need >= 0 && need > prev_need; }
@@ -286,9 +392,16 @@ AgentsHit agentsHit(int x, int y, const AgentsView& v, int sel) {
     if (const char* action = pressed(b, buttons(v.a[sel], b), col, row)) return {AgentsHit::ACT, sel, action};
     return {AgentsHit::NONE, -1, nullptr};
   }
-  if (row >= FOOT_ROW) return {AgentsHit::NAV, -1, nullptr};
-  Btn bulk[3];
-  if (const char* action = pressed(bulk, bulkButtons(v, bulk), col, row)) return {AgentsHit::ACT, -1, action};
+  if (row >= FOOT_ROW) {
+    if (v.total > AGENT_TILES && col >= PAGER_COL && col < PAGER_COL + PAGER_W) {
+      const int third = (col - PAGER_COL) / ARROW_W;  // the middle third does nothing
+      return {third == 1 ? AgentsHit::NONE : AgentsHit::PAGE, third - 1, nullptr};
+    }
+    return {AgentsHit::NAV, -1, nullptr};
+  }
+  Btn bulk[4];
+  if (const char* action = pressed(bulk, bulkButtons(v, bulk), col, row))
+    return strcmp(action, "filter") == 0 ? AgentsHit{AgentsHit::FILTER, -1, nullptr} : AgentsHit{AgentsHit::ACT, -1, action};
   const int i = (row / TILE_H) * PER_ROW + col / TILE_W;
   if (row >= TILE_H * PER_ROW || i >= v.n) return {AgentsHit::NONE, -1, nullptr};
   return {AgentsHit::OPEN, i, nullptr};
@@ -330,18 +443,29 @@ void pages::agents(Grid& g, const AgentsView& v, const char* clock, int sel, int
   if (sel >= 0 && sel < v.n) return detail(g, v.a[sel], v.status);
   const int need = agentsNeed(v);
   for (int i = 0; i < v.n; i++) tile(g, (i % PER_ROW) * TILE_W, (i / PER_ROW) * TILE_H, v.a[i], frame);
-  if (v.n == 0) g.text(2, 8, "no agents running", theme::DIM);
-  Btn bulk[3];
+  if (v.n == 0) g.text(2, 8, emptyMessage(v.filter), theme::DIM);
+  Btn bulk[4];
   for (int i = 0, n = bulkButtons(v, bulk); i < n; i++) button(g, bulk[i]);
   char line[GRID_COLS + 1];
-  snprintf(line, sizeof line, "AGENTS %d", v.n);
+  snprintf(line, sizeof line, "AGENTS %d", v.total);
   int col = g.text(1, FOOT_ROW, line, theme::BRAND, ATTR_BOLD);
   if (need) {
     snprintf(line, sizeof line, "  %d need you", need);
     g.text(col, FOOT_ROW, line, theme::STATE_BAD, ATTR_BOLD);
   }
-  g.textRight(GRID_COLS - 1, FOOT_ROW, clock, theme::DIM);
+  const bool pager = v.total > AGENT_TILES;
+  if (pager) {  // instead of the clock, which would run under it
+    snprintf(line, sizeof line, "%d/%d", v.offset / AGENT_TILES + 1, (v.total + AGENT_TILES - 1) / AGENT_TILES);
+    g.text(PAGER_COL + ARROW_W / 2, FOOT_ROW, "<", theme::TITLE, ATTR_BOLD);
+    g.text(PAGER_COL + PAGER_W / 2 - (int)strlen(line) / 2, FOOT_ROW, line, theme::TITLE, ATTR_BOLD);
+    g.text(PAGER_COL + 2 * ARROW_W + ARROW_W / 2, FOOT_ROW, ">", theme::TITLE, ATTR_BOLD);
+  } else {
+    g.textRight(GRID_COLS - 1, FOOT_ROW, clock, theme::DIM);
+  }
   g.text(1, FOOT_ROW + 1, "\xE2\x89\xA1", theme::TITLE, ATTR_BOLD);  // settings corner
-  g.text(4, FOOT_ROW + 1, v.status, theme::DIM, ATTR_NONE, GRID_COLS - 12);
-  g.textRight(GRID_COLS - 1, FOOT_ROW + 1, "tap: next", theme::DIM);
+  // A tap result or link state in status wins; with none, the bridge's health shows in red.
+  const bool unwell = !v.status[0] && v.health[0];
+  g.text(4, FOOT_ROW + 1, unwell ? v.health : v.status, unwell ? theme::STATE_BAD : theme::DIM,
+         unwell ? ATTR_BOLD : ATTR_NONE, pager ? PAGER_COL : STATUS_END);
+  if (!pager) g.textRight(GRID_COLS - 1, FOOT_ROW + 1, "tap: next", theme::DIM);
 }

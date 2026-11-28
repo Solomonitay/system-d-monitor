@@ -46,7 +46,6 @@ constexpr int TAP_MAX_MOVE = 24;
 constexpr uint32_t ROTATE_PAUSE_MS = 60000;  // a touch pauses auto-rotate (SPEC.md §9)
 // Local additions: the agent alert and night dimming.
 constexpr uint32_t JUMP_GUARD_MS = 1000;    // taps ignored after an alert's jump: the finger was aimed at the old page
-constexpr uint32_t ANSWER_GUARD_MS = 500;  // taps ignored right after an answer returns to the grid
 constexpr uint32_t PULSE_MS = 1000;         // alert pulse: PULSE_DIPS backlight dips over this long
 constexpr uint32_t PULSE_DIPS = 3, PULSE_DIM = 4;  // a dip is 1/PULSE_DIM of the duty
 constexpr uint32_t NIGHT_TOUCH_MS = 60000;  // a touch at night gives normal brightness this long
@@ -73,7 +72,8 @@ uint8_t saved_server = 0, saved_page = 0;  // what NVS holds (no read-back)
 bool save_pending = false;
 bool auto_jumped = false;  // on the agents page because of an alert, until the user changes page
 uint32_t jump_ms = 0;      // when that jump happened
-uint32_t answered_ms = 0;  // when an answer last sent the detail page back to the grid
+uint32_t answered_ms = 0;  // when an answer last left the detail page
+bool answered_advanced = false;  // ... and it opened the next agent rather than the grid
 uint32_t changed_ms = 0;
 void markChanged() {
   save_pending = true;
@@ -133,6 +133,13 @@ char agents_sel[sizeof(Agent::key)] = "";  // agent shown full-screen; empty = t
 int agentsSel() { return agents_sel[0] ? agentIndex(agents_view, agents_sel) : -1; }
 AgentsArm agents_arm;  // risky approval or bulk button waiting for its second tap
 int agents_frame = 0;  // creature animation step, bumped once a second by loop()
+uint8_t agents_filter = AGENTS_ALL;  // grid filter and page offset: what the poll asks for
+int agents_offset = 0;
+void agentsQuery(uint8_t filter, int offset) {
+  agents_filter = filter;
+  agents_offset = offset;
+  agents::setQuery(filter, offset);
+}
 
 pages::Settings settingsState() { return {poller::pollMs(), brightness_pct, theme_index, list_page, FW_VERSION}; }
 
@@ -143,6 +150,12 @@ void redraw() {
     char clock[sizeof view.clock];
     net::clock(clock, sizeof clock);
     agents::snapshot(agents_view);
+    // A shorter list can leave the page shown past its end: step back.
+    const int off = agentsPageOffset(agents_offset, agents_view.total, 0);
+    if (off != agents_offset) agentsQuery(agents_filter, off);
+    agents_view.filter = agents_filter;
+    agents_view.offset = agents_offset;
+    agentsExpireResult(agents_view, millis());
     const int sel = agentsSel();
     if (sel < 0) agents_sel[0] = '\0';  // the agent went away: back to the grid
     // Drawn over the bridge's status, so it goes away by itself when the arming expires.
@@ -245,11 +258,12 @@ void showServer(int index) {
   redraw();
 }
 
-void onTap(int x, int y) {
+void onTap(int x, int y, uint32_t press_ms) {
   LOGF("tap x=%d y=%d (col %d, row %d) on %s\n", x, y, x / 10, y / 24,
        page == pages::Page::SETTINGS ? "settings" : "dashboard");
   if (auto_jumped && millis() - jump_ms < JUMP_GUARD_MS) return;  // aimed at the page the alert replaced
-  if (millis() - answered_ms < ANSWER_GUARD_MS) return;  // a bounce of the answering tap would open a tile
+  // A bounce of the answering tap would open a tile; after an advance, a second tap would answer the next agent.
+  if (agentsTapTooEarly(press_ms, millis(), answered_ms, answered_advanced)) return;
   if (page == pages::Page::SETTINGS) return onSettingsTap(x, y);
   // The detail view has a full-width BACK button where the settings corner is.
   if (pages::isSettingsCorner(x, y) && !(page == pages::Page::AGENTS && agentsSel() >= 0)) return openSettings();
@@ -265,13 +279,20 @@ void onTap(int x, int y) {
     if (h.kind == AgentsHit::ACT) {
       const bool bulk = h.index < 0;  // + NEW / STOP ALL / CLEAR DONE go to the bridge with key "all"
       LOGF("  -> %s %s%s\n", h.action, bulk ? "all" : agents_view.a[h.index].name, send ? "" : " (armed)");
-      if (send) agents::act(bulk ? "all" : agents_view.a[h.index].key, h.action, tap == AgentsTap::CONFIRMED);
-      if (send && !bulk) {  // answered: back to the grid by itself; the result shows on its status line
-        agents_sel[0] = '\0';
+      const bool sent = send && agents::act(bulk ? "all" : agents_view.a[h.index].key, h.action, tap == AgentsTap::CONFIRMED);
+      if (sent && !bulk) {  // answered: on to the next agent needing the user, else the grid
+        const AgentsQueue q = agentsQueue(agents_view, agents_view.a[h.index].key);
+        if (q.next >= 0) snprintf(agents_sel, sizeof agents_sel, "%s", agents_view.a[q.next].key);
+        else agents_sel[0] = '\0';
+        if (q.need_filter) agentsQuery(AGENTS_NEED, 0);
         answered_ms = millis();
+        answered_advanced = q.next >= 0;
       }
     }
+    if (h.kind == AgentsHit::FILTER) agentsQuery(agentsFilterNext(agents_filter), 0);
+    if (h.kind == AgentsHit::PAGE) agentsQuery(agents_filter, agentsPageOffset(agents_offset, agents_view.total, h.index));
     if (h.kind != AgentsHit::NAV) return redraw();
+    agentsQuery(agents_filter, 0);  // leaving the page: back to the first
     page = pages::Page::OVERVIEW;
     auto_jumped = false;
     agents::setActive(false);
@@ -297,6 +318,7 @@ void onAgentsAlert(uint32_t now) {
     page = pages::Page::AGENTS;
     auto_jumped = true;  // no markChanged(): not the user's choice
     agents_sel[0] = '\0';
+    agentsQuery(AGENTS_ALL, 0);  // where the agent that needs the user is visible
     agents::setActive(true);
     redraw();
     jump_ms = millis();
@@ -356,7 +378,7 @@ void pollTouch(uint32_t now) {
     pressed = false;
     const int moved = abs(last_x - press_x) + abs(last_y - press_y);
     if (!swallow && !hold_fired && now - press_ms <= TAP_MAX_MS && moved < TAP_MAX_MOVE)
-      onTap(press_x, press_y);
+      onTap(press_x, press_y, press_ms);
   }
   if (pressed && !hold_fired && now - press_ms >= HOLD_MS) hold_fired = true;  // a hold isn't a tap
   // Sleep fires while the finger is still down, so it's clear it worked;

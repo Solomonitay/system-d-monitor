@@ -23,7 +23,8 @@ struct Result {
 using Sink = void (*)(const char* data, size_t len, void* ctx);
 
 Result get(const char* host, uint16_t port, const char* path, Sink sink, void* ctx,
-           uint32_t connect_ms, uint32_t read_ms);
+           uint32_t connect_ms, uint32_t read_ms,
+           bool error_body = false);  // error_body: also deliver the body of a non-200 reply (err stays STATUS)
 
 // Short reason for the footer: "dns gpu-box.lan", "refused", "timeout", "http 503", …
 void describe(const Result& r, const char* host, char* out, size_t len);
