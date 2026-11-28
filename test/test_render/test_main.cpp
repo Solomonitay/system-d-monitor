@@ -439,19 +439,28 @@ void test_agents_age_bulk_confirm() {
   pages::agents(g, v, "3:04 PM");
   check(g);
   std::string d = g.dump();
+  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "+ NEW"));
   TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "STOP ALL"));
   TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "CLEAR DONE"));
   for (int row = 16; row < 18; row++) {
-    TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(1, row).bg);
-    TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(22, row).bg);
-    TEST_ASSERT_EQUAL(theme::BG, g.at(23, row).bg);  // the gap between the halves
-    TEST_ASSERT_EQUAL(theme::DIM, g.at(25, row).bg);
+    TEST_ASSERT_EQUAL(theme::BG, g.at(0, row).bg);
+    TEST_ASSERT_EQUAL(theme::VALUE, g.at(1, row).bg);  // + NEW: the CONTINUE button's colour
+    TEST_ASSERT_EQUAL(theme::VALUE, g.at(14, row).bg);
+    TEST_ASSERT_EQUAL(theme::BG, g.at(15, row).bg);  // the gaps between the thirds
+    TEST_ASSERT_EQUAL(theme::BG, g.at(16, row).bg);
+    TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(17, row).bg);
+    TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(30, row).bg);
+    TEST_ASSERT_EQUAL(theme::BG, g.at(31, row).bg);
+    TEST_ASSERT_EQUAL(theme::BG, g.at(32, row).bg);
+    TEST_ASSERT_EQUAL(theme::DIM, g.at(33, row).bg);
     TEST_ASSERT_EQUAL(theme::DIM, g.at(46, row).bg);
     TEST_ASSERT_EQUAL(theme::BG, g.at(47, row).bg);
   }
-  TEST_ASSERT_EQUAL(theme::BG, g.at(8, 17).fg);  // dark, bold label
-  TEST_ASSERT_TRUE(g.at(8, 17).attr & ATTR_BOLD);
-  AgentsHit h = agentsHit(60, 16 * 24 + 5, v);
+  for (int col : {5, 20, 35}) {  // first letter of each label: dark, bold
+    TEST_ASSERT_EQUAL(theme::BG, g.at(col, 17).fg);
+    TEST_ASSERT_TRUE(g.at(col, 17).attr & ATTR_BOLD);
+  }
+  AgentsHit h = agentsHit(200, 16 * 24 + 5, v);
   TEST_ASSERT_EQUAL(AgentsHit::ACT, h.kind);
   TEST_ASSERT_EQUAL(-1, h.index);
   TEST_ASSERT_EQUAL_STRING("stopall", h.action);
@@ -459,11 +468,23 @@ void test_agents_age_bulk_confirm() {
   TEST_ASSERT_EQUAL(AgentsHit::ACT, h.kind);
   TEST_ASSERT_EQUAL(-1, h.index);
   TEST_ASSERT_EQUAL_STRING("clear", h.action);
-  TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(235, 16 * 24 + 5, v).kind);  // the gap
+  h = agentsHit(60, 16 * 24 + 5, v);
+  TEST_ASSERT_EQUAL(AgentsHit::ACT, h.kind);
+  TEST_ASSERT_EQUAL(-1, h.index);
+  TEST_ASSERT_EQUAL_STRING("new", h.action);
+  // Every column of the strip, both rows: three hit boxes with inert gaps.
+  for (int col = 0; col < GRID_COLS; col++)
+    for (int y : {16 * 24, 17 * 24 + 23}) {
+      const char* want = col >= 1 && col <= 14 ? "new" : col >= 17 && col <= 30 ? "stopall"
+                         : col >= 33 && col <= 46 ? "clear" : nullptr;
+      h = agentsHit(col * 10 + 9, y, v);
+      TEST_ASSERT_EQUAL_MESSAGE(want ? AgentsHit::ACT : AgentsHit::NONE, h.kind, "strip column");
+      if (want) TEST_ASSERT_EQUAL_STRING(want, h.action);
+    }
   TEST_ASSERT_EQUAL(AgentsHit::OPEN, agentsHit(60, 15 * 24 + 20, v).kind);  // last tile row still opens
   TEST_ASSERT_EQUAL(12, agentsHit(60, 15 * 24 + 20, v).index);
   TEST_ASSERT_EQUAL(AgentsHit::NAV, agentsHit(60, 18 * 24, v).kind);
-  // Nothing working or done: no buttons, and the strip is inert.
+  // Nothing working or done: only + NEW, and the rest of the strip is inert.
   AgentsView q;
   parseAgents("aaaa1111|B|claude|sac||5|||ls\n"
               "bbbb2222|B|claude|danger|X|5|Yes;yes, and always;No||rm -rf x\n", q);
@@ -472,23 +493,50 @@ void test_agents_age_bulk_confirm() {
   d = g.dump();
   TEST_ASSERT_NULL(strstr(d.c_str(), "STOP ALL"));
   TEST_ASSERT_NULL(strstr(d.c_str(), "CLEAR DONE"));
-  TEST_ASSERT_EQUAL(theme::BG, g.at(5, 16).bg);
-  TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(60, 16 * 24 + 5, q).kind);
+  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "+ NEW"));
+  TEST_ASSERT_EQUAL(theme::VALUE, g.at(5, 16).bg);
+  TEST_ASSERT_EQUAL(theme::BG, g.at(20, 16).bg);
+  TEST_ASSERT_EQUAL(theme::BG, g.at(35, 16).bg);
+  TEST_ASSERT_EQUAL_STRING("new", agentsHit(60, 16 * 24 + 5, q).action);
+  TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(200, 16 * 24 + 5, q).kind);
   TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(400, 17 * 24 + 5, q).kind);
-  // Only one kind: only its button, the other half stays inert.
+  // Only one kind: + NEW and its button, the other third stays inert.
   AgentsView w;
   parseAgents("cccc3333|W|pi|busy||5|||\n", w);
   pages::agents(g, w, "3:04 PM");
   check(g);
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "+ NEW"));
   TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "STOP ALL"));
   TEST_ASSERT_NULL(strstr(g.dump().c_str(), "CLEAR DONE"));
-  TEST_ASSERT_EQUAL_STRING("stopall", agentsHit(60, 17 * 24, w).action);
+  TEST_ASSERT_EQUAL_STRING("new", agentsHit(60, 17 * 24, w).action);
+  TEST_ASSERT_EQUAL_STRING("stopall", agentsHit(200, 17 * 24, w).action);
   TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(400, 17 * 24, w).kind);
   parseAgents("cccc3333|D|pi|idle||5|||\n", w);
-  TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(60, 17 * 24, w).kind);
-  TEST_ASSERT_EQUAL_STRING("clear", agentsHit(400, 17 * 24, w).action);
-  pages::agents(g, AgentsView{}, "3:04 PM");
+  pages::agents(g, w, "3:04 PM");
   check(g);
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "+ NEW"));
+  TEST_ASSERT_NULL(strstr(g.dump().c_str(), "STOP ALL"));
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "CLEAR DONE"));
+  TEST_ASSERT_EQUAL_STRING("new", agentsHit(60, 17 * 24, w).action);
+  TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(200, 17 * 24, w).kind);
+  TEST_ASSERT_EQUAL_STRING("clear", agentsHit(400, 17 * 24, w).action);
+  // No agents at all: the message stays and + NEW is still there.
+  const AgentsView none{};
+  pages::agents(g, none, "3:04 PM");
+  check(g);
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "no agents running"));
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "+ NEW"));
+  TEST_ASSERT_EQUAL(theme::VALUE, g.at(1, 16).bg);
+  TEST_ASSERT_EQUAL(theme::VALUE, g.at(14, 17).bg);
+  h = agentsHit(60, 16 * 24 + 5, none);
+  TEST_ASSERT_EQUAL(AgentsHit::ACT, h.kind);
+  TEST_ASSERT_EQUAL(-1, h.index);
+  TEST_ASSERT_EQUAL_STRING("new", h.action);
+  TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(200, 16 * 24 + 5, none).kind);
+  TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(60, 16 * 24 + 5, v, 0).kind);  // not on the detail page
+  pages::agents(g, v, "3:04 PM", 0);
+  check(g);
+  TEST_ASSERT_NULL(strstr(g.dump().c_str(), "+ NEW"));
 
   // Two taps: a safe approval sends at once, a risky one arms first.
   using T = AgentsTap;
@@ -561,9 +609,23 @@ void test_agents_age_bulk_confirm() {
   snprintf(r.a[0].choices[1], sizeof r.a[0].choices[0], "Notify me");
   TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(r, {AgentsHit::ACT, 0, "2"}, 1000, arm));
   TEST_ASSERT_EQUAL(T::SEND, agentsConfirm(r, {AgentsHit::ACT, 0, "no"}, 1000, arm));  // action "no" never arms
-  // The bulk buttons always take two taps, each on its own, and are not risky approvals.
+  // STOP ALL and CLEAR DONE always take two taps, each on its own, and are not risky approvals.
   arm = {};
-  const AgentsHit stop = agentsHit(60, 16 * 24, v), clear = agentsHit(400, 16 * 24, v);
+  const AgentsHit stop = agentsHit(200, 16 * 24, v), clear = agentsHit(400, 16 * 24, v);
+  const AgentsHit fresh = agentsHit(60, 16 * 24, v);
+  TEST_ASSERT_EQUAL_STRING("stopall", stop.action);
+  TEST_ASSERT_EQUAL_STRING("clear", clear.action);
+  // + NEW sends on the first tap, every time, and disarms an armed STOP ALL.
+  TEST_ASSERT_EQUAL(T::SEND, agentsConfirm(v, fresh, 10, arm));
+  TEST_ASSERT_NULL(arm.action);
+  TEST_ASSERT_EQUAL(T::SEND, agentsConfirm(v, fresh, 20, arm));
+  TEST_ASSERT_EQUAL(T::SEND, agentsConfirm(AgentsView{}, fresh, 30, arm));  // with no agents too
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(v, stop, 10000, arm));
+  TEST_ASSERT_TRUE(agentsArmed(arm, 10500));
+  TEST_ASSERT_EQUAL(T::SEND, agentsConfirm(v, fresh, 10500, arm));
+  TEST_ASSERT_FALSE(agentsArmed(arm, 10500));
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(v, stop, 11000, arm));  // armed again from scratch, not sent
+  arm = {};
   TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(v, stop, 100, arm));
   TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(v, clear, 200, arm));
   TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(v, clear, 599, arm));

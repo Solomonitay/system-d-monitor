@@ -260,7 +260,7 @@ void onTap(int x, int y) {
     const AgentsTap tap = agentsConfirm(agents_view, h, millis(), agents_arm);  // every tap: others disarm
     const bool send = tap != AgentsTap::HOLD;
     if (h.kind == AgentsHit::ACT) {
-      const bool bulk = h.index < 0;  // STOP ALL / CLEAR DONE act on every such agent
+      const bool bulk = h.index < 0;  // + NEW / STOP ALL / CLEAR DONE go to the bridge with key "all"
       LOGF("  -> %s %s%s\n", h.action, bulk ? "all" : agents_view.a[h.index].name, send ? "" : " (armed)");
       if (send) agents::act(bulk ? "all" : agents_view.a[h.index].key, h.action, tap == AgentsTap::CONFIRMED);
     }

@@ -49,13 +49,13 @@ struct AgentsHit {
   // NAV leaves the page, OPEN shows a tile's agent, BACK returns to the grid.
   enum Kind : uint8_t { NONE, NAV, ACT, OPEN, BACK } kind;
   int index;           // agent, for ACT and OPEN; -1 for the grid's bulk buttons
-  const char* action;  // "ok", "no", "go", "stop", "1".."4" for a choice, or "stopall"/"clear", for ACT
+  const char* action;  // "ok", "no", "go", "stop", "1".."4" for a choice, or "new"/"stopall"/"clear", for ACT
 };
 // Touch -> action (pixel coordinates). sel is the agent shown full-screen, or -1
 // for the grid. The grid never acts on an agent: approving takes a second tap.
 AgentsHit agentsHit(int x, int y, const AgentsView& v, int sel = -1);
 
-// Two-tap confirmation for risky approvals and the bulk buttons.
+// Two-tap confirmation for risky approvals and the bulk buttons (not + NEW).
 struct AgentsArm {
   char key[sizeof(Agent::key)] = "";  // empty for a bulk button
   const char* action = nullptr;       // the button waiting for its second tap, or none

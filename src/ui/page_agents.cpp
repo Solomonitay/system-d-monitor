@@ -133,15 +133,16 @@ int buttons(const Agent& a, Btn out[4]) {
   return a.nchoice;
 }
 
-// The grid's bulk buttons, shared by drawing and hit-testing: each only when
-// some agent is in the state it acts on.
-int bulkButtons(const AgentsView& v, Btn out[2]) {
+// The grid's bulk buttons, shared by drawing and hit-testing: + NEW always, the
+// other two only when some agent is in the state they act on.
+int bulkButtons(const AgentsView& v, Btn out[3]) {
   bool working = false, done = false;
   for (int i = 0; i < v.n; i++) working |= v.a[i].state == 'W', done |= v.a[i].state == 'D';
-  const int half = GRID_COLS / 2 - 2, right = GRID_COLS / 2 + 1;
+  const int w = GRID_COLS / 3 - 2, step = GRID_COLS / 3;  // columns 1-14, 17-30, 33-46
   int n = 0;
-  if (working) out[n++] = {1, BULK_ROW, half, BULK_ROWS, "STOP ALL", "stopall", theme::STATE_WAIT, false};
-  if (done) out[n++] = {right, BULK_ROW, half, BULK_ROWS, "CLEAR DONE", "clear", theme::DIM, false};
+  out[n++] = {1, BULK_ROW, w, BULK_ROWS, "+ NEW", "new", theme::VALUE, false};
+  if (working) out[n++] = {1 + step, BULK_ROW, w, BULK_ROWS, "STOP ALL", "stopall", theme::STATE_WAIT, false};
+  if (done) out[n++] = {1 + 2 * step, BULK_ROW, w, BULK_ROWS, "CLEAR DONE", "clear", theme::DIM, false};
   return n;
 }
 
@@ -286,7 +287,7 @@ AgentsHit agentsHit(int x, int y, const AgentsView& v, int sel) {
     return {AgentsHit::NONE, -1, nullptr};
   }
   if (row >= FOOT_ROW) return {AgentsHit::NAV, -1, nullptr};
-  Btn bulk[2];
+  Btn bulk[3];
   if (const char* action = pressed(bulk, bulkButtons(v, bulk), col, row)) return {AgentsHit::ACT, -1, action};
   const int i = (row / TILE_H) * PER_ROW + col / TILE_W;
   if (row >= TILE_H * PER_ROW || i >= v.n) return {AgentsHit::NONE, -1, nullptr};
@@ -304,7 +305,9 @@ AgentsTap agentsConfirm(const AgentsView& v, const AgentsHit& h, uint32_t now_ms
   const bool bulk = h.index < 0;
   const char* key = bulk ? "" : v.a[h.index].key;
   const char* text = bulk ? "" : v.a[h.index].text;
-  const char* label = bulk ? "" : v.a[h.index].risky ? approving(v.a[h.index], h.action) : nullptr;
+  // + NEW sends at once (an empty agent is harmless); the other bulk buttons arm.
+  const char* label = bulk ? (strcmp(h.action, "new") == 0 ? nullptr : "")
+                           : v.a[h.index].risky ? approving(v.a[h.index], h.action) : nullptr;
   if (!label) return AgentsTap::SEND;
   // Same button on the same prompt: a poll may have swapped the command or the
   // choices under the finger, and that was never armed.
@@ -328,7 +331,7 @@ void pages::agents(Grid& g, const AgentsView& v, const char* clock, int sel, int
   const int need = agentsNeed(v);
   for (int i = 0; i < v.n; i++) tile(g, (i % PER_ROW) * TILE_W, (i / PER_ROW) * TILE_H, v.a[i], frame);
   if (v.n == 0) g.text(2, 8, "no agents running", theme::DIM);
-  Btn bulk[2];
+  Btn bulk[3];
   for (int i = 0, n = bulkButtons(v, bulk); i < n; i++) button(g, bulk[i]);
   char line[GRID_COLS + 1];
   snprintf(line, sizeof line, "AGENTS %d", v.n);
