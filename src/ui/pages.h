@@ -29,6 +29,10 @@ extern const uint8_t BRIGHTNESS_OPTIONS_PCT[BRIGHTNESS_OPTION_COUNT];  // 60 …
 // Backlight PWM duty (0–255) for a perceived brightness in percent: the
 // percentage is CIE L* lightness, so 50 % looks half as bright (duty 47).
 uint8_t brightnessDuty(int pct);
+// Night dimming (local addition): the brightness to show for the user's setting.
+// From start_h to end_h (local hours, may span midnight; equal = off) it is
+// capped at cap_pct, unless the screen was touched recently. hour < 0: clock not set.
+uint8_t nightBrightness(uint8_t user_pct, int hour, bool touched, int start_h, int end_h, uint8_t cap_pct);
 int themePages();
 void settings(Grid& g, const Settings& s);
 

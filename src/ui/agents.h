@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "gfx/grid.h"
+#include "pages.h"
 
 constexpr int AGENT_TILES = 16;  // 4 x 4 tiles of 12x4 cells
 
@@ -32,6 +33,17 @@ struct AgentsView {
 int parseAgents(const char* body, AgentsView& v);
 void agentAge(uint32_t s, char* out, size_t len);  // "45s", "4m", "2h", "3d"
 int agentIndex(const AgentsView& v, const char* key);  // -1 if it is no longer listed
+int agentsNeed(const AgentsView& v);  // how many are B or Q: waiting on the user
+// Should this poll alert? prev_need is the count at the previous successful
+// poll, or -1 before the first one (which only sets the baseline).
+bool agentsAlert(int prev_need, int need);
+// An alert shows the grid only from a metrics page the user is not busy with
+// (no touch for QUIET); otherwise, and always from settings, it only pulses.
+constexpr uint32_t AGENTS_ALERT_QUIET_MS = 10000;
+bool agentsJump(pages::Page page, uint32_t since_touch_ms);
+// A queued tap is sent only while this fresh: never long after the finger left.
+constexpr uint32_t AGENTS_TAP_MAX_MS = 5000;
+bool agentsTapFresh(uint32_t queued_ms, uint32_t now_ms);
 
 struct AgentsHit {
   // NAV leaves the page, OPEN shows a tile's agent, BACK returns to the grid.
@@ -63,5 +75,6 @@ enum class AgentsTap : uint8_t { HOLD, SEND, CONFIRMED };
 AgentsTap agentsConfirm(const AgentsView& v, const AgentsHit& h, uint32_t now_ms, AgentsArm& arm);
 
 namespace pages {
-void agents(Grid& g, const AgentsView& v, const char* clock, int sel = -1);
+// frame: animation step; working creatures on the grid alternate on its parity.
+void agents(Grid& g, const AgentsView& v, const char* clock, int sel = -1, int frame = 0);
 }

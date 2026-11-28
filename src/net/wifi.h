@@ -45,5 +45,6 @@ void waitTimeSync();
 // Date and 12-hour time, "11-02-26 2:47:33 PM" (MM-DD-YY, user request), or
 // "" until the first time sync.
 void clock(char* out, size_t len);
+int hour();  // local hour 0-23, or -1 until the first time sync
 
 }  // namespace net

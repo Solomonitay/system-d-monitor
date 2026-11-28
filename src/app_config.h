@@ -57,6 +57,20 @@ static_assert(SERIAL_LOG == 0 || SERIAL_LOG == 1, "SERIAL_LOG: 0 or 1");
 #define AGENTS_TOKEN ""
 #endif
 
+// Night dimming (local addition): from NIGHT_START_H to NIGHT_END_H local time
+// the backlight is capped at NIGHT_PCT; a touch lifts it for a minute.
+#ifndef NIGHT_START_H
+#define NIGHT_START_H 23
+#endif
+#ifndef NIGHT_END_H
+#define NIGHT_END_H 7  // same as NIGHT_START_H = never dim
+#endif
+#ifndef NIGHT_PCT
+#define NIGHT_PCT 15
+#endif
+static_assert(NIGHT_START_H >= 0 && NIGHT_START_H <= 23 && NIGHT_END_H >= 0 && NIGHT_END_H <= 23, "NIGHT_*_H: 0 to 23");
+static_assert(NIGHT_PCT >= 1 && NIGHT_PCT <= 100, "NIGHT_PCT: 1 to 100");
+
 #ifndef NTP_SERVERS
 #define NTP_SERVERS {"pool.ntp.org", "time.cloudflare.com"}  // tried in turn; names or IPs
 #endif

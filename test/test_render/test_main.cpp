@@ -5,6 +5,7 @@
 // golden files (SPEC.md §7 layout). On mismatch the actual dump is printed.
 #include <unity.h>
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <sstream>
@@ -335,7 +336,7 @@ void test_agents_grid() {
   TEST_ASSERT_EQUAL(theme::BG, g.at(0, 3).bg);
   TEST_ASSERT_EQUAL(0xC0, g.at(3, 0).ch);  // only the arm row reaches the edge
   TEST_ASSERT_EQUAL(0x5F, g.at(4, 1).ch);  // two body rows, then one leg
-  TEST_ASSERT_EQUAL(0xA0, g.at(15, 0).ch);  // codex gets the ghost: rounded head, so only its side shows here
+  TEST_ASSERT_EQUAL(0x78, g.at(17, 0).ch);  // codex gets the rocket: nose, then the left of its window
   Cell sc;
   sc.ch = 0x01;  // top-left block only
   sc.attr = ATTR_SPRITE;
@@ -584,6 +585,127 @@ void test_agents_age_bulk_confirm() {
   TEST_ASSERT_EQUAL_UINT32(0xFFFFFFFFu, av.a[1].age_s);  // saturates
 }
 
+// The sprite cells of tile i on the grid page: 6 columns x 2 rows of block bitmaps.
+static std::string spriteOf(const Grid& g, int i) {
+  std::string s;
+  for (int r = 0; r < 2; r++)
+    for (int c = 0; c < 6; c++) s += (char)g.at((i % 4) * 12 + 3 + c, (i / 4) * 4 + r).ch;
+  return s;
+}
+
+void test_agents_alert() {
+  TEST_ASSERT_FALSE(agentsAlert(-1, 0));  // the first poll only sets the baseline
+  TEST_ASSERT_FALSE(agentsAlert(-1, 3));
+  TEST_ASSERT_TRUE(agentsAlert(0, 1));
+  TEST_ASSERT_TRUE(agentsAlert(1, 3));
+  TEST_ASSERT_FALSE(agentsAlert(2, 2));
+  TEST_ASSERT_FALSE(agentsAlert(2, 1));
+  TEST_ASSERT_FALSE(agentsAlert(1, 0));
+  AgentsView v;
+  parseAgents("a1|B|claude|a||1|||\nb2|Q|pi|b||1|||\nc3|W|pi|c||1|||\nd4|D|pi|d||1|||\n", v);
+  TEST_ASSERT_EQUAL(2, agentsNeed(v));
+  TEST_ASSERT_EQUAL(0, agentsNeed(AgentsView{}));
+
+  // Jump to the grid only from a metrics page left alone for 10 s; otherwise the alert just pulses.
+  using P = pages::Page;
+  TEST_ASSERT_TRUE(agentsJump(P::OVERVIEW, AGENTS_ALERT_QUIET_MS));
+  TEST_ASSERT_TRUE(agentsJump(P::GRAPHS, 3600000));
+  TEST_ASSERT_FALSE(agentsJump(P::OVERVIEW, AGENTS_ALERT_QUIET_MS - 1));
+  TEST_ASSERT_FALSE(agentsJump(P::GRAPHS, 0));
+  TEST_ASSERT_FALSE(agentsJump(P::SETTINGS, 3600000));  // never from settings
+  TEST_ASSERT_FALSE(agentsJump(P::AGENTS, 3600000));    // already there
+
+  // A queued tap is sent for 5 s, then dropped; the age survives millis() wrapping.
+  TEST_ASSERT_TRUE(agentsTapFresh(1000, 1000));
+  TEST_ASSERT_TRUE(agentsTapFresh(1000, 1000 + AGENTS_TAP_MAX_MS));
+  TEST_ASSERT_FALSE(agentsTapFresh(1000, 1001 + AGENTS_TAP_MAX_MS));
+  TEST_ASSERT_FALSE(agentsTapFresh(1000, 1000 + 8 * 3600000));
+  TEST_ASSERT_TRUE(agentsTapFresh(0xFFFFFFF0u, 0xFFFFFFF0u + AGENTS_TAP_MAX_MS));
+  TEST_ASSERT_FALSE(agentsTapFresh(0xFFFFFFF0u, 0xFFFFFFF1u + AGENTS_TAP_MAX_MS));
+}
+
+void test_agents_animation() {
+  AgentsView v;
+  parseAgents("a1|W|claude|a||1|||\nb2|B|claude|b||1|||\nc3|Q|claude|c||1|||\nd4|D|claude|d||1|||\n"
+              "e5|W|codex|e||1|||\nf6|W|hermes|f||1|||\n", v);
+  Grid f0, f1, f2;
+  pages::agents(f0, v, "", -1, 0);
+  pages::agents(f1, v, "", -1, 1);
+  pages::agents(f2, v, "", -1, 2);
+  for (int i = 0; i < v.n; i++) {
+    if (v.a[i].state == 'W') TEST_ASSERT_TRUE_MESSAGE(spriteOf(f0, i) != spriteOf(f1, i), v.a[i].name);
+    else TEST_ASSERT_TRUE_MESSAGE(spriteOf(f0, i) == spriteOf(f1, i), v.a[i].name);
+    TEST_ASSERT_TRUE(spriteOf(f0, i) == spriteOf(f2, i));  // two frames, alternating
+  }
+  TEST_ASSERT_EQUAL(0x70, f1.at(4, 0).ch);  // the critter's head dropped from block row 1 to 2
+  TEST_ASSERT_EQUAL(f0.at(4, 1).ch & 0xC0, f1.at(4, 1).ch & 0xC0);  // feet stay where they were
+  // Only the sprites move: every other cell is the same in both frames.
+  for (int r = 0; r < GRID_ROWS; r++)
+    for (int c = 0; c < GRID_COLS; c++)
+      if (!(f0.at(c, r).attr & ATTR_SPRITE)) TEST_ASSERT_EQUAL(f0.at(c, r).ch, f1.at(c, r).ch);
+}
+
+void test_agents_sprites() {
+  // One creature per type; claude* share the critter, hermes and unknown types the ghost.
+  AgentsView v;
+  parseAgents("a|D|claude|a||1|||\nb|D|pi|b||1|||\nc|D|omp|c||1|||\nd|D|opencode|d||1|||\n"
+              "e|D|codex|e||1|||\nf|D|cursor|f||1|||\ng|D|hermes|g||1|||\n"
+              "h|D|claude-x|h||1|||\ni|D|gemini|i||1|||\nj|D|pix|j||1|||\n", v);
+  TEST_ASSERT_EQUAL(10, v.n);
+  Grid g;
+  pages::agents(g, v, "");
+  for (int i = 0; i < 7; i++)
+    for (int j = i + 1; j < 7; j++) TEST_ASSERT_TRUE_MESSAGE(spriteOf(g, i) != spriteOf(g, j), v.a[j].type);
+  TEST_ASSERT_TRUE(spriteOf(g, 7) == spriteOf(g, 0));
+  TEST_ASSERT_TRUE(spriteOf(g, 8) == spriteOf(g, 6));
+  TEST_ASSERT_TRUE(spriteOf(g, 9) == spriteOf(g, 6));  // an exact name, not a prefix
+  // Known shapes (the top-left cell and the one two to its right), so a swapped mapping shows.
+  const uint8_t first[7] = {0xC0, 0xA8, 0xE0, 0xE0, 0x00, 0xBC, 0xA0}, third[7] = {0xFC, 0xFE, 0xBC, 0xFC, 0x78, 0x50, 0xFF};
+  for (int i = 0; i < 7; i++) {
+    TEST_ASSERT_EQUAL_HEX8_MESSAGE(first[i], (uint8_t)spriteOf(g, i)[0], v.a[i].type);
+    TEST_ASSERT_EQUAL_HEX8_MESSAGE(third[i], (uint8_t)spriteOf(g, i)[2], v.a[i].type);
+  }
+  // The new ones leave their top block row empty: the gap under the tile above.
+  for (int i = 2; i <= 5; i++)
+    for (int c = 0; c < 6; c++) TEST_ASSERT_EQUAL_MESSAGE(0, spriteOf(g, i)[c] & 0x03, v.a[i].type);
+}
+
+static int rgbDistance(uint16_t a, uint16_t b) {  // RGB565 values, compared as 8-bit channels
+  const int dr = ((a >> 11) - (b >> 11)) * 8, dg = (((a >> 5) & 63) - ((b >> 5) & 63)) * 4, db = ((a & 31) - (b & 31)) * 8;
+  return (int)sqrt((double)(dr * dr + dg * dg + db * db));
+}
+
+void test_sprite_palette() {
+  TEST_ASSERT_EQUAL(10, theme::SPRITE_COLOURS);
+  const uint16_t state[] = {theme::STATE_RED, theme::STATE_ORANGE, theme::STATE_GREEN};
+  for (int i = 0; i < theme::SPRITE_COLOURS; i++) {
+    for (uint16_t s : state) TEST_ASSERT_GREATER_THAN_INT_MESSAGE(60, rgbDistance(theme::SPRITE_RGB[i], s), "state colour");
+    for (int j = i + 1; j < theme::SPRITE_COLOURS; j++)
+      TEST_ASSERT_GREATER_THAN_INT_MESSAGE(60, rgbDistance(theme::SPRITE_RGB[i], theme::SPRITE_RGB[j]), "each other");
+  }
+}
+
+void test_night_brightness() {
+  const auto night = [](uint8_t user, int hour, bool touched = false) {
+    return pages::nightBrightness(user, hour, touched, 23, 7, 15);
+  };
+  TEST_ASSERT_EQUAL_UINT8(15, night(80, 23));  // inside the window, on both sides of midnight
+  TEST_ASSERT_EQUAL_UINT8(15, night(80, 0));
+  TEST_ASSERT_EQUAL_UINT8(15, night(80, 6));
+  TEST_ASSERT_EQUAL_UINT8(80, night(80, 7));  // outside it
+  TEST_ASSERT_EQUAL_UINT8(80, night(80, 12));
+  TEST_ASSERT_EQUAL_UINT8(80, night(80, 22));
+  TEST_ASSERT_EQUAL_UINT8(80, night(80, 2, true));  // recently touched
+  TEST_ASSERT_EQUAL_UINT8(80, night(80, -1));       // clock not set
+  TEST_ASSERT_EQUAL_UINT8(10, night(10, 2));        // the user's setting is already lower
+  TEST_ASSERT_EQUAL_UINT8(15, night(15, 2));
+  TEST_ASSERT_EQUAL_UINT8(15, pages::nightBrightness(80, 2, false, 1, 5, 15));  // a window within one day
+  TEST_ASSERT_EQUAL_UINT8(80, pages::nightBrightness(80, 5, false, 1, 5, 15));
+  TEST_ASSERT_EQUAL_UINT8(80, pages::nightBrightness(80, 0, false, 1, 5, 15));
+  for (int h = 0; h < 24; h++) TEST_ASSERT_EQUAL_UINT8(80, pages::nightBrightness(80, h, false, 23, 23, 15));  // disabled
+  TEST_ASSERT_GREATER_THAN_INT(0, pages::brightnessDuty(15));  // the cap is dim, not off
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_overview_matches_golden);
@@ -601,5 +723,10 @@ int main() {
   RUN_TEST(test_wifi_bar_colours);
   RUN_TEST(test_agents_grid);
   RUN_TEST(test_agents_age_bulk_confirm);
+  RUN_TEST(test_agents_alert);
+  RUN_TEST(test_agents_animation);
+  RUN_TEST(test_agents_sprites);
+  RUN_TEST(test_sprite_palette);
+  RUN_TEST(test_night_brightness);
   return UNITY_END();
 }

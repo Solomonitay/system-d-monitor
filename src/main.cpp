@@ -44,6 +44,12 @@ constexpr uint32_t HOLD_MS = 700;
 constexpr uint32_t SLEEP_HOLD_MS = 2200;
 constexpr int TAP_MAX_MOVE = 24;
 constexpr uint32_t ROTATE_PAUSE_MS = 60000;  // a touch pauses auto-rotate (SPEC.md §9)
+// Local additions: the agent alert and night dimming.
+constexpr uint32_t JUMP_GUARD_MS = 1000;    // taps ignored after an alert's jump: the finger was aimed at the old page
+constexpr uint32_t PULSE_MS = 1000;         // alert pulse: PULSE_DIPS backlight dips over this long
+constexpr uint32_t PULSE_DIPS = 3, PULSE_DIM = 4;  // a dip is 1/PULSE_DIM of the duty
+constexpr uint32_t NIGHT_TOUCH_MS = 60000;  // a touch at night gives normal brightness this long
+constexpr uint32_t BACKLIGHT_MS = 30;       // how often the backlight level is re-evaluated
 
 Arduino_RGB_Display* gfx = nullptr;
 Preferences prefs;
@@ -64,6 +70,8 @@ int server = 0;  // index into kServers
 constexpr uint32_t SAVE_DELAY_MS = 9000;
 uint8_t saved_server = 0, saved_page = 0;  // what NVS holds (no read-back)
 bool save_pending = false;
+bool auto_jumped = false;  // on the agents page because of an alert, until the user changes page
+uint32_t jump_ms = 0;      // when that jump happened
 uint32_t changed_ms = 0;
 void markChanged() {
   save_pending = true;
@@ -72,7 +80,8 @@ void markChanged() {
 void saveIfSettled(uint32_t now) {
   if (!save_pending || now - changed_ms < SAVE_DELAY_MS) return;
   save_pending = false;
-  const uint8_t p = page == pages::Page::GRAPHS ? 1 : page == pages::Page::AGENTS ? 2 : 0;
+  // An alert's jump is not the user's choice: the saved page stays as it was.
+  const uint8_t p = auto_jumped ? saved_page : page == pages::Page::GRAPHS ? 1 : page == pages::Page::AGENTS ? 2 : 0;
   if (server != saved_server) {
     prefs.putUChar("server", (uint8_t)server);
     saved_server = (uint8_t)server;
@@ -121,6 +130,7 @@ AgentsView agents_view;
 char agents_sel[sizeof(Agent::key)] = "";  // agent shown full-screen; empty = the grid
 int agentsSel() { return agents_sel[0] ? agentIndex(agents_view, agents_sel) : -1; }
 AgentsArm agents_arm;  // risky approval or bulk button waiting for its second tap
+int agents_frame = 0;  // creature animation step, bumped once a second by loop()
 
 pages::Settings settingsState() { return {poller::pollMs(), brightness_pct, theme_index, list_page, FW_VERSION}; }
 
@@ -137,12 +147,27 @@ void redraw() {
     if (agentsArmed(agents_arm, millis()))
       snprintf(agents_view.status, sizeof agents_view.status, "tap again to confirm");
     else agents_arm = {};  // expired: or it would read as armed again when millis() wraps
-    pages::agents(grid, agents_view, clock, sel);
+    pages::agents(grid, agents_view, clock, sel, agents_frame);
   } else {
     refreshView();
     pages::draw(page, grid, view);
   }
   screen::present(grid, theme::get(theme_index));
+}
+
+// The one place the backlight level is decided while awake: the user's setting,
+// capped at night, dipped by an alert pulse. Only writes the PWM on a change.
+uint8_t backlight_duty = 0;
+bool pulsing = false;
+uint32_t pulse_ms = 0;
+void updateBacklight(uint32_t now) {
+  // Settings shows the user's percentage, so the backlight matches it while that page is open.
+  const bool user = page == pages::Page::SETTINGS || now - last_touch_ms < NIGHT_TOUCH_MS;
+  const uint8_t pct = pages::nightBrightness(brightness_pct, net::hour(), user, NIGHT_START_H, NIGHT_END_H, NIGHT_PCT);
+  uint8_t duty = pages::brightnessDuty(pct);
+  if (pulsing && now - pulse_ms >= PULSE_MS) pulsing = false;
+  if (pulsing && (now - pulse_ms) * 2 * PULSE_DIPS / PULSE_MS % 2 == 0) duty /= PULSE_DIM;  // dip, back, dip, ...
+  if (duty != backlight_duty) backlight::set(backlight_duty = duty);
 }
 
 void openSettings() {
@@ -179,7 +204,7 @@ void stepBrightness(int dir) {
   i += dir;
   if (i < 0 || i >= pages::BRIGHTNESS_OPTION_COUNT) return;
   brightness_pct = pages::BRIGHTNESS_OPTIONS_PCT[i];
-  backlight::set(pages::brightnessDuty(brightness_pct));
+  updateBacklight(millis());  // just touched, so this is the chosen brightness even at night
   prefs.putUChar("bright_pct", brightness_pct);
   LOGF("brightness -> %u%% (duty %u)\n", brightness_pct, pages::brightnessDuty(brightness_pct));
   redraw();
@@ -221,6 +246,7 @@ void showServer(int index) {
 void onTap(int x, int y) {
   LOGF("tap x=%d y=%d (col %d, row %d) on %s\n", x, y, x / 10, y / 24,
        page == pages::Page::SETTINGS ? "settings" : "dashboard");
+  if (auto_jumped && millis() - jump_ms < JUMP_GUARD_MS) return;  // aimed at the page the alert replaced
   if (page == pages::Page::SETTINGS) return onSettingsTap(x, y);
   // The detail view has a full-width BACK button where the settings corner is.
   if (pages::isSettingsCorner(x, y) && !(page == pages::Page::AGENTS && agentsSel() >= 0)) return openSettings();
@@ -240,6 +266,7 @@ void onTap(int x, int y) {
     }
     if (h.kind != AgentsHit::NAV) return redraw();
     page = pages::Page::OVERVIEW;
+    auto_jumped = false;
     agents::setActive(false);
     markChanged();
     return redraw();
@@ -249,20 +276,40 @@ void onTap(int x, int y) {
   page = page == pages::Page::OVERVIEW ? pages::Page::GRAPHS
          : agents::enabled() ? pages::Page::AGENTS : pages::Page::OVERVIEW;  // graphs -> agents -> overview
   agents::setActive(page == pages::Page::AGENTS);
+  auto_jumped = false;
   markChanged();
   redraw();
 }
 
+// More agents need the user than at the last poll: pulse the backlight, and
+// show the agents grid unless the user is busy (settings, or a recent touch).
+void onAgentsAlert(uint32_t now) {
+  const bool jump = agentsJump(page, now - last_touch_ms);
+  LOGF("agents alert%s\n", jump ? ": showing the grid" : "");
+  if (jump) {
+    page = pages::Page::AGENTS;
+    auto_jumped = true;  // no markChanged(): not the user's choice
+    agents_sel[0] = '\0';
+    agents::setActive(true);
+    redraw();
+    jump_ms = millis();
+  }
+  pulsing = true;
+  pulse_ms = millis();  // after the redraw, so it does not eat the first dip
+}
+
 void sleepScreen() {
   asleep = true;
-  backlight::set(0);
+  agents::setPaused(true);
+  backlight::set(backlight_duty = 0);
   LOGLN("screen -> off");
 }
 
 void wakeScreen() {
   asleep = false;
+  agents::setPaused(false);
   redraw();  // catch up first, so the backlight comes on over a fresh frame
-  backlight::set(pages::brightnessDuty(brightness_pct));
+  updateBacklight(millis());
   LOGLN("screen -> on");
 }
 
@@ -366,13 +413,14 @@ void setup() {
 
   redraw();
   backlight::begin();  // after panel::begin(), see backlight.h
-  backlight::set(pages::brightnessDuty(brightness_pct));
+  updateBacklight(millis());
   logMemory("after setup");
 }
 
 void loop() {
   if (!gfx) return;
-  static uint32_t last_touch = 0, last_tick = 0, seen_gen = 0, last_mem = 0;
+  static uint32_t last_touch = 0, last_tick = 0, seen_gen = 0, last_mem = 0, last_light = 0, seen_alerts = 0,
+                  last_frame = 0;
   const uint32_t now = millis();
   if (now - last_mem >= MEM_LOG_MS) {
     last_mem = now;
@@ -388,15 +436,29 @@ void loop() {
     delay(1);
     return;
   }
+  if (agents::alerts() != seen_alerts) {
+    seen_alerts = agents::alerts();
+    onAgentsAlert(now);
+  }
+  if (now - last_light >= BACKLIGHT_MS) {
+    last_light = now;
+    updateBacklight(millis());  // not now: a pulse may have started after it was taken
+  }
   if (ROTATE_S > 0 && kServerCount > 1 && now - last_rotate >= ROTATE_S * 1000u &&
       now - last_touch_ms >= ROTATE_PAUSE_MS) {
     last_rotate = now;
     showServer(server + 1);
   }
   const uint32_t gen = page == pages::Page::AGENTS ? agents::generation() : poller::generation(server);
+  // The creatures step on their own second, which a poll's redraw does not restart.
+  const bool step = page == pages::Page::AGENTS && now - last_frame >= 1000;
+  if (step) {
+    last_frame = now;
+    agents_frame++;
+  }
   if (page == pages::Page::SETTINGS) {
     // static screen: only redraws on touch
-  } else if (gen != seen_gen || now - last_tick >= 1000) {
+  } else if (gen != seen_gen || now - last_tick >= 1000 || step) {
     seen_gen = gen;
     last_tick = now;
     redraw();

@@ -37,3 +37,9 @@
 #define AGENTS_HOST  ""
 #define AGENTS_PORT  30003
 #define AGENTS_TOKEN ""
+
+// Night dimming (local addition): cap the backlight at NIGHT_PCT between these
+// local hours (0-23); a touch restores it for a minute. Same hour twice = off.
+// #define NIGHT_START_H 23
+// #define NIGHT_END_H   7
+// #define NIGHT_PCT     15

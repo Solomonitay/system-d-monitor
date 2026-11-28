@@ -157,10 +157,23 @@ void waitTimeSync() {
   xSemaphoreGive(g_sync_lock);
 }
 
+namespace {
+// Not getLocalTime(): it sleeps 10 ms whenever the clock is not set yet.
+bool localTime(struct tm& t) {
+  const time_t now = time(nullptr);
+  return g_enabled && localtime_r(&now, &t) && t.tm_year >= 2024 - 1900;
+}
+}  // namespace
+
+int hour() {
+  struct tm t;
+  return localTime(t) ? t.tm_hour : -1;
+}
+
 void clock(char* out, size_t len) {
   out[0] = '\0';
   struct tm t;
-  if (!g_enabled || !getLocalTime(&t, 0) || t.tm_year < 2024 - 1900) return;
+  if (!localTime(t)) return;
   char date[12], time[16];
   strftime(date, sizeof date, "%m-%d-%y", &t);     // "11-02-26"
   strftime(time, sizeof time, "%I:%M:%S %p", &t);  // "02:47:33 PM"

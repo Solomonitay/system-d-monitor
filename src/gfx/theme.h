@@ -60,7 +60,9 @@ constexpr uint16_t STATE_RED = BRAND_RED;
 // Sprite cells (ATTR_SPRITE) take their fg from this fixed palette, not from a
 // Role, so creatures keep their colours in every theme. Local addition.
 constexpr uint16_t SPRITE_RGB[] = {rgb565(0x32D7FF), rgb565(0x5E8BFF), rgb565(0xBF8CFF),
-                                   rgb565(0xFF7AC0), rgb565(0xFFD60A), rgb565(0xEDEDED)};
+                                   rgb565(0xFF7AC0), rgb565(0xFFD60A), rgb565(0xEDEDED),
+                                   // Kept away from the state red, orange and green: those mean state.
+                                   rgb565(0xE040FB), rgb565(0xC8A27A), rgb565(0x8E9BB0), rgb565(0x1A9E9E)};
 constexpr int SPRITE_COLOURS = sizeof SPRITE_RGB / sizeof SPRITE_RGB[0];
 
 }  // namespace theme

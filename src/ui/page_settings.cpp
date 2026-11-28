@@ -71,6 +71,11 @@ uint8_t brightnessDuty(int pct) {
   return (uint8_t)(duty < 1 ? 1 : duty);
 }
 
+uint8_t nightBrightness(uint8_t user_pct, int hour, bool touched, int start_h, int end_h, uint8_t cap_pct) {
+  const bool night = start_h < end_h ? hour >= start_h && hour < end_h : hour >= start_h || hour < end_h;
+  return hour < 0 || start_h == end_h || touched || !night || user_pct < cap_pct ? user_pct : cap_pct;
+}
+
 int themePages() { return (theme::count() + THEMES_PER_PAGE - 1) / THEMES_PER_PAGE; }
 
 void settings(Grid& g, const Settings& s) {

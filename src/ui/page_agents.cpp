@@ -42,11 +42,19 @@ constexpr int SPRITE_W = 12, SPRITE_H = 8;
 constexpr uint16_t CRITTER[SPRITE_H] = {0x000, 0x3FC, 0x2F4, 0xFFF, 0x3FC, 0x3FC, 0x294, 0x294};
 constexpr uint16_t ROBOT[SPRITE_H] = {0x060, 0x7FE, 0x4F2, 0x7FE, 0x70E, 0x7FE, 0x30C, 0x30C};
 constexpr uint16_t GHOST[SPRITE_H] = {0x1F8, 0x3FC, 0x6F6, 0x6F6, 0x7FE, 0x7FE, 0x7FE, 0x5B6};
+constexpr uint16_t SNAIL[SPRITE_H] = {0x000, 0x3C5, 0x7E5, 0xE77, 0xDB7, 0xE77, 0xFFF, 0x7FF};
+constexpr uint16_t MUSHROOM[SPRITE_H] = {0x000, 0x1F8, 0x7FE, 0xEF7, 0xFFF, 0x168, 0x1F8, 0x1F8};
+constexpr uint16_t ROCKET[SPRITE_H] = {0x000, 0x060, 0x0F0, 0x198, 0x1F8, 0x3FC, 0x76E, 0x462};
+constexpr uint16_t CRAB[SPRITE_H] = {0x000, 0xC03, 0xC93, 0x492, 0x7FE, 0x3FC, 0x5FA, 0x909};
 
-// One creature per kind of agent: Claude, the local agents on the Spark, the rest.
+// One creature per kind of agent; hermes and anything unknown share the ghost.
 const uint16_t* spriteFor(const char* type) {
+  static const struct { const char* type; const uint16_t* sprite; } KINDS[] = {
+      {"pi", ROBOT}, {"omp", SNAIL}, {"opencode", MUSHROOM}, {"codex", ROCKET}, {"cursor", CRAB}};
   if (strncmp(type, "claude", 6) == 0) return CRITTER;
-  return strcmp(type, "pi") == 0 || strcmp(type, "omp") == 0 ? ROBOT : GHOST;
+  for (const auto& k : KINDS)
+    if (strcmp(type, k.type) == 0) return k.sprite;
+  return GHOST;
 }
 
 void centred(Grid& g, int col, int row, const char* s, uint8_t fg, uint8_t attr) {
@@ -55,17 +63,22 @@ void centred(Grid& g, int col, int row, const char* s, uint8_t fg, uint8_t attr)
   g.text(col + (TILE_W - (int)strlen(line)) / 2, row, line, fg, attr);
 }
 
-void tile(Grid& g, int col, int row, const Agent& a) {
+void tile(Grid& g, int col, int row, const Agent& a, int frame) {
   const uint8_t role = stateRole(a.state);
   const uint16_t* sprite = spriteFor(a.type);
   uint8_t colour = 0;
   for (const char* k = a.key; *k; k++) colour += (uint8_t)*k;
   colour %= theme::SPRITE_COLOURS;
+  // A working creature squats on its second frame: everything above the feet
+  // drops one row (the row above the feet is lost), so the feet stay planted.
+  const bool squat = a.state == 'W' && frame % 2;
   for (int cy = 0; cy < SPRITE_H / 4; cy++)
     for (int cx = 0; cx < SPRITE_W / 2; cx++) {
       uint16_t ch = 0;
-      for (int bit = 0; bit < 8; bit++)
-        ch |= ((sprite[cy * 4 + bit / 2] >> (SPRITE_W - 1 - (cx * 2 + bit % 2))) & 1) << bit;
+      for (int bit = 0; bit < 8; bit++) {
+        const int r = cy * 4 + bit / 2, src = squat && r < SPRITE_H - 1 ? r - 1 : r;
+        ch |= (((src < 0 ? 0 : sprite[src]) >> (SPRITE_W - 1 - (cx * 2 + bit % 2))) & 1) << bit;
+      }
       g.put(col + (TILE_W - SPRITE_W / 2) / 2 + cx, row + cy, ch, colour, ATTR_SPRITE);
     }
   centred(g, col, row + 2, a.name, theme::TITLE, ATTR_BOLD);
@@ -243,6 +256,20 @@ void agentAge(uint32_t s, char* out, size_t len) {
   else snprintf(out, len, "%ud", (unsigned)(s / 86400));
 }
 
+int agentsNeed(const AgentsView& v) {
+  int need = 0;
+  for (int i = 0; i < v.n; i++) need += v.a[i].state == 'B' || v.a[i].state == 'Q';
+  return need;
+}
+
+bool agentsAlert(int prev_need, int need) { return prev_need >= 0 && need > prev_need; }
+
+bool agentsJump(pages::Page page, uint32_t since_touch_ms) {
+  return (page == pages::Page::OVERVIEW || page == pages::Page::GRAPHS) && since_touch_ms >= AGENTS_ALERT_QUIET_MS;
+}
+
+bool agentsTapFresh(uint32_t queued_ms, uint32_t now_ms) { return now_ms - queued_ms <= AGENTS_TAP_MAX_MS; }
+
 int agentIndex(const AgentsView& v, const char* key) {
   for (int i = 0; i < v.n; i++)
     if (strcmp(v.a[i].key, key) == 0) return i;
@@ -295,14 +322,11 @@ AgentsTap agentsConfirm(const AgentsView& v, const AgentsHit& h, uint32_t now_ms
   return AgentsTap::HOLD;
 }
 
-void pages::agents(Grid& g, const AgentsView& v, const char* clock, int sel) {
+void pages::agents(Grid& g, const AgentsView& v, const char* clock, int sel, int frame) {
   g.clear();
   if (sel >= 0 && sel < v.n) return detail(g, v.a[sel], v.status);
-  int need = 0;
-  for (int i = 0; i < v.n; i++) {
-    tile(g, (i % PER_ROW) * TILE_W, (i / PER_ROW) * TILE_H, v.a[i]);
-    need += v.a[i].state == 'B' || v.a[i].state == 'Q';
-  }
+  const int need = agentsNeed(v);
+  for (int i = 0; i < v.n; i++) tile(g, (i % PER_ROW) * TILE_W, (i / PER_ROW) * TILE_H, v.a[i], frame);
   if (v.n == 0) g.text(2, 8, "no agents running", theme::DIM);
   Btn bulk[2];
   for (int i = 0, n = bulkButtons(v, bulk); i < n; i++) button(g, bulk[i]);
