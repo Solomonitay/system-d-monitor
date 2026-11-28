@@ -1415,6 +1415,89 @@ void test_agents_truncation_show_guard() {
 }
 
 // Cut labels never send on the first tap; a failed text page is retried by tapping the text area.
+void test_agents_reply_flag_and_two_taps() {
+  using T = AgentsTap;
+  Grid g;
+  auto check = [](const Grid& g) {
+    std::istringstream in(g.dump());
+    std::string line;
+    int rows = 0;
+    while (std::getline(in, line)) { TEST_ASSERT_EQUAL(GRID_COLS, displayCols(line)); rows++; }
+    TEST_ASSERT_EQUAL(GRID_ROWS, rows);
+  };
+  const auto hitAt = [](const AgentsView& v, int col, int row) { return agentsHit(col * 10 + 5, row * 24 + 5, v, 0); };
+  AgentsView f;
+  parseAgents("ffff0001|Q|claude|a|CXMTP|5|Yes|t|x\n"
+              "ffff0002|Q|claude|b|TPMCXZ|5|Yes|t|x\n"       // 6 letters, one unknown
+              "ffff0003|Q|claude|c|ZZZZZZZ|5|Yes|t|x\n"      // 7 letters, none known
+              "ffff0004|Q|claude|d|ZZZZZZZZZT|5|Yes|t|x\n", f);  // 10: only the first 7 are kept, the T is dropped
+  TEST_ASSERT_EQUAL(4, f.n);
+  for (int i = 0; i < 2; i++) {
+    TEST_ASSERT_TRUE(f.a[i].reply && f.a[i].risky && f.a[i].more && f.a[i].remote);
+  }
+  TEST_ASSERT_FALSE(f.a[2].reply || f.a[2].risky || f.a[2].more || f.a[2].remote);
+  TEST_ASSERT_FALSE(f.a[3].reply);
+  TEST_ASSERT_EQUAL_STRING("t", f.a[3].task);  // the following fields are intact
+
+  AgentsView v;
+  parseAgents("rrrr0001|Q|claude|a|T|5|Yes, go ahead;No, stop and wait for me;Yes, and always allow in the repo|t|x\n"
+              "nnnn0002|Q|claude|b||5|Yes, go ahead;No, stop|t|x\n", v);
+  const AgentsHit plain = hitAt(v, 5, 15), no = hitAt(v, 17, 15), cut = hitAt(v, 40, 16);
+  AgentsArm arm;
+  char st[48];
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(v, plain, 1000, arm));  // plain label: arms, not sent
+  agentsArmStatus(arm, st, sizeof st);
+  TEST_ASSERT_EQUAL_STRING("send \"Yes, go ahead\"? tap again", st);
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(v, plain, 1200, arm));  // bounce
+  TEST_ASSERT_EQUAL(T::CONFIRMED, agentsConfirm(v, plain, 1500, arm));
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(v, no, 2000, arm));     // "No..." too
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(v, plain, 2500, arm));  // another button re-arms on that one
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(v, no, 3000, arm));
+  TEST_ASSERT_EQUAL(T::CONFIRMED, agentsConfirm(v, no, 3500, arm));
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(v, no, 4000, arm));
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(v, no, 4000 + AGENTS_CONFIRM_MS + 1, arm));  // too late: arms again
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(v, hitAt(v, 5, 4), 9000, arm));  // a tap elsewhere disarms
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(v, no, 9100, arm));
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(v, hitAt(v, 5, 4), 9200, arm));
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(v, no, 9600, arm));
+  // A cut label: two taps in all, the status shows the full label cut to the row.
+  TEST_ASSERT_NOT_NULL(agentsCutLabel(v.a[0], "3"));
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(v, cut, 10000, arm));
+  agentsArmStatus(arm, st, sizeof st);
+  TEST_ASSERT_EQUAL_STRING("send \"Yes, and always allow\"? tap again", st);
+  TEST_ASSERT_TRUE(strlen(st) <= 46);
+  TEST_ASSERT_EQUAL(T::CONFIRMED, agentsConfirm(v, cut, 10500, arm));
+  // The same buttons on a non-reply tile: as before.
+  v.a[0].reply = false;
+  TEST_ASSERT_EQUAL(T::SEND, agentsConfirm(v, plain, 20000, arm));
+  TEST_ASSERT_EQUAL(T::HOLD, agentsConfirm(v, no, 20100, arm));  // cut label: the old rule, armed, no more
+
+  TEST_ASSERT_EQUAL(T::SEND, agentsConfirm(v, no, 20600, arm));  // second tap: plain send, not confirmed
+  // The hint: only while the status line is quiet.
+  v.a[0].reply = true;
+  v.quiet = true;
+  pages::agents(g, v, "", 0);
+  check(g);
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "tap a reply twice to send it"));
+  TEST_ASSERT_EQUAL(theme::DIM, g.at(1, 17).fg);
+  v.quiet = false;
+  snprintf(v.status, sizeof v.status, "sent");
+  pages::agents(g, v, "", 0);
+  TEST_ASSERT_NULL(strstr(g.dump().c_str(), "tap a reply twice"));
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "sent"));
+  v.prompt = true;
+  snprintf(v.status, sizeof v.status, "send \"Yes\"? tap again");
+  pages::agents(g, v, "", 0);
+  check(g);
+  TEST_ASSERT_NULL(strstr(g.dump().c_str(), "tap a reply twice"));
+  v.quiet = true;  // a non-reply tile never shows it
+  v.prompt = false;
+  pages::agents(g, v, "", 1);
+  TEST_ASSERT_NULL(strstr(g.dump().c_str(), "tap a reply twice"));
+  pages::agents(g, v, "", -1);  // grid unchanged
+  check(g);
+}
+
 void test_agents_cut_label_and_retry() {
   Grid g;
   const auto hitAt = [](const AgentsView& v, int col, int row) { return agentsHit(col * 10 + 5, row * 24 + 5, v, 0); };
@@ -1518,5 +1601,6 @@ int main() {
   RUN_TEST(test_agents_presets_page);
   RUN_TEST(test_agents_truncation_show_guard);
   RUN_TEST(test_agents_cut_label_and_retry);
+  RUN_TEST(test_agents_reply_flag_and_two_taps);
   return UNITY_END();
 }

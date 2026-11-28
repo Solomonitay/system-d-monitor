@@ -263,6 +263,7 @@ void detail(Grid& g, const AgentsView& v, const Agent& a) {
   }
   // The warning waits for a quiet status line: a tap result or the confirmation prompt matters more.
   if (a.risky && v.quiet) g.text(1, STATUS_ROW, "RISKY COMMAND: tap twice to approve", theme::STATE_BAD, ATTR_BOLD);
+  else if (a.reply && v.quiet) g.text(1, STATUS_ROW, "tap a reply twice to send it", theme::DIM);
   else g.text(1, STATUS_ROW, v.status, v.prompt ? theme::VALUE : theme::DIM, ATTR_NONE, GRID_COLS - 1);
   button(g, {1, BACK_ROW, GRID_COLS - 2, GRID_ROWS - BACK_ROW, "< BACK", nullptr, theme::DIM, true});
 }
@@ -339,6 +340,7 @@ int parseAgents(const char* body, AgentsView& v) {
       a.risky = strchr(flags, 'X') != nullptr;
       a.remote = strchr(flags, 'P') != nullptr;
       a.more = strchr(flags, 'M') != nullptr;
+      a.reply = strchr(flags, 'T') != nullptr;
       const unsigned long long s = strtoull(age, nullptr, 10);  // ten digits can pass 2^32: saturate
       a.age_s = s > UINT32_MAX ? UINT32_MAX : (uint32_t)s;
       for (const char* c = picks; *c && a.nchoice < 4;) {
@@ -573,6 +575,13 @@ AgentsHit agentsPresetHit(int x, int y, const AgentsView& v) {
   return action ? AgentsHit{AgentsHit::PRESET, atoi(action), nullptr} : AgentsHit{AgentsHit::NONE, -1, nullptr};
 }
 
+static const char* labelOf(const Agent& a, const char* action) {
+  Btn b[4];
+  for (int i = 0, n = buttons(a, b); i < n; i++)
+    if (strcmp(b[i].action, action) == 0) return b[i].label;
+  return nullptr;
+}
+
 const char* agentsCutLabel(const Agent& a, const char* action) {
   Btn b[4];
   for (int i = 0, n = buttons(a, b); i < n; i++)
@@ -581,7 +590,8 @@ const char* agentsCutLabel(const Agent& a, const char* action) {
 }
 
 void agentsArmStatus(const AgentsArm& arm, char* out, size_t len) {
-  if (arm.cut && arm.key[0]) snprintf(out, len, "tap again: %s", arm.label);
+  if (arm.reply) snprintf(out, len, "send \"%s\"? tap again", arm.label);
+  else if (arm.cut && arm.key[0]) snprintf(out, len, "tap again: %s", arm.label);
   else snprintf(out, len, "tap again to confirm");
 }
 
@@ -600,13 +610,15 @@ AgentsTap agentsConfirm(const AgentsView& v, const AgentsHit& h, uint32_t now_ms
   const char* cut = bulk ? nullptr : agentsCutLabel(v.a[h.index], h.action);
   const char* risky = bulk || !v.a[h.index].risky ? nullptr : approving(v.a[h.index], h.action);
   // + NEW sends at once (an empty agent is harmless); the other bulk buttons arm.
-  const char* label = bulk ? (strcmp(h.action, "new") == 0 ? nullptr : "") : risky ? risky : cut;
+  const bool reply = !bulk && v.a[h.index].reply;
+  const char* full = reply ? labelOf(v.a[h.index], h.action) : nullptr;  // a reply always arms, whatever its label
+  const char* label = full ? full : bulk ? (strcmp(h.action, "new") == 0 ? nullptr : "") : risky ? risky : cut;
   if (!label) return AgentsTap::SEND;
   // Same button on the same prompt: a poll may have swapped the command or the
   // choices under the finger, and that was never armed.
   if (agentsArmed(was, now_ms) && strcmp(was.action, h.action) == 0 && strcmp(was.key, key) == 0 &&
       strcmp(was.label, label) == 0 && strcmp(was.text, text) == 0) {
-    if (now_ms - was.at_ms >= AGENTS_CONFIRM_MIN_MS) return risky ? AgentsTap::CONFIRMED : AgentsTap::SEND;
+    if (now_ms - was.at_ms >= AGENTS_CONFIRM_MIN_MS) return risky || full ? AgentsTap::CONFIRMED : AgentsTap::SEND;
     arm = was;  // touch bounce: still waiting for the real second tap
     return AgentsTap::HOLD;
   }
@@ -614,6 +626,7 @@ AgentsTap agentsConfirm(const AgentsView& v, const AgentsHit& h, uint32_t now_ms
   snprintf(arm.label, sizeof arm.label, "%s", label);
   snprintf(arm.text, sizeof arm.text, "%s", text);
   arm.cut = cut != nullptr;
+  arm.reply = full != nullptr;
   arm.action = h.action;
   arm.at_ms = now_ms;
   return AgentsTap::HOLD;

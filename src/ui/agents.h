@@ -17,6 +17,7 @@ struct Agent {
   char name[20];
   bool risky;      // this approval is risky: approving takes two taps
   bool remote;     // flag P: it lives on the laptop, not on the Spark
+  bool reply;      // flag T: its buttons are text replies a chat bot receives as typed; every one takes two taps
   bool more;       // flag M: its text is longer than the field below; the full text is paged via /text
   uint32_t age_s;  // seconds in the current state
   char choices[4][22];  // answers it is offering (a menu, or replies to its question)
@@ -151,11 +152,12 @@ struct AgentsArm {
   char label[sizeof(Agent::choices[0])] = "";
   char text[sizeof(Agent::text)] = "";
   bool cut = false;  // the label is cut on screen: the prompt shows it whole
+  bool reply = false;  // a reply tile's button: the prompt shows the reply to be sent
 };
 // The full label of the button for `action` if the screen cuts it, else nullptr. A cut label never
 // sends on the first tap, since two different answers can look the same.
 const char* agentsCutLabel(const Agent& a, const char* action);
-// Status line while a button is armed: "tap again: <label>" for a cut label, else "tap again to confirm".
+// Status line while a button is armed: "send \"<label>\"? tap again" for a reply tile, "tap again: <label>" for a cut label, else "tap again to confirm".
 void agentsArmStatus(const AgentsArm& arm, char* out, size_t len);
 // A second tap counts from MIN (sooner is touch bounce) until CONFIRM.
 constexpr uint32_t AGENTS_CONFIRM_MS = 3000, AGENTS_CONFIRM_MIN_MS = 400;
