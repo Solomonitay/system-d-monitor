@@ -14,6 +14,7 @@
 // config.example.h).
 
 #include <Arduino.h>
+#include <ArduinoOTA.h>
 #include <Preferences.h>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
@@ -31,6 +32,7 @@
 #include "net/poller.h"
 #include "net/wifi.h"
 #include "ui/agents.h"
+#include "ui/ota_ui.h"
 #include "ui/pages.h"
 
 namespace {
@@ -207,6 +209,76 @@ void updateBacklight(uint32_t now) {
   if (pulsing && now - pulse_ms >= PULSE_MS) pulsing = false;
   if (pulsing && (now - pulse_ms) * 2 * PULSE_DIPS / PULSE_MS % 2 == 0) duty /= PULSE_DIM;  // dip, back, dip, ...
   if (duty != backlight_duty) backlight::set(backlight_duty = duty);
+}
+
+// Over-the-air update. ArduinoOTA's handle() blocks the whole loop while a transfer runs, so the progress
+// page is drawn from its callbacks; touch is not read meanwhile. The password is never logged or drawn.
+static_assert(OTA_AUTH_ERROR == 0 && OTA_BEGIN_ERROR == 1 && OTA_CONNECT_ERROR == 2 && OTA_RECEIVE_ERROR == 3 &&
+              OTA_END_ERROR == 4, "otaErrorText indexes ota_error_t");
+bool ota_listening = false;
+bool ota_started = false;     // otaStart ran for the attempt in progress
+bool ota_was_asleep = false;  // the screen was off before it
+bool ota_sleep_after = false;  // a failed update woke a sleeping screen: sleep again when its message ends
+uint32_t ota_msg_until = 0;  // an update failure stays on screen until then (0 = none)
+void otaShow(const char* text, bool error) {
+  otaDraw(grid, text, error);
+  screen::present(grid, theme::get(theme_index));
+}
+void otaStart() {
+  ota_started = true;
+  ota_was_asleep = asleep;
+  asleep = false;
+  agents::setActive(false);
+  agents::setPaused(true);
+  backlight::set(backlight_duty = pages::brightnessDuty(brightness_pct));  // on and at the user's level, not night-capped
+  otaShow("UPDATING  0%", false);
+  LOGLN("ota: start");
+}
+void otaProgress(unsigned done, unsigned total) {
+  static unsigned last = ~0u;
+  char t[24];
+  otaProgressText(done, total, t, sizeof t);
+  if (done == 0) last = ~0u;
+  const unsigned pct = total ? (unsigned)((unsigned long long)done * 100 / total) : 0;
+  if (pct == last) return;
+  last = pct;
+  otaShow(t, false);
+}
+void otaError(ota_error_t e) {
+  char t[32];
+  otaErrorText((int)e, t, sizeof t);
+  LOGF("ota: %s\n", t);
+  const OtaAfterError plan = otaAfterError(ota_started, ota_was_asleep);
+  ota_started = false;
+  if (!plan.show) return;  // refused before it started (a wrong password): the device is untouched
+  otaShow(t, true);
+  ota_msg_until = (millis() + 4000) | 1;
+  ota_sleep_after = plan.sleep_again;
+  agents::setActive(page == pages::Page::AGENTS);
+  agents::setPaused(false);
+}
+// Called every loop: starts the listener once Wi-Fi is up (again after a reconnect), serves a transfer.
+void otaPoll() {
+  if (!OTA_PASSWORD[0]) return;
+  const bool run = otaShouldRun(OTA_PASSWORD, net::up());
+  // begin() returns void, so a failed bind cannot be seen; it is a no-op once it worked, so it is simply
+  // called again every 30 s while Wi-Fi is up.
+  static uint32_t begun_ms = 0;
+  if (run && (!ota_listening || millis() - begun_ms >= 30000)) {
+    begun_ms = millis();
+    if (!ota_listening) {
+      ArduinoOTA.setHostname(OTA_HOSTNAME);
+      ArduinoOTA.setPassword(OTA_PASSWORD);
+      ArduinoOTA.onStart(otaStart).onProgress(otaProgress).onError(otaError);
+      LOGF("ota: listening as %s\n", OTA_HOSTNAME);
+    }
+    ArduinoOTA.begin();
+    ota_listening = true;
+  } else if (!run && ota_listening) {
+    ArduinoOTA.end();
+    ota_listening = false;
+  }
+  if (ota_listening) ArduinoOTA.handle();
 }
 
 void openSettings() {
@@ -499,6 +571,20 @@ void loop() {
     logMemory("now");
   }
   saveIfSettled(now);
+  otaPoll();
+  if (ota_msg_until) {  // "update failed" is showing: nothing else draws or reads touch until it times out
+    if ((int32_t)(millis() - ota_msg_until) < 0) {
+      delay(10);
+      return;
+    }
+    ota_msg_until = 0;
+    if (ota_sleep_after) {  // it was asleep before the failed update
+      ota_sleep_after = false;
+      return sleepScreen();
+    }
+    screen::invalidate();
+    redraw();
+  }
 
   if (touch_ok && now - last_touch >= TOUCH_POLL_MS) {
     last_touch = now;

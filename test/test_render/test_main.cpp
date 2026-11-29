@@ -18,6 +18,7 @@
 #include "ui/demo_view.h"
 #include "gfx/theme.h"
 #include "ui/agents.h"
+#include "ui/ota_ui.h"
 #include "ui/pages.h"
 #include "ui/widgets.h"
 
@@ -283,16 +284,31 @@ static void test_themes_and_hits() {
 
 
 // Agent grid (local addition): parsing, layout and which taps act.
+// parseAgents wants a "#2|..." meta line first. Bodies without one get a meta line saying what the old
+// fallback counted: every line is an agent, and B and Q lines need the user.
+static int pa(const char* body, AgentsView& v) {
+  if (*body == '#') return parseAgents(body, v);
+  int total = 0, need = 0;
+  for (const char* l = body; *l; l = strchr(l, '\n') ? strchr(l, '\n') + 1 : l + strlen(l)) {
+    total++;
+    const char* st = strchr(l, '|');
+    need += st && (st[1] == 'B' || st[1] == 'Q');
+  }
+  char meta[64];
+  snprintf(meta, sizeof meta, "#2|total=%d|need=%d|health=\n", total, need);
+  return parseAgents((meta + std::string(body)).c_str(), v);
+}
+
 void test_agents_grid() {
   AgentsView v;
-  const int n = parseAgents("aaaa1111|B|claude|sac|X|720||tidy up|Bash {\"command\": \"rm x\"}\n"
+  const int n = pa("aaaa1111|B|claude|sac|X|720|||tidy up|Bash {\"command\": \"rm x\"}\n"
                             "bad line\n"
-                            "bbbb2222|W|codex|spark/feat||240||a|b text with a bar\n"
-                            "cccc3333|D|omp|notes||259200|Red;No thanks;Yes, a longer answer||\n"
-                            "eeee5555|Q|pi|x||45|||\n"
+                            "bbbb2222|W|codex|spark/feat||240|||a|b text with a bar\n"
+                            "cccc3333|D|omp|notes||259200|Red;No thanks;Yes, a longer answer|||\n"
+                            "eeee5555|Q|pi|x||45||||\n"
                             "gggg7777|W|codex|old format||a|b\n"            // too few fields
                             "hhhh8888|W|codex|old format||a|b|with|bars\n"  // enough bars, but no age
-                            "iiii9999|W|codex|no age|||||\n"
+                            "iiii9999|W|codex|no age||||||\n"
                             "dddd4444|X|pi|skipped||1||unknown state|\n", v);
   TEST_ASSERT_EQUAL(4, n);
   TEST_ASSERT_TRUE(v.a[0].risky);
@@ -388,7 +404,7 @@ void test_agents_grid() {
   TEST_ASSERT_NULL(strstr(g.dump().c_str(), "longer answer"));
   // Two long answers stack full-width in one letter size; the header carries a state label.
   AgentsView v2;
-  parseAgents("ffff6666|Q|claude|api||5|No, exit;Yes, I accept|write the docs for the api|"
+  pa("ffff6666|Q|claude|api||5|No, exit;Yes, I accept||write the docs for the api|"
               "Claude Code is waiting for you to accept Bypass Permissions mode before it can start the task you gave it "
               "and it will keep waiting here until somebody answers the question on the screen right now please\n", v2);
   pages::agents(g, v2, "3:04 PM", 0);
@@ -432,10 +448,10 @@ void test_agents_age_bulk_confirm() {
   std::string body;
   for (int i = 0; i < AGENT_TILES; i++) {
     char l[64];
-    snprintf(l, sizeof l, "key%05d|%c|pi|n%d||%d|||\n", i, i == 3 ? 'D' : i == 7 ? 'W' : 'Q', i, i * 30);
+    snprintf(l, sizeof l, "key%05d|%c|pi|n%d||%d||||\n", i, i == 3 ? 'D' : i == 7 ? 'W' : 'Q', i, i * 30);
     body += l;
   }
-  TEST_ASSERT_EQUAL(AGENT_TILES, parseAgents(body.c_str(), v));
+  TEST_ASSERT_EQUAL(AGENT_TILES, pa(body.c_str(), v));
   Grid g;
   pages::agents(g, v, "3:04 PM");
   check(g);
@@ -492,8 +508,8 @@ void test_agents_age_bulk_confirm() {
   TEST_ASSERT_EQUAL(AgentsHit::NAV, agentsHit(200, 18 * 24, v).kind);
   // Nothing working or done: only + NEW, and the rest of the strip is inert.
   AgentsView q;
-  parseAgents("aaaa1111|B|claude|sac||5|||ls\n"
-              "bbbb2222|B|claude|danger|X|5|Yes;yes, and always;No||rm -rf x\n", q);
+  pa("aaaa1111|B|claude|sac||5||||ls\n"
+              "bbbb2222|B|claude|danger|X|5|Yes;yes, and always;No|||rm -rf x\n", q);
   pages::agents(g, q, "3:04 PM");
   check(g);
   d = g.dump();
@@ -508,7 +524,7 @@ void test_agents_age_bulk_confirm() {
   TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(400, 17 * 24 + 5, q).kind);
   // Only one kind: + NEW and its button, the other third stays inert.
   AgentsView w;
-  parseAgents("cccc3333|W|pi|busy||5|||\n", w);
+  pa("cccc3333|W|pi|busy||5||||\n", w);
   pages::agents(g, w, "3:04 PM");
   check(g);
   TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "+ NEW"));
@@ -517,7 +533,7 @@ void test_agents_age_bulk_confirm() {
   TEST_ASSERT_EQUAL_STRING("new", agentsHit(60, 17 * 24, w).action);
   TEST_ASSERT_EQUAL_STRING("stopall", agentsHit(300, 17 * 24, w).action);
   TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(400, 17 * 24, w).kind);
-  parseAgents("cccc3333|D|pi|idle||5|||\n", w);
+  pa("cccc3333|D|pi|idle||5||||\n", w);
   pages::agents(g, w, "3:04 PM");
   check(g);
   TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "+ NEW"));
@@ -600,8 +616,8 @@ void test_agents_age_bulk_confirm() {
   TEST_ASSERT_EQUAL(T::CONFIRMED, agentsConfirm(q2, yes, 42000, arm));
   // On a risky agent everything but a whole-word "No" needs two taps; on a safe one nothing does.
   AgentsView r;
-  parseAgents("aaaa1111|B|claude|danger|X|5|Approve;No, Exit;Now run it;Always Allow||sudo x\n"
-              "bbbb2222|B|claude|safe||5|Approve;no thanks;Proceed;NO||ls\n", r);
+  pa("aaaa1111|B|claude|danger|X|5|Approve;No, Exit;Now run it;Always Allow|||sudo x\n"
+              "bbbb2222|B|claude|safe||5|Approve;no thanks;Proceed;NO|||ls\n", r);
   static const char* const pick[] = {"1", "2", "3", "4"};
   const T risky_first[] = {T::HOLD, T::SEND, T::HOLD, T::HOLD};
   for (int i = 0; i < 4; i++) {
@@ -644,12 +660,12 @@ void test_agents_age_bulk_confirm() {
 
   // Ages: at most ten digits, nothing after them, and no wrapping past 2^32.
   AgentsView av;
-  TEST_ASSERT_EQUAL(2, parseAgents("aaaa1111|W|pi|a||4294967295|||\n"
-                                   "bbbb2222|W|pi|b||9999999999|||\n"
-                                   "cccc3333|W|pi|c||12345678901|||\n"
-                                   "dddd4444|W|pi|d||12345678901abc|||\n"
-                                   "eeee5555|W|pi|e||12abc|||\n"
-                                   "ffff6666|W|pi|f||-5|||\n", av));
+  TEST_ASSERT_EQUAL(2, pa("aaaa1111|W|pi|a||4294967295||||\n"
+                                   "bbbb2222|W|pi|b||9999999999||||\n"
+                                   "cccc3333|W|pi|c||12345678901||||\n"
+                                   "dddd4444|W|pi|d||12345678901abc||||\n"
+                                   "eeee5555|W|pi|e||12abc||||\n"
+                                   "ffff6666|W|pi|f||-5||||\n", av));
   TEST_ASSERT_EQUAL_UINT32(0xFFFFFFFFu, av.a[0].age_s);
   TEST_ASSERT_EQUAL_UINT32(0xFFFFFFFFu, av.a[1].age_s);  // saturates
 }
@@ -671,7 +687,7 @@ void test_agents_alert() {
   TEST_ASSERT_FALSE(agentsAlert(2, 1));
   TEST_ASSERT_FALSE(agentsAlert(1, 0));
   AgentsView v;
-  parseAgents("a1|B|claude|a||1|||\nb2|Q|pi|b||1|||\nc3|W|pi|c||1|||\nd4|D|pi|d||1|||\n", v);
+  pa("a1|B|claude|a||1||||\nb2|Q|pi|b||1||||\nc3|W|pi|c||1||||\nd4|D|pi|d||1||||\n", v);
   TEST_ASSERT_EQUAL(2, agentsNeed(v));
   TEST_ASSERT_EQUAL(0, agentsNeed(AgentsView{}));
 
@@ -695,8 +711,8 @@ void test_agents_alert() {
 
 void test_agents_animation() {
   AgentsView v;
-  parseAgents("a1|W|claude|a||1|||\nb2|B|claude|b||1|||\nc3|Q|claude|c||1|||\nd4|D|claude|d||1|||\n"
-              "e5|W|codex|e||1|||\nf6|W|hermes|f||1|||\n", v);
+  pa("a1|W|claude|a||1||||\nb2|B|claude|b||1||||\nc3|Q|claude|c||1||||\nd4|D|claude|d||1||||\n"
+              "e5|W|codex|e||1||||\nf6|W|hermes|f||1||||\n", v);
   Grid f0, f1, f2;
   pages::agents(f0, v, "", -1, 0);
   pages::agents(f1, v, "", -1, 1);
@@ -717,9 +733,9 @@ void test_agents_animation() {
 void test_agents_sprites() {
   // One creature per type; claude* share the critter, hermes and unknown types the ghost.
   AgentsView v;
-  parseAgents("a|D|claude|a||1|||\nb|D|pi|b||1|||\nc|D|omp|c||1|||\nd|D|opencode|d||1|||\n"
-              "e|D|codex|e||1|||\nf|D|cursor|f||1|||\ng|D|hermes|g||1|||\n"
-              "h|D|claude-x|h||1|||\ni|D|gemini|i||1|||\nj|D|pix|j||1|||\n", v);
+  pa("a|D|claude|a||1||||\nb|D|pi|b||1||||\nc|D|omp|c||1||||\nd|D|opencode|d||1||||\n"
+              "e|D|codex|e||1||||\nf|D|cursor|f||1||||\ng|D|hermes|g||1||||\n"
+              "h|D|claude-x|h||1||||\ni|D|gemini|i||1||||\nj|D|pix|j||1||||\n", v);
   TEST_ASSERT_EQUAL(10, v.n);
   Grid g;
   pages::agents(g, v, "");
@@ -785,37 +801,51 @@ void test_agents_pages_filter_queue() {
   };
   // Meta line: total/need/health come from the bridge, not the agent lines.
   AgentsView v;
-  TEST_ASSERT_EQUAL(1, parseAgents("#|total=40|need=3|health=orca down\naaaa1111|B|pi|a||5|||\n", v));
+  TEST_ASSERT_EQUAL(1, pa("#2|total=40|need=3|health=orca down\naaaa1111|B|pi|a||5||||\n", v));
   TEST_ASSERT_EQUAL(40, v.total);
   TEST_ASSERT_EQUAL(3, v.need);
   TEST_ASSERT_EQUAL_STRING("orca down", v.health);
-  AgentsView no_meta;
-  TEST_ASSERT_EQUAL(1, parseAgents("aaaa1111|B|pi|a||5|||\n", no_meta));
-  TEST_ASSERT_EQUAL(1, no_meta.total);
-  TEST_ASSERT_EQUAL(1, no_meta.need);
-  TEST_ASSERT_EQUAL_STRING("", no_meta.health);
-  AgentsView bad_meta;
-  TEST_ASSERT_EQUAL(1, parseAgents("#|total=x|need=3|health=h\naaaa1111|B|pi|a||5|||\n", bad_meta));
-  TEST_ASSERT_EQUAL(1, bad_meta.total);  // the meta line failed: what we got
-  TEST_ASSERT_EQUAL_STRING("", bad_meta.health);
+  Grid g0;
+  // The line format version: only a body opening with "#2|total=N|need=N|health=" gives agents.
+  const char* L = "aaaa1111|B|pi|a||5||||\n";
+  const std::string bodies[] = {std::string(L),                                   // no meta line
+                                "#|total=1|need=1|health=\n" + std::string(L),      // bare meta line
+                                "#3|total=1|need=1|health=\n" + std::string(L),     // another version
+                                std::string(L) + "#2|total=1|need=1|health=\n",     // agents before the meta line
+                                "#2|total=x|need=1|health=\n" + std::string(L),     // malformed meta line
+                                ""};
+  for (const auto& body : bodies) {
+    AgentsView r;
+    TEST_ASSERT_EQUAL_MESSAGE(0, parseAgents(body.c_str(), r), body.c_str());
+    TEST_ASSERT_EQUAL_STRING("bridge needs update", r.health);
+    TEST_ASSERT_EQUAL(0, r.total);
+    r.status[0] = '\0';  // the poller clears "connecting" after a parse
+    pages::agents(g0, r, "3:04 PM");
+    TEST_ASSERT_NOT_NULL(strstr(g0.dump().c_str(), "bridge needs update"));
+  }
+  AgentsView ok;
+  TEST_ASSERT_EQUAL(1, parseAgents("#2|total=1|need=1|health=\naaaa1111|B|pi|a||5||||\n", ok));
+  TEST_ASSERT_EQUAL_STRING("", ok.health);
+  // An old 9-field line whose text holds a bar is no longer misread.
+  TEST_ASSERT_EQUAL(0, parseAgents("k1|B|claude|a||5||fix build|rm -rf build | tee log\n", ok));
   // Flag letters: P = remote, X = risky.
   AgentsView flag;
-  parseAgents("k1|W|pi|a|PZ|5|||\n", flag);
+  pa("k1|W|pi|a|PZ|5||||\n", flag);
   TEST_ASSERT_TRUE(flag.a[0].remote);
   TEST_ASSERT_FALSE(flag.a[0].risky);
-  parseAgents("k1|W|pi|a|X|5|||\n", flag);
+  pa("k1|W|pi|a|X|5||||\n", flag);
   TEST_ASSERT_FALSE(flag.a[0].remote);
   TEST_ASSERT_TRUE(flag.a[0].risky);
   Grid g;
   // Footer "need you" uses the meta count, not the agents on this page.
   AgentsView need7;
-  parseAgents("#|total=9|need=7|health=\nw1|W|pi|a||5|||\n", need7);
+  pa("#2|total=9|need=7|health=\nw1|W|pi|a||5||||\n", need7);
   pages::agents(g, need7, "3:04 PM");
   check(g);
   TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "7 need you"));
   // Page control: the pager only shows past 16 agents; thirds of it act.
   AgentsView p;
-  parseAgents("#|total=40|need=0|health=\naaaa1111|W|pi|a||5|||\n", p);
+  pa("#2|total=40|need=0|health=\naaaa1111|W|pi|a||5||||\n", p);
   pages::agents(g, p, "3:04 PM");
   check(g);
   {
@@ -847,7 +877,7 @@ void test_agents_pages_filter_queue() {
     TEST_ASSERT_EQUAL('<', g.at(30, 18).ch);
     TEST_ASSERT_EQUAL('>', g.at(44, 18).ch);
     AgentsView one;
-    parseAgents("#|total=3|need=0|health=\naaaa1111|W|pi|a||5|||\n", one);
+    pa("#2|total=3|need=0|health=\naaaa1111|W|pi|a||5||||\n", one);
     pages::agents(g, one, clk);
     check(g);
     TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), clk));  // one page: the clock as today
@@ -855,13 +885,13 @@ void test_agents_pages_filter_queue() {
     TEST_ASSERT_EQUAL(AgentsHit::NAV, agentsHit(30 * 10, 18 * 24, one).kind);
     // Worst-case left side: a 4-digit total and 3-digit need stay clear of col 27.
     AgentsView wide;
-    parseAgents("#|total=9999|need=999|health=\naaaa1111|W|pi|a||5|||\n", wide);
+    pa("#2|total=9999|need=999|health=\naaaa1111|W|pi|a||5||||\n", wide);
     pages::agents(g, wide, clk);
     TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "999 need you"));
     TEST_ASSERT_TRUE(g.at(26, 18).ch == ' ' || g.at(26, 18).ch == 0);
   }
   AgentsView p16;
-  parseAgents("#|total=16|need=0|health=\naaaa1111|W|pi|a||5|||\n", p16);
+  pa("#2|total=16|need=0|health=\naaaa1111|W|pi|a||5||||\n", p16);
   pages::agents(g, p16, "3:04 PM");
   check(g);
   TEST_ASSERT_NULL(strstr(g.dump().c_str(), "1/1"));
@@ -903,10 +933,10 @@ void test_agents_pages_filter_queue() {
   }
   // agentsNext: the first B, else the first Q, skipping the just-answered.
   AgentsView nv;
-  parseAgents("k1|W|pi|a||5|||\nk2|Q|pi|b||5|||\nk3|B|pi|c||5|||\nk4|B|pi|d||5|||\n", nv);
+  pa("k1|W|pi|a||5||||\nk2|Q|pi|b||5||||\nk3|B|pi|c||5||||\nk4|B|pi|d||5||||\n", nv);
   TEST_ASSERT_EQUAL(2, agentsNext(nv, "k0"));
   TEST_ASSERT_EQUAL(3, agentsNext(nv, "k3"));
-  parseAgents("k1|W|pi|a||5|||\nk2|Q|pi|b||5|||\n", nv);
+  pa("k1|W|pi|a||5||||\nk2|Q|pi|b||5||||\n", nv);
   TEST_ASSERT_EQUAL(-1, agentsNext(nv, "k2"));
   TEST_ASSERT_EQUAL(1, agentsNext(nv, "k9"));
   // Health line: red while there is no tap result; a fresh result hides it.
@@ -940,13 +970,13 @@ void test_agents_pages_filter_queue() {
   TEST_ASSERT_EQUAL_STRING("sent", ex.status);  // a link state, not a tap result
   // L marks a remote agent's tile.
   AgentsView lp;
-  parseAgents("k1|W|pi|a|P|5|||\n", lp);
+  pa("k1|W|pi|a|P|5||||\n", lp);
   pages::agents(g, lp, "3:04 PM");
   check(g);
   TEST_ASSERT_EQUAL('L', g.at(11, 0).ch);
   TEST_ASSERT_EQUAL(theme::DIM, g.at(11, 0).fg);
   AgentsView ln;
-  parseAgents("k1|W|pi|a||5|||\n", ln);
+  pa("k1|W|pi|a||5||||\n", ln);
   pages::agents(g, ln, "3:04 PM");
   check(g);
   TEST_ASSERT_NOT_EQUAL('L', g.at(11, 0).ch);
@@ -969,17 +999,17 @@ void test_agents_answer_flow() {
   TEST_ASSERT_TRUE(agentsTapTooEarly(1000u - 4000u, 3000, 1000, true));   // held from 4 s before the answer
   // 4: the queue. Others needing the user on this page win; else the NEED filter if more exist elsewhere.
   AgentsView v;
-  parseAgents("#|total=3|need=1|health=\nk1|B|pi|a||5|||\nk2|W|pi|b||5|||\n", v);
+  pa("#2|total=3|need=1|health=\nk1|B|pi|a||5||||\nk2|W|pi|b||5||||\n", v);
   AgentsQueue q = agentsQueue(v, "k1");
   TEST_ASSERT_EQUAL(-1, q.next);
   TEST_ASSERT_FALSE(q.need_filter);  // the one that needed the user was the one answered
-  parseAgents("#|total=40|need=3|health=\nk1|B|pi|a||5|||\nk2|W|pi|b||5|||\n", v);
+  pa("#2|total=40|need=3|health=\nk1|B|pi|a||5||||\nk2|W|pi|b||5||||\n", v);
   q = agentsQueue(v, "k1");
   TEST_ASSERT_EQUAL(-1, q.next);
   TEST_ASSERT_TRUE(q.need_filter);  // two more elsewhere
   q = agentsQueue(v, "k2");         // answered a working one: k1 still needs the user, on this page
   TEST_ASSERT_EQUAL(0, q.next);
-  parseAgents("#|total=2|need=2|health=\nk1|B|pi|a||5|||\nk2|Q|pi|b||5|||\n", v);
+  pa("#2|total=2|need=2|health=\nk1|B|pi|a||5||||\nk2|Q|pi|b||5||||\n", v);
   q = agentsQueue(v, "k1");
   TEST_ASSERT_EQUAL(1, q.next);
   TEST_ASSERT_FALSE(q.need_filter);
@@ -1016,7 +1046,7 @@ void test_agents_answer_flow() {
   TEST_ASSERT_EQUAL_STRING("tap failed", out);
   // 7: all 40 characters of health survive parsing; the status line shows as many as fit.
   AgentsView h;
-  parseAgents("#|total=1|need=0|health=0123456789012345678901234567890123456789\nk1|W|pi|a||5|||\n", h);
+  pa("#2|total=1|need=0|health=0123456789012345678901234567890123456789\nk1|W|pi|a||5||||\n", h);
   TEST_ASSERT_EQUAL_STRING("0123456789012345678901234567890123456789", h.health);
   h.status[0] = '\0';
   Grid g;
@@ -1029,7 +1059,7 @@ void test_agents_answer_flow() {
 void test_agents_text_parse() {
   AgentText t;
   {
-    std::string body = std::string("#|pages=3|p=1|w=46|h=11\nhello\n\nworld\n");
+    std::string body = std::string("#2|pages=3|p=1|w=46|h=11\nhello\n\nworld\n");
     TEST_ASSERT_TRUE(parseText(body.c_str(), 1, t));
     TEST_ASSERT_EQUAL_UINT8(t.state, AgentText::READY);
     TEST_ASSERT_EQUAL(3, t.pages);
@@ -1043,7 +1073,7 @@ void test_agents_text_parse() {
     AgentText a, b;
     std::string ok, full;
     for (int i = 0; i < 11; i++) ok += "l" + std::to_string(i) + "\n";
-    ok.insert(0, "#|pages=3|p=1|w=46|h=11\n");
+    ok.insert(0, "#2|pages=3|p=1|w=46|h=11\n");
     full = ok;
     full += "l11\n";
     TEST_ASSERT_TRUE(parseText(ok.c_str(), 1, a));
@@ -1054,7 +1084,7 @@ void test_agents_text_parse() {
   }
   {  // 46 chars fits, 47 does not
     AgentText a, b;
-    std::string ok = "#|pages=3|p=1|w=46|h=11\n";
+    std::string ok = "#2|pages=3|p=1|w=46|h=11\n";
     for (int i = 0; i < 46; i++) ok += 'x';
     TEST_ASSERT_TRUE(parseText(ok.c_str(), 1, a));
     std::string bad = ok;
@@ -1064,22 +1094,22 @@ void test_agents_text_parse() {
   {  // meta problems
     AgentText a;
     TEST_ASSERT_FALSE(parseText("hello\nworld\n", 1, a));
-    TEST_ASSERT_FALSE(parseText("#|pages=3|p=0|w=46|h=11\nline\n", 1, a));
-    TEST_ASSERT_FALSE(parseText("#|pages=3|p=1|w=40|h=11\nline\n", 1, a));
-    TEST_ASSERT_FALSE(parseText("#|pages=3|p=1|w=46|h=10\nline\n", 1, a));
-    TEST_ASSERT_FALSE(parseText("#|pages=0|p=0|w=46|h=11\nline\n", 0, a));
-    TEST_ASSERT_FALSE(parseText("#|pages=33|p=0|w=46|h=11\nline\n", 0, a));
-    TEST_ASSERT_TRUE(parseText("#|pages=32|p=31|w=46|h=11\nline\n", 31, a));
-    TEST_ASSERT_FALSE(parseText("#|pages=3|p=3|w=46|h=11\nline\n", 3, a));
+    TEST_ASSERT_FALSE(parseText("#2|pages=3|p=0|w=46|h=11\nline\n", 1, a));
+    TEST_ASSERT_FALSE(parseText("#2|pages=3|p=1|w=40|h=11\nline\n", 1, a));
+    TEST_ASSERT_FALSE(parseText("#2|pages=3|p=1|w=46|h=10\nline\n", 1, a));
+    TEST_ASSERT_FALSE(parseText("#2|pages=0|p=0|w=46|h=11\nline\n", 0, a));
+    TEST_ASSERT_FALSE(parseText("#2|pages=33|p=0|w=46|h=11\nline\n", 0, a));
+    TEST_ASSERT_TRUE(parseText("#2|pages=32|p=31|w=46|h=11\nline\n", 31, a));
+    TEST_ASSERT_FALSE(parseText("#2|pages=3|p=3|w=46|h=11\nline\n", 3, a));
   }
   {  // zero-line body
     AgentText a;
-    TEST_ASSERT_TRUE(parseText("#|pages=1|p=0|w=46|h=11\n", 0, a));
+    TEST_ASSERT_TRUE(parseText("#2|pages=1|p=0|w=46|h=11\n", 0, a));
     TEST_ASSERT_EQUAL(0, a.n);
   }
   {  // control char becomes '?'
     AgentText a;
-    std::string body = std::string("#|pages=3|p=1|w=46|h=11\nh\x01llo\n");
+    std::string body = std::string("#2|pages=3|p=1|w=46|h=11\nh\x01llo\n");
     TEST_ASSERT_TRUE(parseText(body.c_str(), 1, a));
     TEST_ASSERT_EQUAL_STRING("h?llo", a.line[0]);
   }
@@ -1136,6 +1166,87 @@ void test_agents_presets_parse() {
 }
 
 // Detail page: button rows, paged text, read-to-the-end approvals, risky warning, presets (local addition).
+void test_ota_helpers() {
+  TEST_ASSERT_FALSE(otaShouldRun("", true));
+  TEST_ASSERT_FALSE(otaShouldRun(nullptr, true));
+  TEST_ASSERT_FALSE(otaShouldRun("pw", false));
+  TEST_ASSERT_TRUE(otaShouldRun("pw", true));
+  char t[32];
+  otaProgressText(42, 100, t, sizeof t);
+  TEST_ASSERT_EQUAL_STRING("UPDATING  42%", t);
+  otaProgressText(1, 3, t, sizeof t);
+  TEST_ASSERT_EQUAL_STRING("UPDATING  33%", t);
+  otaProgressText(5, 0, t, sizeof t);
+  TEST_ASSERT_EQUAL_STRING("UPDATING  0%", t);
+  otaProgressText(200, 100, t, sizeof t);
+  TEST_ASSERT_EQUAL_STRING("UPDATING  100%", t);
+  otaErrorText(3, t, sizeof t);
+  TEST_ASSERT_EQUAL_STRING("update failed: receive", t);
+  otaErrorText(9, t, sizeof t);
+  TEST_ASSERT_EQUAL_STRING("update failed: error", t);
+  // An error before the update started (wrong password) changes nothing; after it, the page shows and a
+  // screen that was asleep goes back to sleep.
+  TEST_ASSERT_FALSE(otaAfterError(false, false).show);
+  TEST_ASSERT_FALSE(otaAfterError(false, true).show);
+  TEST_ASSERT_FALSE(otaAfterError(false, true).sleep_again);
+  TEST_ASSERT_TRUE(otaAfterError(true, false).show);
+  TEST_ASSERT_FALSE(otaAfterError(true, false).sleep_again);
+  TEST_ASSERT_TRUE(otaAfterError(true, true).show);
+  TEST_ASSERT_TRUE(otaAfterError(true, true).sleep_again);
+  Grid g;
+  otaDraw(g, "UPDATING  42%", false);
+  TEST_ASSERT_EQUAL_UINT16('U', g.at(11, GRID_ROWS / 2 - 1).ch);
+  otaDraw(g, "update failed: receive", true);  // widest: 44 columns, fits
+  TEST_ASSERT_EQUAL_UINT16('u', g.at(2, GRID_ROWS / 2 - 1).ch);
+  TEST_ASSERT_EQUAL_UINT16('e', g.at(2 + 2 * 21, GRID_ROWS / 2 - 1).ch);  // the last letter ends at col 45
+}
+
+// The `use` field: display only, drawn inside the rule under the detail header.
+void test_agents_usage() {
+  AgentsView v;
+  TEST_ASSERT_EQUAL(1, pa("k1|W|pi|a||5||ctx 28% 134 turns 67k out|t|x|y\n", v));
+  TEST_ASSERT_EQUAL_STRING("ctx 28% 134 turns 67k out", v.a[0].use);
+  TEST_ASSERT_EQUAL_STRING("t", v.a[0].task);
+  TEST_ASSERT_EQUAL_STRING("x|y", v.a[0].text);
+  TEST_ASSERT_EQUAL(1, pa("k1|W|pi|a||5|||t|x\n", v));
+  TEST_ASSERT_EQUAL_STRING("", v.a[0].use);
+  // Longer than 30 or not printable ASCII: empty, the line is still taken. Exactly 30 is kept.
+  TEST_ASSERT_EQUAL(1, pa("k1|W|pi|a||5||0123456789012345678901234567890|t|x\n", v));
+  TEST_ASSERT_EQUAL_STRING("", v.a[0].use);
+  TEST_ASSERT_EQUAL_STRING("x", v.a[0].text);
+  TEST_ASSERT_EQUAL(1, pa("k1|W|pi|a||5||bad\x01\xc3\xa9|t|x\n", v));
+  TEST_ASSERT_EQUAL_STRING("", v.a[0].use);
+  TEST_ASSERT_EQUAL(1, pa("k1|W|pi|a||5||012345678901234567890123456789|t|x\n", v));
+  TEST_ASSERT_EQUAL_STRING("012345678901234567890123456789", v.a[0].use);
+  // The old 9-field line is malformed.
+  TEST_ASSERT_EQUAL(0, pa("k1|W|pi|a||5||t|x\n", v));
+
+  Grid g;
+  pages::agents(g, v, "", 0);  // v is empty now: parse a real one
+  pa("k1|W|pi|a||5||ctx 28%|t|x\n", v);
+  pages::agents(g, v, "", 0);
+  // " ctx 28% " is 9 cells ending at col 45; the rule runs on to col 46 and starts at col 1.
+  TEST_ASSERT_EQUAL_UINT16(' ', g.at(37, 1).ch);
+  TEST_ASSERT_EQUAL_UINT16('c', g.at(38, 1).ch);
+  TEST_ASSERT_EQUAL_UINT16('%', g.at(45 - 1, 1).ch);
+  TEST_ASSERT_EQUAL_UINT16(' ', g.at(45, 1).ch);
+  TEST_ASSERT_EQUAL_UINT16(0x2500, g.at(46, 1).ch);
+  TEST_ASSERT_EQUAL_UINT16(0x2500, g.at(36, 1).ch);
+  TEST_ASSERT_EQUAL_UINT16(0x2500, g.at(1, 1).ch);
+  // No usage: the plain rule from col 1 to 46.
+  pa("k1|W|pi|a||5|||t|x\n", v);
+  pages::agents(g, v, "", 0);
+  for (int c = 1; c <= 46; c++) TEST_ASSERT_EQUAL_UINT16(0x2500, g.at(c, 1).ch);
+  // Longest: 32 cells, cols 14-45.
+  pa("k1|W|pi|a||5||012345678901234567890123456789|t|x\n", v);
+  pages::agents(g, v, "", 0);
+  TEST_ASSERT_EQUAL_UINT16(0x2500, g.at(13, 1).ch);
+  TEST_ASSERT_EQUAL_UINT16(' ', g.at(14, 1).ch);
+  TEST_ASSERT_EQUAL_UINT16(0x2500, g.at(46, 1).ch);
+  // Not part of any hit target: the rule row is no button.
+  TEST_ASSERT_EQUAL(AgentsHit::NONE, agentsHit(40 * 10 + 5, 1 * 24 + 5, v, 0).kind);
+}
+
 void test_agents_detail_layout() {
   auto check = [](const Grid& g) {
     std::istringstream in(g.dump());
@@ -1150,17 +1261,17 @@ void test_agents_detail_layout() {
   const auto hitAt = [&](const AgentsView& v, int col, int row) { return agentsHit(px(col), py(row), v, 0); };
   // Buttons are in rows 15-16 for 1..4 answers: boxes, letter size per group, label cut.
   struct { const char* line; int n; int cols[4][2]; bool big; } cases[] = {
-      {"k1|Q|pi|a||5|Continue|t|x\n", 1, {{1, 46}}, true},
-      {"k1|Q|pi|a||5|Yes;No|t|x\n", 2, {{1, 22}, {25, 46}}, true},
-      {"k1|Q|pi|a||5|Yes, I accept;No|t|x\n", 2, {{1, 22}, {25, 46}}, false},
-      {"k1|Q|pi|a||5|One;Two;Three|t|x\n", 3, {{1, 14}, {17, 30}, {33, 46}}, true},
-      {"k1|Q|pi|a||5|One;Two;Three-ish|t|x\n", 3, {{1, 14}, {17, 30}, {33, 46}}, false},
-      {"k1|Q|pi|a||5|Aaaa;Bbbb;Cccc;Dddd|t|x\n", 4, {{1, 10}, {13, 22}, {25, 34}, {37, 46}}, true},
-      {"k1|Q|pi|a||5|Aaaa;Bbbb;Cccc;Ddddd|t|x\n", 4, {{1, 10}, {13, 22}, {25, 34}, {37, 46}}, false},
+      {"k1|Q|pi|a||5|Continue||t|x\n", 1, {{1, 46}}, true},
+      {"k1|Q|pi|a||5|Yes;No||t|x\n", 2, {{1, 22}, {25, 46}}, true},
+      {"k1|Q|pi|a||5|Yes, I accept;No||t|x\n", 2, {{1, 22}, {25, 46}}, false},
+      {"k1|Q|pi|a||5|One;Two;Three||t|x\n", 3, {{1, 14}, {17, 30}, {33, 46}}, true},
+      {"k1|Q|pi|a||5|One;Two;Three-ish||t|x\n", 3, {{1, 14}, {17, 30}, {33, 46}}, false},
+      {"k1|Q|pi|a||5|Aaaa;Bbbb;Cccc;Dddd||t|x\n", 4, {{1, 10}, {13, 22}, {25, 34}, {37, 46}}, true},
+      {"k1|Q|pi|a||5|Aaaa;Bbbb;Cccc;Ddddd||t|x\n", 4, {{1, 10}, {13, 22}, {25, 34}, {37, 46}}, false},
   };
   for (const auto& c : cases) {
     AgentsView v;
-    parseAgents(c.line, v);
+    pa(c.line, v);
     if (c.n == 1) v.a[0].nchoice = 1, snprintf(v.a[0].choices[0], 22, "Continue");  // one answer on offer
     TEST_ASSERT_EQUAL(c.n, v.a[0].nchoice);
     pages::agents(g, v, "", 0);
@@ -1182,19 +1293,19 @@ void test_agents_detail_layout() {
   }
   // A label too long for its button is cut with no ellipsis: three buttons keep 13 bold letters, four keep 9.
   AgentsView v3;
-  parseAgents("k1|Q|pi|a||5|Yes, a longer answer;No;Maybe|t|x\n", v3);
+  pa("k1|Q|pi|a||5|Yes, a longer answer;No;Maybe||t|x\n", v3);
   pages::agents(g, v3, "", 0);
   TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "Yes, a longer"));
   TEST_ASSERT_NULL(strstr(g.dump().c_str(), "Yes, a longer a"));
   AgentsView v4;
-  parseAgents("k1|Q|pi|a||5|Abcdefghijkl;B;C;D|t|x\n", v4);
+  pa("k1|Q|pi|a||5|Abcdefghijkl;B;C;D||t|x\n", v4);
   pages::agents(g, v4, "", 0);
   TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "Abcdefghi"));
   TEST_ASSERT_NULL(strstr(g.dump().c_str(), "Abcdefghij"));
 
   // An agent whose text fits: the task in the label colour on rows 2-3, the wrapped text follows.
   AgentsView f;
-  parseAgents("k1|B|pi|a||5||do the task|run this command now\n", f);
+  pa("k1|B|pi|a||5|||do the task|run this command now\n", f);
   pages::agents(g, f, "", 0);
   TEST_ASSERT_EQUAL(theme::LABEL, g.at(1, 2).fg);
   TEST_ASSERT_EQUAL('r', g.at(1, 3).ch);
@@ -1203,7 +1314,7 @@ void test_agents_detail_layout() {
 
   // Flag M: paged text in rows 2-12 as given, the pager in rows 13-14 only with several pages.
   AgentsView m;
-  parseAgents("mmmm0001|B|claude|big|MX|5|Yes;No|the task|a short text\n", m);
+  pa("mmmm0001|B|claude|big|MX|5|Yes;No||the task|a short text\n", m);
   TEST_ASSERT_TRUE(m.a[0].more);
   pages::agents(g, m, "", 0);  // nothing fetched yet
   TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "loading..."));
@@ -1289,7 +1400,7 @@ void test_agents_detail_layout() {
   TEST_ASSERT_FALSE(agentsArmed(arm, 1000));  // a locked tap does not arm
   TEST_ASSERT_EQUAL(AgentsTap::SEND, agentsConfirm(m, no, 1100, arm));
   AgentsView okm;  // an agent with no choices: OK is locked, NO is not
-  parseAgents("mmmm0003|B|claude|plain|M|5|||x\n", okm);
+  pa("mmmm0003|B|claude|plain|M|5||||x\n", okm);
   pages::agents(g, okm, "", 0);
   TEST_ASSERT_EQUAL(AgentsHit::LOCKED, hitAt(okm, 5, 15).kind);
   TEST_ASSERT_EQUAL_STRING("no", hitAt(okm, 40, 15).action);
@@ -1339,7 +1450,7 @@ void test_agents_presets_page() {
   };
   Grid g;
   AgentsView v;
-  parseAgents("aaaa1111|W|pi|a||5|||x\n", v);
+  pa("aaaa1111|W|pi|a||5||||x\n", v);
   AgentsHit h = agentsHit(60, 16 * 24 + 5, v);
   TEST_ASSERT_EQUAL(AgentsHit::ACT, h.kind);
   TEST_ASSERT_EQUAL_STRING("new", h.action);
@@ -1394,7 +1505,7 @@ void test_agents_truncation_show_guard() {
   TEST_ASSERT_FALSE(agentsShowQuiet(false, true));
 
   AgentsView v;
-  parseAgents("rrrr0001|B|claude|danger|X|5|||sudo x\n", v);
+  pa("rrrr0001|B|claude|danger|X|5||||sudo x\n", v);
   v.status[0] = '\0';
   v.quiet = agentsQuiet(v, 1000);
   TEST_ASSERT_TRUE(v.quiet);
@@ -1427,10 +1538,10 @@ void test_agents_reply_flag_and_two_taps() {
   };
   const auto hitAt = [](const AgentsView& v, int col, int row) { return agentsHit(col * 10 + 5, row * 24 + 5, v, 0); };
   AgentsView f;
-  parseAgents("ffff0001|Q|claude|a|CXMTP|5|Yes|t|x\n"
-              "ffff0002|Q|claude|b|TPMCXZ|5|Yes|t|x\n"       // 6 letters, one unknown
-              "ffff0003|Q|claude|c|ZZZZZZZ|5|Yes|t|x\n"      // 7 letters, none known
-              "ffff0004|Q|claude|d|ZZZZZZZZZT|5|Yes|t|x\n", f);  // 10: only the first 7 are kept, the T is dropped
+  pa("ffff0001|Q|claude|a|CXMTP|5|Yes||t|x\n"
+              "ffff0002|Q|claude|b|TPMCXZ|5|Yes||t|x\n"       // 6 letters, one unknown
+              "ffff0003|Q|claude|c|ZZZZZZZ|5|Yes||t|x\n"      // 7 letters, none known
+              "ffff0004|Q|claude|d|ZZZZZZZZZT|5|Yes||t|x\n", f);  // 10: only the first 7 are kept, the T is dropped
   TEST_ASSERT_EQUAL(4, f.n);
   for (int i = 0; i < 2; i++) {
     TEST_ASSERT_TRUE(f.a[i].reply && f.a[i].risky && f.a[i].more && f.a[i].remote);
@@ -1440,8 +1551,8 @@ void test_agents_reply_flag_and_two_taps() {
   TEST_ASSERT_EQUAL_STRING("t", f.a[3].task);  // the following fields are intact
 
   AgentsView v;
-  parseAgents("rrrr0001|Q|claude|a|T|5|Yes, go ahead;No, stop and wait for me;Yes, and always allow in the repo|t|x\n"
-              "nnnn0002|Q|claude|b||5|Yes, go ahead;No, stop|t|x\n", v);
+  pa("rrrr0001|Q|claude|a|T|5|Yes, go ahead;No, stop and wait for me;Yes, and always allow in the repo||t|x\n"
+              "nnnn0002|Q|claude|b||5|Yes, go ahead;No, stop||t|x\n", v);
   const AgentsHit plain = hitAt(v, 5, 15), no = hitAt(v, 17, 15), cut = hitAt(v, 40, 16);
   AgentsArm arm;
   char st[48];
@@ -1502,8 +1613,8 @@ void test_agents_cut_label_and_retry() {
   Grid g;
   const auto hitAt = [](const AgentsView& v, int col, int row) { return agentsHit(col * 10 + 5, row * 24 + 5, v, 0); };
   AgentsView v;
-  parseAgents("kkkk0001|Q|claude|a||5|Yes;Yes, and don't ask again for npm;Yes, and always allow in repo;"
-              "No, and tell Claude what to do|t|run npm\n", v);
+  pa("kkkk0001|Q|claude|a||5|Yes;Yes, and don't ask again for npm;Yes, and always allow in repo;"
+              "No, and tell Claude what to do||t|run npm\n", v);
   TEST_ASSERT_EQUAL(4, v.a[0].nchoice);
   const AgentsHit h1 = hitAt(v, 5, 15), h2 = hitAt(v, 17, 15), h4 = hitAt(v, 40, 16);
   TEST_ASSERT_NULL(agentsCutLabel(v.a[0], "1"));  // "Yes" fits
@@ -1533,7 +1644,7 @@ void test_agents_cut_label_and_retry() {
   TEST_ASSERT_EQUAL(AgentsTap::SEND, agentsConfirm(v, h4, 9500, arm));
   // Risky + cut approving: exactly two taps, the second confirmed.
   AgentsView r;
-  parseAgents("kkkk0002|B|claude|b|X|5|Yes;Yes, and don't ask again for npm;No|t|sudo x\n", r);
+  pa("kkkk0002|B|claude|b|X|5|Yes;Yes, and don't ask again for npm;No||t|sudo x\n", r);
   const AgentsHit rh = hitAt(r, 17, 15);
   TEST_ASSERT_EQUAL(AgentsTap::HOLD, agentsConfirm(r, rh, 1000, arm));
   agentsArmStatus(arm, st, sizeof st);
@@ -1545,7 +1656,7 @@ void test_agents_cut_label_and_retry() {
   TEST_ASSERT_EQUAL_STRING("tap again to confirm", st);
   // A cut label on a locked M button stays locked.
   AgentsView m;
-  parseAgents("kkkk0003|B|claude|c|M|5|Yes;Yes, and don't ask again for npm;No|t|x\n", m);
+  pa("kkkk0003|B|claude|c|M|5|Yes;Yes, and don't ask again for npm;No||t|x\n", m);
   snprintf(m.text.key, sizeof m.text.key, "kkkk0003");
   m.text.state = AgentText::READY, m.text.pages = 2, m.text.n = 0;
   TEST_ASSERT_EQUAL(AgentsHit::LOCKED, hitAt(m, 17, 15).kind);
@@ -1554,7 +1665,7 @@ void test_agents_cut_label_and_retry() {
 
   // Retry: tapping the text area re-fetches a failed page only.
   AgentsView t;
-  parseAgents("kkkk0003|B|claude|c|M|5|Yes;No|t|x\n", t);
+  pa("kkkk0003|B|claude|c|M|5|Yes;No||t|x\n", t);
   snprintf(t.text.key, sizeof t.text.key, "kkkk0003");
   t.text.pages = 2;
   t.text.state = AgentText::FAILED;
@@ -1597,6 +1708,8 @@ int main() {
   RUN_TEST(test_night_brightness);
   RUN_TEST(test_agents_text_parse);
   RUN_TEST(test_agents_presets_parse);
+  RUN_TEST(test_ota_helpers);
+  RUN_TEST(test_agents_usage);
   RUN_TEST(test_agents_detail_layout);
   RUN_TEST(test_agents_presets_page);
   RUN_TEST(test_agents_truncation_show_guard);

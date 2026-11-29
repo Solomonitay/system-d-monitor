@@ -254,6 +254,11 @@ void detail(Grid& g, const AgentsView& v, const Agent& a) {
   agentAge(a.age_s, age, sizeof age);
   g.textRight(at - 1, 0, age, theme::DIM);
   g.fill(1, 1, GRID_COLS - 2, 0x2500, theme::BORDER);
+  if (a.use[0]) {  // inside the rule, a space either side
+    char u[sizeof a.use + 2];
+    snprintf(u, sizeof u, " %s ", a.use);
+    g.textRight(GRID_COLS - 2, 1, u, theme::DIM);
+  }
   detailText(g, v, a);
   Btn b[4];
   const bool locked = !mayApprove(v, a);
@@ -298,12 +303,12 @@ bool number(const char* s, const char* name, int& out) {
   return true;
 }
 
-// "#|total=N|need=N|health=text"; anything else is not a meta line and changes nothing.
+// "#2|total=N|need=N|health=text" (2 = the line format version); anything else is not a meta line and changes nothing.
 bool meta(const char* p, const char* end, AgentsView& v) {
-  char tag[2], t[16], n[16], h[7 + sizeof v.health];  // room for "health=" + all 40
+  char tag[4], t[16], n[16], h[7 + sizeof v.health];  // room for "health=" + all 40
   int total, need;
   if (!(field(p, end, tag, sizeof tag) && field(p, end, t, sizeof t) && field(p, end, n, sizeof n) &&
-        field(p, end, h, sizeof h, true)) || strncmp(h, "health=", 7) || !number(t, "total=", total) ||
+        field(p, end, h, sizeof h, true)) || strcmp(tag, "#2") || strncmp(h, "health=", 7) || !number(t, "total=", total) ||
       !number(n, "need=", need))
     return false;
   v.total = total, v.need = need;
@@ -318,6 +323,14 @@ int parseAgents(const char* body, AgentsView& v) {
   v.n = 0;
   v.total = v.need = -1;  // until a meta line says
   v.health[0] = '\0';
+  // Agent lines are trusted only from a body that opens with a version-2 meta line: an older bridge's lines
+  // (one field short) could otherwise parse with shifted fields when their text holds a bar.
+  const char* first_end = strchr(body, '\n');
+  if (!meta(body, first_end ? first_end : body + strlen(body), v)) {
+    snprintf(v.health, sizeof v.health, "bridge needs update");
+    v.total = v.need = 0;
+    return 0;
+  }
   for (const char* p = body; *p && v.n < AGENT_TILES;) {
     const char* end = strchr(p, '\n');
     if (!end) end = p + strlen(p);
@@ -327,13 +340,14 @@ int parseAgents(const char* body, AgentsView& v) {
       continue;
     }
     Agent a{};
-    char st[4] = "", flags[8] = "", age[12] = "", picks[92] = "";
+    char st[4] = "", flags[8] = "", age[12] = "", picks[92] = "", use[40] = "";
     // The age must be a number, which is also what turns away an old-format
     // line whose text happens to hold enough bars to pass the field count.
     if (field(p, end, a.key, sizeof a.key) && field(p, end, st, sizeof st) &&
         field(p, end, a.type, sizeof a.type) && field(p, end, a.name, sizeof a.name) &&
         field(p, end, flags, sizeof flags) && field(p, end, age, sizeof age) &&
-        field(p, end, picks, sizeof picks) && field(p, end, a.task, sizeof a.task) &&
+        field(p, end, picks, sizeof picks) && field(p, end, use, sizeof use) &&
+        field(p, end, a.task, sizeof a.task) &&
         field(p, end, a.text, sizeof a.text, true) && a.key[0] && strchr("BQWD", st[0]) && st[0] &&
         age[0] && strlen(age) <= 10 && age[strspn(age, "0123456789")] == '\0') {  // 11 = cut short: too long
       a.state = st[0];
@@ -349,6 +363,9 @@ int parseAgents(const char* body, AgentsView& v) {
         snprintf(a.choices[a.nchoice++], sizeof a.choices[0], "%.*s", (int)(stop - c), c);
         c = *stop ? stop + 1 : stop;
       }
+      bool ok = strlen(use) < sizeof a.use;  // too long (the buffer is wider, so a cut still shows): drop it
+      for (const char* c = use; *c; c++) ok &= *c >= 0x20 && *c < 0x7F;
+      if (ok) memcpy(a.use, use, strlen(use) + 1);
       v.a[v.n++] = a;
     }
     p = *end ? end + 1 : end;

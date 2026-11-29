@@ -22,6 +22,7 @@ struct Agent {
   uint32_t age_s;  // seconds in the current state
   char choices[4][22];  // answers it is offering (a menu, or replies to its question)
   uint8_t nchoice;
+  char use[31];    // usage line for the detail page, display only ("ctx 28% 134 turns 67k out"); empty = none
   char task[96];   // what it was asked to do
   char text[188];  // pending command, or a one-line summary of what it is doing or needs
 };
@@ -112,7 +113,7 @@ inline bool agentsShowQuiet(bool show, bool ok) { return show && ok; }
 // Nothing worth reading on the status line: empty, or a tap result older than AGENTS_RESULT_MS.
 bool agentsQuiet(const AgentsView& v, uint32_t now_ms);
 
-// Parses an optional meta line "#|total=N|need=N|health=..." then "key|state|type|name|flags|age|choices|task|text\n"
+// Parses a required meta line "#2|total=N|need=N|health=..." then "key|state|type|name|flags|age|choices|task|text\n"
 // (choices joined by ';') lines; returns the number of agents. Without a meta line total/need are counted here.
 int parseAgents(const char* body, AgentsView& v);
 void agentAge(uint32_t s, char* out, size_t len);  // "45s", "4m", "2h", "3d"

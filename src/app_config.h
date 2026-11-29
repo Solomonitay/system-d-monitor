@@ -57,6 +57,14 @@ static_assert(SERIAL_LOG == 0 || SERIAL_LOG == 1, "SERIAL_LOG: 0 or 1");
 #define AGENTS_TOKEN ""
 #endif
 
+// Over-the-air updates (local addition): empty password = OTA off, no listener.
+#ifndef OTA_PASSWORD
+#define OTA_PASSWORD ""
+#endif
+#ifndef OTA_HOSTNAME
+#define OTA_HOSTNAME "sdm-screen"  // mDNS name: sdm-screen.local
+#endif
+
 // Night dimming (local addition): from NIGHT_START_H to NIGHT_END_H local time
 // the backlight is capped at NIGHT_PCT; a touch lifts it for a minute.
 #ifndef NIGHT_START_H
@@ -99,3 +107,5 @@ constexpr bool validHostname(const char* s, int n) {
 }
 static_assert(validHostname(HOSTNAME, sizeof(HOSTNAME) - 1),
               "HOSTNAME: 1-31 letters, digits or hyphens, no hyphen at either end");
+static_assert(validHostname(OTA_HOSTNAME, sizeof(OTA_HOSTNAME) - 1),
+              "OTA_HOSTNAME: 1-31 letters, digits or hyphens, no hyphen at either end");

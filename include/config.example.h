@@ -43,3 +43,8 @@
 // #define NIGHT_START_H 23
 // #define NIGHT_END_H   7
 // #define NIGHT_PCT     15
+
+// Over-the-air updates (local addition): set a password to allow
+// `pio run -e ota -t upload` over Wi-Fi (USB still works). Empty = OTA off.
+// #define OTA_PASSWORD "choose-a-password"
+// #define OTA_HOSTNAME "sdm-screen"   // mDNS name, sdm-screen.local
