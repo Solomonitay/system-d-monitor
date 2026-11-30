@@ -165,6 +165,11 @@ bool localTime(struct tm& t) {
 }
 }  // namespace
 
+uint32_t unixTime() {
+  const time_t now = time(nullptr);
+  return g_enabled && now >= 1704067200 ? (uint32_t)now : 0;  // 2024-01-01: the same "was set" test as the clock
+}
+
 int hour() {
   struct tm t;
   return localTime(t) ? t.tm_hour : -1;

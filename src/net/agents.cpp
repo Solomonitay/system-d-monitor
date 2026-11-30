@@ -9,6 +9,7 @@
 
 #include "app_config.h"
 #include "http_get.h"
+#include "ui/sign.h"
 #include "serial_log.h"
 #include "wifi.h"
 
@@ -18,8 +19,8 @@ namespace {
 
 constexpr uint32_t POLL_EVERY_MS = 2000, BACKGROUND_EVERY_MS = 5000;  // page shown / another page shown
 
-// Longest request path: /act with x=1 and p=N is 39 bytes + the token; /text is 37 bytes + the token
-// ("/text?t=" 8, "&k=" 3 + key 11, "&p=" 3 + 2 digits, "&w=46&h=11" 10).
+// Longest request path before signing: /act with x=1 and p=N is 32 bytes; /text is 29 bytes. Signing adds
+// "&ts=" 4 + 10 digits and "&s=" 3 + 32 hex.
 constexpr size_t PATH_LEN = 128;
 
 struct Body {
@@ -61,19 +62,30 @@ void setStatus(const char* s, bool result = false) {  // result: a tap's outcome
   g_gen++;
 }
 
+// The token never goes on the wire: the bridge gets a timestamp and an HMAC of the path (sign.h). With no
+// clock yet (before the first NTP answer) nothing can be signed, so nothing is sent and the body says why.
 http::Result fetch(const char* path, Body& body, bool error_body = false, uint32_t extra_ms = 8000) {
   body.len = 0;
   body.data[0] = '\0';
+  static char signed_path[PATH_LEN + 50];  // one task calls this
+  const uint32_t ts = net::unixTime();
+  if (!ts || !sign::request(AGENTS_TOKEN, path, ts, signed_path, sizeof signed_path)) {
+    snprintf(body.data, sizeof body.data, "no clock");
+    body.len = strlen(body.data);
+    http::Result r;
+    r.err = http::Err::BAD_RESPONSE;
+    return r;
+  }
+  path = signed_path;
   // Taps wait on the Orca CLI, so allow far longer than a metrics read.
   return http::get(AGENTS_HOST, AGENTS_PORT, path, toBody, &body, g_connect_ms, g_read_ms + extra_ms, error_body);
 }
 
 // One /text page, kept only if it is still the page wanted (else the user moved on while it was in flight).
 void fetchText(const char* key, int page, Body& body) {
-  static_assert(sizeof(AGENTS_TOKEN) - 1 + 37 < PATH_LEN, "AGENTS_TOKEN too long for the /text path");
   static AgentText t;
   char path[PATH_LEN];
-  snprintf(path, sizeof path, "/text?t=%s&k=%s&p=%d&w=%d&h=%d", AGENTS_TOKEN, key, page, AGENT_TEXT_W, AGENT_TEXT_H);
+  snprintf(path, sizeof path, "/text?k=%s&p=%d&w=%d&h=%d", key, page, AGENT_TEXT_W, AGENT_TEXT_H);
   const http::Result r = fetch(path, body, true, 0);
   const bool ok = r.err == http::Err::OK && r.status == 200 && parseText(body.data, page, t);
   xSemaphoreTake(g_lock, portMAX_DELAY);
@@ -92,10 +104,9 @@ void fetchText(const char* key, int page, Body& body) {
 
 // /presets: a reply with none (or a 404 from an older bridge) means + NEW launches the default; a failure keeps the list.
 void fetchPresets(Body& body) {
-  static_assert(sizeof(AGENTS_TOKEN) - 1 + 20 < PATH_LEN, "AGENTS_TOKEN too long for the /presets path");
   static AgentPresets p;
   char path[PATH_LEN];
-  snprintf(path, sizeof path, "/presets?t=%s", AGENTS_TOKEN);
+  snprintf(path, sizeof path, "/presets");
   const http::Result r = fetch(path, body, true, 0);
   if (r.err == http::Err::OK && r.status == 200) parsePresets(body.data, p);
   else if (r.status == 404) p.n = 0;
@@ -147,12 +158,10 @@ void task(void*) {
       vTaskDelay(pdMS_TO_TICKS(200));
       continue;
     }
-    // Worst case 25 bytes + the token: "/agents?t=" 10, "&o=" 3 + 5 digits, "&f=" 3 + "need" 4.
-    static_assert(sizeof(AGENTS_TOKEN) - 1 + 25 < sizeof path, "AGENTS_TOKEN too long for path");
     const uint8_t filter = g_filter;
     const int offset = g_offset;
-    snprintf(path, sizeof path, "/agents?t=%s&o=%d&f=%s", AGENTS_TOKEN, offset, agentsFilterName(filter));
-    const http::Result r = fetch(path, body);
+    snprintf(path, sizeof path, "/agents?o=%d&f=%s", offset, agentsFilterName(filter));
+    const http::Result r = fetch(path, body, true);  // a refusal's word says which
     if (r.err == http::Err::OK && r.status == 200) {
       parseAgents(body.data, parsed);
       xSemaphoreTake(g_lock, portMAX_DELAY);
@@ -163,7 +172,8 @@ void task(void*) {
         g_view.need = parsed.need;
         memcpy(g_view.health, parsed.health, sizeof g_view.health);
       }
-      if (strcmp(g_view.status, "connecting") == 0 || strncmp(g_view.status, "bridge", 6) == 0)
+      if (strcmp(g_view.status, "connecting") == 0 || strncmp(g_view.status, "bridge", 6) == 0 ||
+          strncmp(g_view.status, "waiting", 7) == 0)
         g_view.status[0] = '\0';
       xSemaphoreGive(g_lock);
       g_gen++;
@@ -172,7 +182,9 @@ void task(void*) {
       need = now;
     } else {
       LOGF("[agents] poll failed: err %d status %d\n", (int)r.err, r.status);
-      setStatus(r.status == 403 ? "bridge: wrong token" : r.status == 503 ? "bridge: orca down" : "bridge unreachable");
+      setStatus(strcmp(body.data, "no clock") == 0 ? "waiting for clock"
+                : r.status == 403 ? (strncmp(body.data, "clock", 5) == 0 ? "bridge: clock off" : "bridge: wrong token")
+                : r.status == 503 ? "bridge: orca down" : "bridge unreachable");
     }
     // Wake early for a tap, or for the page being opened, so neither waits out the interval.
     for (uint32_t waited = 0; waited < (g_active ? POLL_EVERY_MS : BACKGROUND_EVERY_MS) && (g_active || !g_paused);
@@ -252,12 +264,11 @@ bool act(const char* key, const char* action, bool confirmed, int preset) {
     if (slot == AgentsSlot::REJECT) g_gen++;
     return slot == AgentsSlot::DROP;
   }
-  // Worst case 39 bytes + the token: "/act?t=" 7, "&k=" 3 + key 11, "&a=" 3 + "stopall" 7, "&x=1" 4, "&p=N" 4;
+  // Worst case 32 bytes: "/act?k=" 7 + key 11, "&a=" 3 + "stopall" 7, "&x=1" 4, "&p=N" 4;
   // a longer path would lose its tail, and without x=1 the bridge refuses a risky approval.
-  static_assert(sizeof(AGENTS_TOKEN) - 1 + 39 < sizeof g_pending, "AGENTS_TOKEN too long for g_pending");
   char p[8] = "";
   if (preset > 0 && preset <= AGENT_PRESETS) snprintf(p, sizeof p, "&p=%d", preset);
-  snprintf(g_pending, sizeof g_pending, "/act?t=%s&k=%s&a=%s%s%s", AGENTS_TOKEN, key, action, confirmed ? "&x=1" : "", p);
+  snprintf(g_pending, sizeof g_pending, "/act?k=%s&a=%s%s%s", key, action, confirmed ? "&x=1" : "", p);
   g_pending_show = show;
   g_pending_ms = millis();
   if (!show) {

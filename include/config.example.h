@@ -33,7 +33,8 @@
 #define NTP_SYNC_H  12            // re-sync every N hours (1–168)
 
 // Agent grid (local addition): host running agent_grid.py and its token.
-// Leave the host empty to turn the agents page off.
+// Leave the host empty to turn the agents page off. The token is a signing key: it is never sent,
+// requests carry an HMAC and the time, so the screen needs NTP and the bridge a correct clock.
 #define AGENTS_HOST  ""
 #define AGENTS_PORT  30003
 #define AGENTS_TOKEN ""
