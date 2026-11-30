@@ -1202,6 +1202,15 @@ void test_ota_helpers() {
   TEST_ASSERT_FALSE(otaAfterError(true, false).sleep_again);
   TEST_ASSERT_TRUE(otaAfterError(true, true).show);
   TEST_ASSERT_TRUE(otaAfterError(true, true).sleep_again);
+  // Trial boot after an OTA: only a pending image is checked; proof confirms it even late, else roll back at 10 min.
+  TEST_ASSERT_TRUE(otaTrialStep(false, false, 0) == OtaTrial::NONE);
+  TEST_ASSERT_TRUE(otaTrialStep(false, false, OTA_TRIAL_MS) == OtaTrial::NONE);
+  TEST_ASSERT_TRUE(otaTrialStep(true, true, 0) == OtaTrial::CONFIRM);
+  TEST_ASSERT_TRUE(otaTrialStep(true, true, OTA_TRIAL_MS + 1) == OtaTrial::CONFIRM);
+  TEST_ASSERT_TRUE(otaTrialStep(true, false, 0) == OtaTrial::WAIT);
+  TEST_ASSERT_TRUE(otaTrialStep(true, false, OTA_TRIAL_MS - 1) == OtaTrial::WAIT);
+  TEST_ASSERT_TRUE(otaTrialStep(true, false, OTA_TRIAL_MS) == OtaTrial::ROLLBACK);
+  TEST_ASSERT_TRUE(otaTrialStep(true, false, OTA_TRIAL_MS + 1) == OtaTrial::ROLLBACK);
   Grid g;
   otaDraw(g, "UPDATING  42%", false);
   TEST_ASSERT_EQUAL_UINT16('U', g.at(11, GRID_ROWS / 2 - 1).ch);

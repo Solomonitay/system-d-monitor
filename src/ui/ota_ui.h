@@ -1,5 +1,6 @@
 // Over-the-air update helpers (local addition). Arduino-free so the host tests cover them.
 #pragma once
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -35,3 +36,13 @@ struct OtaAfterError {
   bool sleep_again;  // ... then put the screen back to sleep when the page times out
 };
 inline OtaAfterError otaAfterError(bool started, bool asleep_before) { return {started, started && asleep_before}; }
+
+// First boot after an OTA (the bootloader marked the image pending): it must reach the network within
+// OTA_TRIAL_MS or the previous image comes back. Not pending (USB-flashed or already confirmed): nothing to do.
+enum class OtaTrial { NONE, WAIT, CONFIRM, ROLLBACK };
+constexpr uint32_t OTA_TRIAL_MS = 10 * 60 * 1000;
+inline OtaTrial otaTrialStep(bool pending, bool proven, uint32_t ms_since_boot) {
+  if (!pending) return OtaTrial::NONE;
+  if (proven) return OtaTrial::CONFIRM;
+  return ms_since_boot < OTA_TRIAL_MS ? OtaTrial::WAIT : OtaTrial::ROLLBACK;
+}

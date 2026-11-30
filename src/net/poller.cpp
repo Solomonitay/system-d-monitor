@@ -69,6 +69,7 @@ Slot* g_slots[4];
 int g_count = 0;
 std::atomic<uint32_t> g_generation[4];
 std::atomic<int> g_active{0};  // only this server is polled (the one on screen)
+std::atomic<bool> g_proven{false};  // a /metrics read succeeded since boot (confirms an OTA trial boot)
 // On a switch the UI redraws the whole screen at once; the new server's
 // first poll waits this long so the two PSRAM bursts don't overlap
 // (bring-up §2.9; user request, 2026-11-08).
@@ -153,6 +154,7 @@ void task(void* arg) {
 
     uint32_t wait = g_timing.poll_ms;
     if (r.err == http::Err::OK) {
+      g_proven = true;
       Identity id = identify(s.sample, r.server, s.info);
       if (id.engine != engine && id.engine != Engine::UNKNOWN) {
         engine = id.engine;  // re-read the engine's own info endpoint
@@ -253,5 +255,7 @@ void snapshot(int index, View& v, WifiLink link) {
 uint32_t generation(int index) {
   return (index >= 0 && index < g_count) ? g_generation[index].load() : 0;
 }
+
+bool proven() { return g_proven; }
 
 }  // namespace poller

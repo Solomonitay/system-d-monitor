@@ -35,4 +35,7 @@ void snapshot(int index, View& v, WifiLink link);
 // is down); redraw when the shown server's generation changes.
 uint32_t generation(int index);
 
+// A /metrics read of any server succeeded since boot.
+bool proven();
+
 }  // namespace poller

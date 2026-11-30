@@ -56,6 +56,7 @@ std::atomic<bool> g_active{false}, g_paused{false}, g_kick{false}, g_keys_on{fal
 std::atomic<uint8_t> g_filter{0};
 std::atomic<int> g_offset{0};
 std::atomic<uint32_t> g_gen{0}, g_alerts{0};
+std::atomic<bool> g_proven{false};  // a reply passed the MAC check since boot (confirms an OTA trial boot)
 uint32_t g_connect_ms, g_read_ms;
 
 void setStatus(const char* s, bool result = false) {  // result: a tap's outcome, which later gives way to health
@@ -102,6 +103,8 @@ http::Result fetch(const char* path, Body& body, bool error_body = false, uint32
     body.len = strlen(body.data);
     r.err = http::Err::BAD_RESPONSE;
     r.status = 0;
+  } else if (r.err == http::Err::OK || r.err == http::Err::STATUS) {
+    g_proven = true;  // any trusted status: Wi-Fi, clock and key all work
   }
   return r;
 }
@@ -391,5 +394,6 @@ void snapshot(AgentsView& v) {
 
 uint32_t generation() { return g_gen; }
 uint32_t alerts() { return g_alerts; }
+bool proven() { return g_proven; }
 
 }  // namespace agents

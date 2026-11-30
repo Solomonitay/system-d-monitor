@@ -18,6 +18,7 @@
 #include <Preferences.h>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
+#include <esp_ota_ops.h>
 
 #include "app_config.h"
 #include "serial_log.h"
@@ -293,6 +294,34 @@ void otaPoll() {
   if (ota_listening) ArduinoOTA.handle();
 }
 
+// First boot after an OTA: confirm the image once the network proves it works, else roll back (see
+// verifyRollbackLater). Checked once per loop until it is decided; the flags are set by the poller tasks.
+void otaTrialPoll() {
+  static bool done = false;
+  if (done) return;
+  static bool pending = [] {
+    esp_ota_img_states_t st;
+    const bool p = esp_ota_get_state_partition(esp_ota_get_running_partition(), &st) == ESP_OK &&
+                   st == ESP_OTA_IMG_PENDING_VERIFY;
+    if (p) LOGLN("ota: trial boot, confirming within 10 min");
+    return p;
+  }();
+  const bool bridge = agents::proven(), metrics = poller::proven();
+  switch (otaTrialStep(pending, bridge || metrics, millis())) {
+    case OtaTrial::WAIT: return;
+    case OtaTrial::CONFIRM:
+      esp_ota_mark_app_valid_cancel_rollback();
+      LOGF("ota: confirmed (%s)\n", bridge ? "bridge" : "metrics");
+      break;
+    case OtaTrial::ROLLBACK:
+      LOGLN("ota: not confirmed in 10 min, rolling back");
+      esp_ota_mark_app_invalid_rollback_and_reboot();
+      break;
+    case OtaTrial::NONE: break;
+  }
+  done = true;
+}
+
 void openSettings() {
   back_to = page;
   agents_arm = {};
@@ -545,6 +574,9 @@ void pollTouch(uint32_t now) {
 
 }  // namespace
 
+// Arduino would mark a fresh OTA image valid at boot; leave that to otaTrialPoll.
+extern "C" bool verifyRollbackLater() { return true; }
+
 void setup() {
 #if SERIAL_LOG
   Serial.begin(115200);
@@ -600,6 +632,7 @@ void setup() {
 }
 
 void loop() {
+  otaTrialPoll();  // before the panel check: a new image whose panel fails to start still rolls back
   if (!gfx) return;
   static uint32_t last_touch = 0, last_tick = 0, seen_gen = 0, last_mem = 0, last_light = 0, seen_alerts = 0,
                   last_frame = 0;

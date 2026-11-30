@@ -31,5 +31,6 @@ void setQuery(uint8_t filter, int offset);
 void snapshot(AgentsView& v);
 uint32_t generation();  // bumps on every new result
 uint32_t alerts();      // bumps when a poll finds more agents needing the user than the one before
+bool proven();          // a bridge reply passed the MAC check since boot
 
 }  // namespace agents
