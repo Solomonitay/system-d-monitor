@@ -18,6 +18,7 @@
 #include "ui/demo_view.h"
 #include "gfx/theme.h"
 #include "ui/agents.h"
+#include "ui/keys.h"
 #include "ui/ota_ui.h"
 #include "ui/pages.h"
 #include "ui/widgets.h"
@@ -699,6 +700,8 @@ void test_agents_alert() {
   TEST_ASSERT_FALSE(agentsJump(P::GRAPHS, 0));
   TEST_ASSERT_FALSE(agentsJump(P::SETTINGS, 3600000));  // never from settings
   TEST_ASSERT_FALSE(agentsJump(P::AGENTS, 3600000));    // already there
+  TEST_ASSERT_TRUE(agentsJump(P::KEYS, AGENTS_ALERT_QUIET_MS));  // the keypad gives way to an alert like a metrics page
+  TEST_ASSERT_FALSE(agentsJump(P::KEYS, AGENTS_ALERT_QUIET_MS - 1));
 
   // A queued tap is sent for 5 s, then dropped; the age survives millis() wrapping.
   TEST_ASSERT_TRUE(agentsTapFresh(1000, 1000));
@@ -1719,6 +1722,199 @@ void test_agents_cut_label_and_retry() {
   TEST_ASSERT_EQUAL(AgentsHit::NONE, hitAt(t, 20, 7).kind);
 }
 
+static const char* KEYS_BODY =
+    "#K1|app=Spotify|id=0123abcd|info=Artist - Song [playing]\n1|Prev|\n2|Play/Pause|\n3|Next|\n4|Vol -|\n5|Vol +|\n6|Quit|C\n";
+
+static void test_keys_parse() {
+  KeysView v;
+  TEST_ASSERT_TRUE(parseKeys(KEYS_BODY, v));
+  TEST_ASSERT_EQUAL_STRING("Spotify", v.app);
+  TEST_ASSERT_EQUAL_STRING("0123abcd", v.id);
+  TEST_ASSERT_EQUAL_STRING("Artist - Song [playing]", v.info);
+  TEST_ASSERT_EQUAL(6, v.n);
+  TEST_ASSERT_EQUAL_STRING("Play/Pause", v.label[1]);
+  TEST_ASSERT_FALSE(v.confirm[0]);
+  TEST_ASSERT_TRUE(v.confirm[5]);
+  // An empty page, an empty info, CRLF and a missing final newline all parse; an empty page says so.
+  TEST_ASSERT_TRUE(parseKeys("#K1|app=Finder|id=89abcdef|info=\r\n", v));
+  TEST_ASSERT_EQUAL(0, v.n);
+  TEST_ASSERT_EQUAL_STRING("no keys for this app", v.msg);
+  TEST_ASSERT_EQUAL_STRING("", v.info);
+  TEST_ASSERT_TRUE(parseKeys("#K1|app=|id=89abcdef|info=\n1|A|C", v));
+  TEST_ASSERT_EQUAL(1, v.n);
+  TEST_ASSERT_TRUE(v.confirm[0]);
+  // Twelve are the most; a bad body leaves the page as it was.
+  std::string twelve = "#K1|app=X|id=89abcdef|info=\n";
+  for (int i = 1; i <= 12; i++) twelve += std::to_string(i) + "|B" + std::to_string(i) + "|\n";
+  TEST_ASSERT_TRUE(parseKeys(twelve.c_str(), v));
+  TEST_ASSERT_EQUAL(12, v.n);
+  TEST_ASSERT_EQUAL_STRING("B12", v.label[11]);
+  const std::string snapshot = v.id;
+  const char* bad[] = {
+      "",
+      "no header\n1|A|\n",
+      "1|A|\n#K1|app=X|id=89abcdef|info=\n",                 // the header must come first
+      "#3|total=1|need=0|health=\n",                         // another page's body
+      "#K2|app=X|id=89abcdef|info=\n",                       // another version
+      "#K1|app=X|id=89ABCDEF|info=\n",                       // lower-case hex only
+      "#K1|app=X|id=89abcde|info=\n",                        // 7 digits
+      "#K1|app=X|id=89abcdef0|info=\n",                      // 9 digits
+      "#K1|app=X|id=89abcdef\n",                             // no info field
+      "#K1|app=X|id=89abcdef|info=a|b\n",                    // a bar in info
+      "#K1|app=123456789012345678901|id=89abcdef|info=\n",   // app over 20
+      "#K1|app=X|id=89abcdef|info=12345678901234567890123456789012345678901234567\n",  // info over 46
+      "#K1|app=X|id=89abcdef|info=\x01\n",
+      "#K1|app=X|id=89abcdef|info=\n2|A|\n",                 // numbers count from 1
+      "#K1|app=X|id=89abcdef|info=\n1|A|\n3|B|\n",
+      "#K1|app=X|id=89abcdef|info=\n1|A\n",                  // no flags field
+      "#K1|app=X|id=89abcdef|info=\n1||\n",                  // empty label
+      "#K1|app=X|id=89abcdef|info=\n1|12345678901|\n",       // label over 10
+      "#K1|app=X|id=89abcdef|info=\n1|A|X\n",                // unknown flag
+      "#K1|app=X|id=89abcdef|info=\n1|A|CC\n",
+      "#K1|app=X|id=89abcdef|info=\n1|A|C|x\n",
+      "#K1|app=X|id=89abcdef|info=\n1|\x7f|\n",
+      "#K1|app=X|id=89abcdef|info=\n1|A|\njunk\n",
+  };
+  for (const char* b : bad) {
+    TEST_ASSERT_FALSE_MESSAGE(parseKeys(b, v), b);
+    TEST_ASSERT_EQUAL_STRING(snapshot.c_str(), v.id);
+    TEST_ASSERT_EQUAL(12, v.n);
+  }
+  TEST_ASSERT_FALSE(parseKeys((twelve + "13|B13|\n").c_str(), v));
+  char out[40];
+  keysError(503, "laptop unseen", out, sizeof out);
+  TEST_ASSERT_EQUAL_STRING("laptop unseen", out);
+  keysError(404, "", out, sizeof out);
+  TEST_ASSERT_EQUAL_STRING("keys unavailable", out);
+  keysError(0, "\x1b[31m", out, sizeof out);
+  TEST_ASSERT_EQUAL_STRING("keys unavailable", out);
+  keysError(503, "a very long reason that would not fit the message line", out, sizeof out);
+  TEST_ASSERT_EQUAL_STRING("keys unavailable", out);
+  keysClear(v, "laptop unseen");
+  TEST_ASSERT_EQUAL(0, v.n);
+  TEST_ASSERT_EQUAL_STRING("", v.id);
+  TEST_ASSERT_EQUAL_STRING("laptop unseen", v.msg);
+}
+
+static void test_keys_hit_confirm_guard() {
+  KeysView v;
+  TEST_ASSERT_TRUE(parseKeys(KEYS_BODY, v));
+  // Three wide, 14 x 3 cells, gaps of 2 columns and 1 row, from col 1, row 2: columns 1-14, 17-30, 33-46; rows 2-4, 6-8.
+  KeysHit h = keysHit(5 * 10, 3 * 24, v);
+  TEST_ASSERT_EQUAL(KeysHit::KEY, h.kind);
+  TEST_ASSERT_EQUAL(0, h.index);
+  TEST_ASSERT_EQUAL(1, keysHit(20 * 10, 2 * 24, v).index);
+  TEST_ASSERT_EQUAL(2, keysHit(46 * 10 - 1, 4 * 24 + 23, v).index);
+  TEST_ASSERT_EQUAL(3, keysHit(1 * 10, 6 * 24, v).index);
+  TEST_ASSERT_EQUAL(5, keysHit(40 * 10, 8 * 24, v).index);
+  TEST_ASSERT_EQUAL(KeysHit::NONE, keysHit(15 * 10, 3 * 24, v).kind);   // gap between columns
+  TEST_ASSERT_EQUAL(KeysHit::NONE, keysHit(5 * 10, 5 * 24, v).kind);    // gap between rows
+  TEST_ASSERT_EQUAL(KeysHit::NONE, keysHit(0, 3 * 24, v).kind);         // left margin
+  TEST_ASSERT_EQUAL(KeysHit::NONE, keysHit(47 * 10, 3 * 24, v).kind);   // right margin
+  TEST_ASSERT_EQUAL(KeysHit::NONE, keysHit(5 * 10, 1 * 24, v).kind);    // the info row
+  TEST_ASSERT_EQUAL(KeysHit::NONE, keysHit(5 * 10, 10 * 24, v).kind);   // no seventh button
+  TEST_ASSERT_EQUAL(KeysHit::NONE, keysHit(5 * 10, 17 * 24, v).kind);   // the status row
+  TEST_ASSERT_EQUAL(KeysHit::NAV, keysHit(240, 18 * 24, v).kind);
+  TEST_ASSERT_EQUAL(KeysHit::NAV, keysHit(240, 19 * 24 + 23, v).kind);
+  // Four rows, twelve buttons: the last one is at row 14-16.
+  std::string twelve = "#K1|app=X|id=89abcdef|info=\n";
+  for (int i = 1; i <= 12; i++) twelve += std::to_string(i) + "|B|\n";
+  KeysView w;
+  TEST_ASSERT_TRUE(parseKeys(twelve.c_str(), w));
+  TEST_ASSERT_EQUAL(11, keysHit(40 * 10, 16 * 24, w).index);
+  // Two taps: a plain button sends at once; a C button arms, then sends on the second tap only.
+  KeysArm arm;
+  const KeysHit plain{KeysHit::KEY, 0}, ask{KeysHit::KEY, 5}, other{KeysHit::KEY, 4};
+  TEST_ASSERT_EQUAL(AgentsTap::SEND, keysConfirm(v, plain, 1000, arm));
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, keysConfirm(v, ask, 2000, arm));
+  TEST_ASSERT_TRUE(keysArmed(arm, 2100));
+  char s[48];
+  keysArmStatus(v, arm, s, sizeof s);
+  TEST_ASSERT_EQUAL_STRING("tap again: Quit", s);
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, keysConfirm(v, ask, 2000 + AGENTS_CONFIRM_MIN_MS - 1, arm));  // bounce: still armed
+  TEST_ASSERT_TRUE(keysArmed(arm, 2100));
+  TEST_ASSERT_EQUAL(AgentsTap::SEND, keysConfirm(v, ask, 2000 + AGENTS_CONFIRM_MIN_MS, arm));
+  TEST_ASSERT_FALSE(keysArmed(arm, 2500));                                                         // a send disarms
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, keysConfirm(v, ask, 5000, arm));
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, keysConfirm(v, ask, 5000 + AGENTS_CONFIRM_MS + 1, arm));      // too late: arms again
+  TEST_ASSERT_EQUAL(AgentsTap::SEND, keysConfirm(v, ask, 5000 + AGENTS_CONFIRM_MS + 1 + 500, arm));
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, keysConfirm(v, ask, 9000, arm));
+  TEST_ASSERT_EQUAL(AgentsTap::SEND, keysConfirm(v, other, 9600, arm));                            // another button: sent, and disarmed
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, keysConfirm(v, ask, 9700, arm));                              // so this one starts over
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, keysConfirm(v, KeysHit{KeysHit::NONE, -1}, 9800, arm));       // a stray tap disarms
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, keysConfirm(v, ask, 10500, arm));
+  TEST_ASSERT_FALSE(keysArmed(KeysArm{}, 0));
+  // The page changed under the finger: the second tap does not count.
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, keysConfirm(v, ask, 14000, arm));
+  snprintf(v.id, sizeof v.id, "ffffffff");
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, keysConfirm(v, ask, 14600, arm));
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, keysConfirm(v, KeysHit{KeysHit::KEY, 9}, 14700, arm));         // past the last button
+  // A tap within 500 ms of the page changing is ignored, wrap-safe.
+  TEST_ASSERT_TRUE(keysTapGuard(1499, 1000));
+  TEST_ASSERT_FALSE(keysTapGuard(1500, 1000));
+  TEST_ASSERT_TRUE(keysTapGuard(100, UINT32_MAX - 100));
+  TEST_ASSERT_FALSE(keysTapGuard(5000, 0));
+  // A tap result goes after the agents page's time.
+  snprintf(v.status, sizeof v.status, "ok");
+  v.status_ms = 1000;
+  keysExpireResult(v, 1000 + AGENTS_RESULT_MS);
+  TEST_ASSERT_EQUAL_STRING("ok", v.status);
+  keysExpireResult(v, 1001 + AGENTS_RESULT_MS);
+  TEST_ASSERT_EQUAL_STRING("", v.status);
+}
+
+static void test_keys_page() {
+  KeysView v;
+  TEST_ASSERT_TRUE(parseKeys(KEYS_BODY, v));
+  Grid g;
+  snprintf(v.status, sizeof v.status, "ok");
+  pages::keys(g, v, "3:04 PM");
+  const std::string d = g.dump();
+  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "Spotify"));
+  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "3:04 PM"));
+  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "Artist - Song [playing]"));
+  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "tap: next"));
+  TEST_ASSERT_EQUAL(theme::VALUE, g.at(2, 2).bg);       // button 1, plain
+  TEST_ASSERT_EQUAL(theme::VALUE, g.at(33, 2).bg);      // button 3: the right-hand column ends at col 46
+  TEST_ASSERT_EQUAL(theme::VALUE, g.at(46, 4).bg);
+  TEST_ASSERT_EQUAL(theme::BG, g.at(47, 4).bg);
+  TEST_ASSERT_EQUAL(theme::BG, g.at(15, 3).bg);         // the gap
+  TEST_ASSERT_EQUAL(theme::BG, g.at(2, 5).bg);          // and the row gap
+  TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(40, 6).bg); // button 6 (needs two taps): col 33-46, row 6
+  TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(46, 8).bg);
+  TEST_ASSERT_EQUAL(theme::VALUE, g.at(20, 6).bg);      // button 5, plain
+  TEST_ASSERT_EQUAL(theme::BG, g.at(2, 10).bg);         // no seventh button
+  TEST_ASSERT_EQUAL(theme::DIM, g.at(1, 17).fg);        // the result line
+  v.prompt = true;
+  pages::keys(g, v, "3:04 PM");
+  TEST_ASSERT_EQUAL(theme::VALUE, g.at(1, 17).fg);
+  // Short labels are drawn in 2x letters (all of them must fit 6), a 10-letter one drops them all to normal letters.
+  TEST_ASSERT_EQUAL_STRING("Play/Pause", v.label[1]);
+  pages::keys(g, v, "x");
+  // Fewer buttons are the same size, not stretched.
+  KeysView few;
+  TEST_ASSERT_TRUE(parseKeys("#K1|app=Notes|id=89abcdef|info=\n1|Go|\n2|Stop|C\n", few));
+  pages::keys(g, few, "x");
+  TEST_ASSERT_EQUAL(theme::VALUE, g.at(2, 2).bg);
+  TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(20, 3).bg);
+  TEST_ASSERT_EQUAL(theme::BG, g.at(33, 3).bg);
+  TEST_ASSERT_EQUAL(theme::BG, g.at(2, 6).bg);
+  TEST_ASSERT_TRUE(g.at(6, 2).ch != ' ');               // "Go" in 2x letters, centred in 14 columns (cols 6-9)
+  // No buttons: a plain message and nothing to tap.
+  keysClear(few, "laptop unseen");
+  pages::keys(g, few, "x");
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "laptop unseen"));
+  TEST_ASSERT_EQUAL(theme::BG, g.at(2, 2).bg);
+  TEST_ASSERT_EQUAL(KeysHit::NONE, keysHit(50, 60, few).kind);
+  TEST_ASSERT_TRUE(parseKeys("#K1|app=Finder|id=89abcdef|info=\n", few));
+  pages::keys(g, few, "x");
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "no keys for this app"));
+  // Every row is 48 columns and a ten-letter label fits its button.
+  TEST_ASSERT_TRUE(parseKeys("#K1|app=Spotify|id=89abcdef|info=\n1|Play/Pause|\n", few));
+  pages::keys(g, few, "x");
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "Play/Pause"));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_overview_matches_golden);
@@ -1753,5 +1949,8 @@ int main() {
   RUN_TEST(test_agents_cut_label_and_retry);
   RUN_TEST(test_agents_long_labels);
   RUN_TEST(test_agents_reply_flag_and_two_taps);
+  RUN_TEST(test_keys_parse);
+  RUN_TEST(test_keys_hit_confirm_guard);
+  RUN_TEST(test_keys_page);
   return UNITY_END();
 }

@@ -32,6 +32,7 @@
 #include "net/poller.h"
 #include "net/wifi.h"
 #include "ui/agents.h"
+#include "ui/keys.h"
 #include "ui/ota_ui.h"
 #include "ui/pages.h"
 
@@ -85,7 +86,7 @@ void saveIfSettled(uint32_t now) {
   if (!save_pending || now - changed_ms < SAVE_DELAY_MS) return;
   save_pending = false;
   // An alert's jump is not the user's choice: the saved page stays as it was.
-  const uint8_t p = auto_jumped ? saved_page : page == pages::Page::GRAPHS ? 1 : page == pages::Page::AGENTS ? 2 : 0;
+  const uint8_t p = auto_jumped ? saved_page : page == pages::Page::GRAPHS ? 1 : page == pages::Page::AGENTS || page == pages::Page::KEYS ? 2 : 0;
   if (server != saved_server) {
     prefs.putUChar("server", (uint8_t)server);
     saved_server = (uint8_t)server;
@@ -137,6 +138,8 @@ AgentsRead agents_read;  // pages of the open M agent shown so far
 char agents_text_key[sizeof(Agent::key)] = "";  // the M agent whose text was asked for; empty = none
 bool agents_presets_open = false;  // the preset page (from + NEW) instead of the grid
 AgentsArm agents_arm;  // risky approval or bulk button waiting for its second tap
+KeysView keys_view;    // the keypad page, as last drawn
+KeysArm keys_arm;      // a two-tap key waiting for its second tap
 int agents_frame = 0;  // creature animation step, bumped once a second by loop()
 uint8_t agents_filter = AGENTS_ALL;  // grid filter and page offset: what the poll asks for
 int agents_offset = 0;
@@ -189,6 +192,15 @@ void redraw() {
       agents_view.prompt = true;
     } else agents_arm = {};  // expired: or it would read as armed again when millis() wraps
     pages::agents(grid, agents_view, clock, sel, agents_frame, agents_presets_open);
+  } else if (page == pages::Page::KEYS) {
+    char clock[sizeof view.clock];
+    net::clock(clock, sizeof clock);
+    agents::keysSnapshot(keys_view);
+    keysExpireResult(keys_view, millis());
+    keys_view.prompt = keysArmed(keys_arm, millis());
+    if (keys_view.prompt) keysArmStatus(keys_view, keys_arm, keys_view.status, sizeof keys_view.status);
+    else keys_arm = {};  // expired: or it would read as armed again when millis() wraps
+    pages::keys(grid, keys_view, clock);
   } else {
     refreshView();
     pages::draw(page, grid, view);
@@ -285,7 +297,9 @@ void openSettings() {
   back_to = page;
   agents_arm = {};
   agents_presets_open = false;
+  keys_arm = {};
   agents::setActive(false);
+  agents::setKeys(false);
   page = pages::Page::SETTINGS;
   list_page = theme_index / pages::THEMES_PER_PAGE;
   redraw();
@@ -342,6 +356,7 @@ void onSettingsTap(int x, int y) {
     case pages::SettingsHit::DONE:
       page = back_to;
       agents::setActive(page == pages::Page::AGENTS);
+      agents::setKeys(page == pages::Page::KEYS);
       return redraw();
     case pages::SettingsHit::NONE: return;
   }
@@ -408,10 +423,31 @@ void onTap(int x, int y, uint32_t press_ms) {
     if (h.kind != AgentsHit::NAV) return redraw();
     agentsQuery(agents_filter, 0);  // leaving the page: back to the first
     agents_presets_open = false;
-    page = pages::Page::OVERVIEW;
+    page = pages::Page::KEYS;  // agents -> keys -> overview
     auto_jumped = false;
     agents::setActive(false);
+    agents::setKeys(true);
     markChanged();
+    return redraw();
+  }
+  if (page == pages::Page::KEYS) {
+    agents::keysSnapshot(keys_view);  // the page and id as they are now, not as last drawn
+    const KeysHit h = keysHit(x, y, keys_view);
+    if (h.kind == KeysHit::NAV) {
+      keys_arm = {};
+      page = pages::Page::OVERVIEW;
+      agents::setKeys(false);
+      markChanged();
+      return redraw();
+    }
+    // Taps for a moment after the buttons changed under the finger were meant for the old ones.
+    if (h.kind == KeysHit::KEY && keysTapGuard(millis(), keys_view.changed_ms)) {
+      keys_arm = {};
+      return;
+    }
+    const AgentsTap tap = keysConfirm(keys_view, h, millis(), keys_arm);  // every tap: others disarm
+    if (h.kind == KeysHit::KEY) LOGF("  -> key %d %s%s\n", h.index + 1, keys_view.label[h.index], tap == AgentsTap::SEND ? "" : " (armed)");
+    if (tap == AgentsTap::SEND) agents::keyTap(keys_view.id, h.index + 1);
     return redraw();
   }
   if (kServerCount > 1 && x < SCREEN_W / 3) return showServer(server - 1);
@@ -434,6 +470,8 @@ void onAgentsAlert(uint32_t now) {
     auto_jumped = true;  // no markChanged(): not the user's choice
     agents_sel[0] = '\0';
     agentsQuery(AGENTS_ALL, 0);  // where the agent that needs the user is visible
+    keys_arm = {};
+    agents::setKeys(false);
     agents::setActive(true);
     redraw();
     jump_ms = millis();
@@ -607,7 +645,7 @@ void loop() {
     last_rotate = now;
     showServer(server + 1);
   }
-  const uint32_t gen = page == pages::Page::AGENTS ? agents::generation() : poller::generation(server);
+  const uint32_t gen = page == pages::Page::AGENTS || page == pages::Page::KEYS ? agents::generation() : poller::generation(server);
   // The creatures step on their own second, which a poll's redraw does not restart.
   const bool step = page == pages::Page::AGENTS && now - last_frame >= 1000;
   if (step) {

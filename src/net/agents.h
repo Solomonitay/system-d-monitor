@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "ui/agents.h"
+#include "ui/keys.h"
 
 namespace agents {
 
@@ -11,6 +12,11 @@ bool enabled();  // AGENTS_HOST is set in config.h
 void begin(uint32_t connect_ms, uint32_t read_ms);
 void setActive(bool on);                        // the page is visible: poll at the fast rate
 void setPaused(bool on);                        // display asleep: no polling unless the page is the one shown
+void setKeys(bool on);  // the KEYS page is visible: poll /keys each second (the agents poll slows to every 5 s)
+// Queue a keypad tap (button n, 1-based, of the page with this id); the same slot and 5 s freshness as an agent tap.
+// False if an earlier tap is still waiting.
+bool keyTap(const char* id, int n);
+void keysSnapshot(KeysView& v);
 // Queue one tap; sent by the task. confirmed: a risky approval that got its second tap.
 // False if it was refused: an earlier tap is still waiting (the status line says so).
 // preset 1..8: a launch (a=new) of that preset; 0 = the default.

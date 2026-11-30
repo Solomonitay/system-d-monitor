@@ -18,8 +18,11 @@ namespace agents {
 namespace {
 
 constexpr uint32_t POLL_EVERY_MS = 2000, BACKGROUND_EVERY_MS = 5000;  // page shown / another page shown
+// The KEYS page polls /keys once a second; /agents still gets its turn every KEYS_AGENTS_EVERY_MS, so an agent
+// that needs the user is noticed (agentsAlert) as it is on any page that is not the agents one.
+constexpr uint32_t KEYS_EVERY_MS = 1000, KEYS_AGENTS_EVERY_MS = 5000;
 
-// Longest request path before signing: /act with x=1 and p=N is 32 bytes; /text is 29 bytes. Signing adds
+// Longest request path before signing: /act with x=1 and p=N is 32 bytes; /text is 29 bytes; /key is 24. Signing adds
 // "&ts=" 4 + 10 digits and "&s=" 3 + 32 hex.
 constexpr size_t PATH_LEN = 128;
 
@@ -48,7 +51,8 @@ int g_want_page = 0;
 bool g_want_new = false;  // not fetched yet
 std::atomic<bool> g_want_presets{false};
 uint32_t g_pending_ms = 0;  // guarded by g_lock: when it was queued
-std::atomic<bool> g_active{false}, g_paused{false}, g_kick{false};
+KeysView g_keys;            // guarded by g_lock
+std::atomic<bool> g_active{false}, g_paused{false}, g_kick{false}, g_keys_on{false};
 std::atomic<uint8_t> g_filter{0};
 std::atomic<int> g_offset{0};
 std::atomic<uint32_t> g_gen{0}, g_alerts{0};
@@ -58,6 +62,16 @@ void setStatus(const char* s, bool result = false) {  // result: a tap's outcome
   xSemaphoreTake(g_lock, portMAX_DELAY);
   snprintf(g_view.status, sizeof g_view.status, "%s", s);
   g_view.status_ms = result ? millis() : 0;
+  xSemaphoreGive(g_lock);
+  g_gen++;
+}
+bool isKeyPath(const char* path) { return strncmp(path, "/key?", 5) == 0; }
+// A tap's outcome goes to the page the tap came from.
+void setTapStatus(const char* path, const char* s) {
+  if (!isKeyPath(path)) return setStatus(s, true);
+  xSemaphoreTake(g_lock, portMAX_DELAY);
+  snprintf(g_keys.status, sizeof g_keys.status, "%s", s);
+  g_keys.status_ms = millis();
   xSemaphoreGive(g_lock);
   g_gen++;
 }
@@ -127,11 +141,63 @@ void fetchPresets(Body& body) {
   g_gen++;
 }
 
+// /keys: the page for the Mac app in front. Any failure (the bridge, the laptop unseen, a body that is not a page)
+// clears the buttons and says why, so a tap never goes out for an app that may no longer be in front.
+void fetchKeys(Body& body) {
+  const http::Result r = fetch("/keys", body, true, 2000);
+  xSemaphoreTake(g_lock, portMAX_DELAY);
+  char was[sizeof g_keys.id];
+  memcpy(was, g_keys.id, sizeof was);
+  if (!(r.err == http::Err::OK && r.status == 200 && parseKeys(body.data, g_keys))) {
+    char msg[sizeof g_keys.msg];
+    keysError(r.status, body.data, msg, sizeof msg);
+    keysClear(g_keys, msg);
+  }
+  if (strcmp(was, g_keys.id) != 0) g_keys.changed_ms = millis();
+  xSemaphoreGive(g_lock);
+  g_gen++;
+}
+
+// One /agents poll: the tiles, and the alert when more agents need the user than at the last one.
+void pollAgents(Body& body, AgentsView& parsed, int& need) {
+  char path[PATH_LEN];
+  const uint8_t filter = g_filter;
+  const int offset = g_offset;
+  snprintf(path, sizeof path, "/agents?o=%d&f=%s", offset, agentsFilterName(filter));
+  const http::Result r = fetch(path, body, true);  // a refusal's word says which
+  if (r.err == http::Err::OK && r.status == 200) {
+    parseAgents(body.data, parsed);
+    xSemaphoreTake(g_lock, portMAX_DELAY);
+    if (filter == g_filter && offset == g_offset) {  // else the answer is for a page no longer asked for
+      memcpy(g_view.a, parsed.a, sizeof g_view.a);
+      g_view.n = parsed.n;
+      g_view.total = parsed.total;
+      g_view.need = parsed.need;
+      memcpy(g_view.health, parsed.health, sizeof g_view.health);
+    }
+    if (strcmp(g_view.status, "connecting") == 0 || strncmp(g_view.status, "bridge", 6) == 0 ||
+        strncmp(g_view.status, "waiting", 7) == 0)
+      g_view.status[0] = '\0';
+    xSemaphoreGive(g_lock);
+    g_gen++;
+    const int now = agentsNeed(parsed);
+    if (agentsAlert(need, now)) g_alerts++;
+    need = now;
+  } else {
+    LOGF("[agents] poll failed: err %d status %d\n", (int)r.err, r.status);
+    setStatus(strcmp(body.data, "no clock") == 0 ? "waiting for clock"
+              : strcmp(body.data, "bad reply") == 0 ? "bad reply"
+              : r.status == 403 ? (strncmp(body.data, "clock", 5) == 0 ? "bridge: clock off" : "bridge: wrong token")
+              : r.status == 503 ? "bridge: orca down" : "bridge unreachable");
+  }
+}
+
 void task(void*) {
   static Body body;
   static AgentsView parsed;
   char path[PATH_LEN];
   int need = -1;  // agents needing the user at the last successful poll; -1 = none yet
+  uint32_t last_agents = 0;  // millis() of the last /agents poll
   for (;;) {
     if (!net::up()) {
       vTaskDelay(pdMS_TO_TICKS(200));
@@ -151,7 +217,7 @@ void task(void*) {
     xSemaphoreGive(g_lock);
     if (path[0] && !fresh) {
       LOGF("[agents] %s expired unsent\n", strchr(path, 'k'));
-      setStatus("tap expired", true);
+      setTapStatus(path, "tap expired");
     } else if (path[0]) {
       const http::Result r = fetch(path, body, true);
       LOGF("[agents] %s -> %d %s\n", strchr(path, 'k'), r.status, body.data);
@@ -159,7 +225,7 @@ void task(void*) {
       char msg[sizeof g_view.status];
       agentsTapStatus(r.status, r.err == http::Err::OK, body.data, msg, sizeof msg);
       // A show that worked stays off the status line, which would hide the risky warning; a failure is shown.
-      if (!agentsShowQuiet(strstr(path, "&a=show"), r.err == http::Err::OK && r.status == 200)) setStatus(msg, true);
+      if (!agentsShowQuiet(strstr(path, "&a=show"), r.err == http::Err::OK && r.status == 200)) setTapStatus(path, msg);
     }
     if (agentsNextReq(path[0], want_text) == AgentsReq::TEXT) fetchText(text_key, text_page, body);
     if (g_want_presets.exchange(false)) fetchPresets(body);
@@ -168,37 +234,14 @@ void task(void*) {
       vTaskDelay(pdMS_TO_TICKS(200));
       continue;
     }
-    const uint8_t filter = g_filter;
-    const int offset = g_offset;
-    snprintf(path, sizeof path, "/agents?o=%d&f=%s", offset, agentsFilterName(filter));
-    const http::Result r = fetch(path, body, true);  // a refusal's word says which
-    if (r.err == http::Err::OK && r.status == 200) {
-      parseAgents(body.data, parsed);
-      xSemaphoreTake(g_lock, portMAX_DELAY);
-      if (filter == g_filter && offset == g_offset) {  // else the answer is for a page no longer asked for
-        memcpy(g_view.a, parsed.a, sizeof g_view.a);
-        g_view.n = parsed.n;
-        g_view.total = parsed.total;
-        g_view.need = parsed.need;
-        memcpy(g_view.health, parsed.health, sizeof g_view.health);
-      }
-      if (strcmp(g_view.status, "connecting") == 0 || strncmp(g_view.status, "bridge", 6) == 0 ||
-          strncmp(g_view.status, "waiting", 7) == 0)
-        g_view.status[0] = '\0';
-      xSemaphoreGive(g_lock);
-      g_gen++;
-      const int now = agentsNeed(parsed);
-      if (agentsAlert(need, now)) g_alerts++;
-      need = now;
+    if (g_keys_on && millis() - last_agents < KEYS_AGENTS_EVERY_MS) {
+      fetchKeys(body);
     } else {
-      LOGF("[agents] poll failed: err %d status %d\n", (int)r.err, r.status);
-      setStatus(strcmp(body.data, "no clock") == 0 ? "waiting for clock"
-                : strcmp(body.data, "bad reply") == 0 ? "bad reply"
-                : r.status == 403 ? (strncmp(body.data, "clock", 5) == 0 ? "bridge: clock off" : "bridge: wrong token")
-                : r.status == 503 ? "bridge: orca down" : "bridge unreachable");
+      last_agents = millis();
+      pollAgents(body, parsed, need);
     }
     // Wake early for a tap, or for the page being opened, so neither waits out the interval.
-    for (uint32_t waited = 0; waited < (g_active ? POLL_EVERY_MS : BACKGROUND_EVERY_MS) && (g_active || !g_paused);
+    for (uint32_t waited = 0; waited < (g_keys_on ? KEYS_EVERY_MS : g_active ? POLL_EVERY_MS : BACKGROUND_EVERY_MS) && (g_active || !g_paused);
          waited += 50) {
       xSemaphoreTake(g_lock, portMAX_DELAY);
       const bool tap = g_pending[0] || g_want_new;
@@ -226,6 +269,17 @@ void setActive(bool on) {
   g_active = on && enabled();
 }
 void setPaused(bool on) { g_paused = on; }
+void setKeys(bool on) {
+  if (on && enabled() && !g_keys_on) {  // each time the page is entered: no buttons until the first answer
+    xSemaphoreTake(g_lock, portMAX_DELAY);
+    g_keys = KeysView{};
+    keysClear(g_keys, "loading...");
+    g_keys.changed_ms = millis();
+    xSemaphoreGive(g_lock);
+    g_kick = true;
+  }
+  g_keys_on = on && enabled();
+}
 void setQuery(uint8_t filter, int offset) {
   g_filter = filter;
   g_offset = offset;
@@ -289,6 +343,34 @@ bool act(const char* key, const char* action, bool confirmed, int preset) {
   xSemaphoreGive(g_lock);
   g_gen++;
   return true;
+}
+
+bool keyTap(const char* id, int n) {
+  if (!enabled()) return false;
+  xSemaphoreTake(g_lock, portMAX_DELAY);
+  const AgentsSlot slot = agentsSlot(g_pending[0], g_pending_show, false);
+  if (slot != AgentsSlot::STORE) {  // never overwrite a tap that has not gone out yet
+    snprintf(g_keys.status, sizeof g_keys.status, "busy: tap again");
+    g_keys.status_ms = millis();
+    xSemaphoreGive(g_lock);
+    g_gen++;
+    return false;
+  }
+  snprintf(g_pending, sizeof g_pending, "/key?id=%s&i=%d", id, n);
+  g_pending_show = false;
+  g_pending_ms = millis();
+  snprintf(g_keys.status, sizeof g_keys.status, "sending...");
+  g_keys.status_ms = g_pending_ms;
+  xSemaphoreGive(g_lock);
+  g_gen++;
+  return true;
+}
+
+void keysSnapshot(KeysView& v) {
+  if (!enabled()) return;
+  xSemaphoreTake(g_lock, portMAX_DELAY);
+  v = g_keys;
+  xSemaphoreGive(g_lock);
 }
 
 void snapshot(AgentsView& v) {

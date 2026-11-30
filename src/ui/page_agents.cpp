@@ -539,7 +539,7 @@ bool agentsQuiet(const AgentsView& v, uint32_t now_ms) {
 bool agentsAlert(int prev_need, int need) { return prev_need >= 0 && need > prev_need; }
 
 bool agentsJump(pages::Page page, uint32_t since_touch_ms) {
-  return (page == pages::Page::OVERVIEW || page == pages::Page::GRAPHS) && since_touch_ms >= AGENTS_ALERT_QUIET_MS;
+  return (page == pages::Page::OVERVIEW || page == pages::Page::GRAPHS || page == pages::Page::KEYS) && since_touch_ms >= AGENTS_ALERT_QUIET_MS;
 }
 
 bool agentsTapFresh(uint32_t queued_ms, uint32_t now_ms) { return now_ms - queued_ms <= AGENTS_TAP_MAX_MS; }
