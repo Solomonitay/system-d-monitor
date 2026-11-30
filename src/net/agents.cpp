@@ -94,9 +94,10 @@ http::Result fetch(const char* path, Body& body, bool error_body = false, uint32
   // Taps wait on the Orca CLI, so allow far longer than a metrics read.
   http::Result r = http::get(AGENTS_HOST, AGENTS_PORT, path, toBody, &body, g_connect_ms, g_read_ms + extra_ms, error_body);
   // The bridge MACs every reply to a signed request, so someone on the Wi-Fi cannot rewrite what the screen
-  // acts on. Only a bare 403 passes without one (a bridge that could not verify us: "wrong token").
-  if (r.err == http::Err::OK && !(r.status == 403 && !r.mac[0]) &&
-      !(body.len == r.bytes && sign::replyOk(AGENTS_TOKEN, path + strlen(path) - 32, r.status, body.data, body.len, r.mac))) {
+  // acts on, a 409 or 503 included (http::get gives every non-200 the err STATUS). Only a 403 with no X-Mac at
+  // all passes without one (a bridge that could not verify us: "wrong token").
+  if ((r.err == http::Err::OK || r.err == http::Err::STATUS) &&
+      !sign::replyTrusted(AGENTS_TOKEN, path + strlen(path) - 32, r.status, body.data, body.len, r.bytes, r.mac)) {
     snprintf(body.data, sizeof body.data, "bad reply");
     body.len = strlen(body.data);
     r.err = http::Err::BAD_RESPONSE;
@@ -231,6 +232,14 @@ void task(void*) {
     if (g_want_presets.exchange(false)) fetchPresets(body);
     // Asleep on another page: nothing to refresh. The agents page keeps polling, so it never wakes stale.
     if (g_paused && !g_active) {
+      if (g_keys_on) {  // asleep: no stale buttons on wake
+        xSemaphoreTake(g_lock, portMAX_DELAY);
+        if (g_keys.id[0]) {
+          keysClear(g_keys, "loading...");
+          g_keys.changed_ms = millis();
+        }
+        xSemaphoreGive(g_lock);
+      }
       vTaskDelay(pdMS_TO_TICKS(200));
       continue;
     }

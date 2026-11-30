@@ -17,4 +17,9 @@ bool request(const char* key, const char* path, uint32_t ts, char* out, size_t l
 // HMAC-SHA256(key, sig + "\n" + status + "\n" + body) for the request signature sig (32 hex), compared in constant time.
 bool replyOk(const char* key, const char* sig, int status, const char* body, size_t n, const char* mac);
 
+// Whether a reply that carried a status may be believed: any status, 409 and 503 included, needs a valid MAC over
+// the whole body (n == bytes read). The one reply taken without a MAC is a 403 with no X-Mac at all (an old bridge, or
+// one that could not verify the request: "wrong token").
+bool replyTrusted(const char* key, const char* sig, int status, const char* body, size_t n, size_t bytes, const char* mac);
+
 }  // namespace sign

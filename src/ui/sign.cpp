@@ -129,4 +129,8 @@ bool replyOk(const char* key, const char* sig, int status, const char* body, siz
   return diff == 0;
 }
 
+bool replyTrusted(const char* key, const char* sig, int status, const char* body, size_t n, size_t bytes, const char* mac) {
+  return (status == 403 && !mac[0]) || (n == bytes && replyOk(key, sig, status, body, n, mac));
+}
+
 }  // namespace sign

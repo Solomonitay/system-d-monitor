@@ -113,6 +113,10 @@ KeysHit keysHit(int x, int y, const KeysView& v) {
 
 bool keysArmed(const KeysArm& arm, uint32_t now_ms) { return arm.index >= 0 && now_ms - arm.at_ms <= AGENTS_CONFIRM_MS; }
 
+bool keysArmLive(const KeysView& v, const KeysArm& arm, uint32_t now_ms) {
+  return keysArmed(arm, now_ms) && arm.index < v.n && strcmp(arm.id, v.id) == 0;
+}
+
 AgentsTap keysConfirm(const KeysView& v, const KeysHit& h, uint32_t now_ms, KeysArm& arm) {
   const KeysArm was = arm;
   arm = {};

@@ -1844,6 +1844,16 @@ static void test_keys_hit_confirm_guard() {
   TEST_ASSERT_EQUAL(AgentsTap::HOLD, keysConfirm(v, KeysHit{KeysHit::NONE, -1}, 9800, arm));       // a stray tap disarms
   TEST_ASSERT_EQUAL(AgentsTap::HOLD, keysConfirm(v, ask, 10500, arm));
   TEST_ASSERT_FALSE(keysArmed(KeysArm{}, 0));
+  // The page changed while armed: the prompt is dropped, not shown with another page's label.
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, keysConfirm(v, ask, 10600, arm));
+  TEST_ASSERT_TRUE(keysArmLive(v, arm, 10700));
+  KeysView moved = v;
+  snprintf(moved.id, sizeof moved.id, "eeeeeeee");
+  TEST_ASSERT_FALSE(keysArmLive(moved, arm, 10700));
+  KeysView shorter = v;
+  shorter.n = 2;
+  TEST_ASSERT_FALSE(keysArmLive(shorter, arm, 10700));
+  TEST_ASSERT_FALSE(keysArmLive(v, arm, 10600 + AGENTS_CONFIRM_MS + 1));
   // The page changed under the finger: the second tap does not count.
   TEST_ASSERT_EQUAL(AgentsTap::HOLD, keysConfirm(v, ask, 14000, arm));
   snprintf(v.id, sizeof v.id, "ffffffff");

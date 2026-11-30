@@ -197,7 +197,7 @@ void redraw() {
     net::clock(clock, sizeof clock);
     agents::keysSnapshot(keys_view);
     keysExpireResult(keys_view, millis());
-    keys_view.prompt = keysArmed(keys_arm, millis());
+    keys_view.prompt = keysArmLive(keys_view, keys_arm, millis());
     if (keys_view.prompt) keysArmStatus(keys_view, keys_arm, keys_view.status, sizeof keys_view.status);
     else keys_arm = {};  // expired: or it would read as armed again when millis() wraps
     pages::keys(grid, keys_view, clock);

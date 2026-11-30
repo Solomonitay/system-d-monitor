@@ -74,6 +74,18 @@ static void test_sign() {
   TEST_ASSERT_FALSE(sign::replyOk("tok", sig, 200, "stopped 3", 8, mac32));   // body cut
   TEST_ASSERT_FALSE(sign::replyOk("tok", sig, 200, "stopped 3", 9, ""));      // no MAC
   TEST_ASSERT_FALSE(sign::replyOk("tok", sig, 200, "stopped 3", 9, "fc2d7d4051ceac410691e3c69de01b4e"));
+  // Which replies are believed: every status with a MAC, the one without only for a bare 403.
+  const char* bad = "fc2d7d4051ceac410691e3c69de01b4e";
+  const char* mac409 = "6410a684eb168da2223e09454a234bad";  // the bridge's reply_mac for 409 "app changed"
+  TEST_ASSERT_TRUE(sign::replyTrusted("tok", sig, 200, "stopped 3", 9, 9, mac32));
+  TEST_ASSERT_FALSE(sign::replyTrusted("tok", sig, 200, "stopped 3", 9, 9, ""));
+  TEST_ASSERT_TRUE(sign::replyTrusted("tok", sig, 409, "app changed", 11, 11, mac409));      // a 409 with its MAC
+  TEST_ASSERT_FALSE(sign::replyTrusted("tok", sig, 409, "app changed", 11, 11, ""));     // a 409 without a MAC
+  TEST_ASSERT_FALSE(sign::replyTrusted("tok", sig, 409, "app changed", 11, 11, bad));    // a 409 with a wrong one
+  TEST_ASSERT_FALSE(sign::replyTrusted("tok", sig, 503, "laptop unseen", 13, 13, ""));
+  TEST_ASSERT_TRUE(sign::replyTrusted("tok", sig, 403, "forbidden", 9, 9, ""));          // bare 403: the old wording
+  TEST_ASSERT_FALSE(sign::replyTrusted("tok", sig, 403, "forbidden", 9, 9, bad));        // 403 with a wrong MAC
+  TEST_ASSERT_FALSE(sign::replyTrusted("tok", sig, 200, "stopped 3", 8, 9, mac32));      // body cut
   TEST_ASSERT_FALSE(sign::replyOk("nope", sig, 200, "stopped 3", 9, mac32));  // wrong key
   TEST_ASSERT_FALSE(sign::replyOk("tok", "da79de76f9e130a3256dd57dfad5347f", 200, "stopped 3", 9, mac32));  // another request
   char longkey[100];  // longer than a block: hashed first

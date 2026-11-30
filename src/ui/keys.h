@@ -53,6 +53,9 @@ struct KeysArm {
   uint32_t at_ms = 0;
 };
 bool keysArmed(const KeysArm& arm, uint32_t now_ms);
+// An arm that still counts for the page on screen: armed, and armed on this page's id. One from another page is
+// dropped, so the prompt never names a label that is not on the screen.
+bool keysArmLive(const KeysView& v, const KeysArm& arm, uint32_t now_ms);
 // HOLD: nothing to send. SEND: send button hit.index. Every call disarms; a first tap on a C button arms.
 AgentsTap keysConfirm(const KeysView& v, const KeysHit& h, uint32_t now_ms, KeysArm& arm);
 void keysArmStatus(const KeysView& v, const KeysArm& arm, char* out, size_t len);  // "tap again: <label>"
