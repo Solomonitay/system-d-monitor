@@ -103,8 +103,9 @@ http::Result fetch(const char* path, Body& body, bool error_body = false, uint32
     body.len = strlen(body.data);
     r.err = http::Err::BAD_RESPONSE;
     r.status = 0;
-  } else if (r.err == http::Err::OK || r.err == http::Err::STATUS) {
-    g_proven = true;  // any trusted status: Wi-Fi, clock and key all work
+  } else if ((r.err == http::Err::OK || r.err == http::Err::STATUS) && r.mac[0]) {
+    // Any verified status proves Wi-Fi, clock and key; replyTrusted lets a 403 through only with no MAC (anyone could send it).
+    g_proven = true;
   }
   return r;
 }
