@@ -23,9 +23,9 @@ constexpr uint32_t POLL_EVERY_MS = 2000, BACKGROUND_EVERY_MS = 5000;  // page sh
 constexpr size_t PATH_LEN = 128;
 
 struct Body {
-  // 16 lines of at most 414 bytes (the bridge's field caps + 8 bars + newline) = 6624; a /text reply is at
-  // most 16 lines x 61 bytes + the meta line, and /presets 8 short lines: both far below.
-  char data[7168];
+  // 16 lines of at most AGENTS_MAX_ROW bytes (the bridge's field caps + 9 bars + newline) and a meta line;
+  // a /text reply is at most 16 lines x 61 bytes + its meta line, and /presets 8 short lines: both far below.
+  char data[AGENTS_BODY_BYTES];
   size_t len = 0;
 };
 void toBody(const char* d, size_t n, void* ctx) {

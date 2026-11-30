@@ -10,6 +10,13 @@
 
 constexpr int AGENT_TILES = 16;  // 4 x 4 tiles of 12x4 cells
 
+// The largest /agents line the bridge sends (every field at its cap, 9 bars and the newline): choices are
+// 4 x 40 + 3 = 163 of it. 16 of them plus the meta line must fit the reply buffer.
+constexpr int AGENTS_MAX_ROW = 538;
+constexpr int AGENTS_BODY_BYTES = 9216;
+// Columns the confirmation line may use while a button is armed (the foot row less its settings corner).
+constexpr int AGENTS_ARM_COLS = 43;
+
 struct Agent {
   char key[12];   // id the bridge accepts back in /act
   char state;     // B blocked on approval, Q waiting for input, W working, D done
@@ -20,7 +27,7 @@ struct Agent {
   bool reply;      // flag T: its buttons are text replies a chat bot receives as typed; every one takes two taps
   bool more;       // flag M: its text is longer than the field below; the full text is paged via /text
   uint32_t age_s;  // seconds in the current state
-  char choices[4][22];  // answers it is offering (a menu, or replies to its question)
+  char choices[4][41];  // up to 40 characters each: answers it is offering (a menu, or replies to its question)
   uint8_t nchoice;
   char use[31];    // usage line for the detail page, display only ("ctx 28% 134 turns 67k out"); empty = none
   char task[96];   // what it was asked to do
@@ -113,7 +120,7 @@ inline bool agentsShowQuiet(bool show, bool ok) { return show && ok; }
 // Nothing worth reading on the status line: empty, or a tap result older than AGENTS_RESULT_MS.
 bool agentsQuiet(const AgentsView& v, uint32_t now_ms);
 
-// Parses a required meta line "#2|total=N|need=N|health=..." then "key|state|type|name|flags|age|choices|task|text\n"
+// Parses a required meta line "#3|total=N|need=N|health=..." then "key|state|type|name|flags|age|choices|task|text\n"
 // (choices joined by ';') lines; returns the number of agents. Without a meta line total/need are counted here.
 int parseAgents(const char* body, AgentsView& v);
 void agentAge(uint32_t s, char* out, size_t len);  // "45s", "4m", "2h", "3d"

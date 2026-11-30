@@ -188,7 +188,7 @@ bool pagerShown(const AgentsView& v, const Agent& a) {
 int fitLen(const Btn& b) { return b.big ? (b.w - 2) / 2 : b.w - 1; }  // letters a button's label may show
 
 void button(Grid& g, const Btn& b) {
-  char s[24];  // a label too long for its button is cut, never wrapped
+  char s[48];  // a label too long for its button is cut, never wrapped
   snprintf(s, sizeof s, "%.*s", fitLen(b), b.label);
   const int len = (int)strlen(s);
   if (b.big) {
@@ -303,12 +303,12 @@ bool number(const char* s, const char* name, int& out) {
   return true;
 }
 
-// "#2|total=N|need=N|health=text" (2 = the line format version); anything else is not a meta line and changes nothing.
+// "#3|total=N|need=N|health=text" (3 = the line format version); anything else is not a meta line and changes nothing.
 bool meta(const char* p, const char* end, AgentsView& v) {
   char tag[4], t[16], n[16], h[7 + sizeof v.health];  // room for "health=" + all 40
   int total, need;
   if (!(field(p, end, tag, sizeof tag) && field(p, end, t, sizeof t) && field(p, end, n, sizeof n) &&
-        field(p, end, h, sizeof h, true)) || strcmp(tag, "#2") || strncmp(h, "health=", 7) || !number(t, "total=", total) ||
+        field(p, end, h, sizeof h, true)) || strcmp(tag, "#3") || strncmp(h, "health=", 7) || !number(t, "total=", total) ||
       !number(n, "need=", need))
     return false;
   v.total = total, v.need = need;
@@ -340,7 +340,7 @@ int parseAgents(const char* body, AgentsView& v) {
       continue;
     }
     Agent a{};
-    char st[4] = "", flags[8] = "", age[12] = "", picks[92] = "", use[40] = "";
+    char st[4] = "", flags[8] = "", age[12] = "", picks[164] = "", use[40] = "";
     // The age must be a number, which is also what turns away an old-format
     // line whose text happens to hold enough bars to pass the field count.
     if (field(p, end, a.key, sizeof a.key) && field(p, end, st, sizeof st) &&
@@ -607,9 +607,19 @@ const char* agentsCutLabel(const Agent& a, const char* action) {
 }
 
 void agentsArmStatus(const AgentsArm& arm, char* out, size_t len) {
-  if (arm.reply) snprintf(out, len, "send \"%s\"? tap again", arm.label);
-  else if (arm.cut && arm.key[0]) snprintf(out, len, "tap again: %s", arm.label);
-  else snprintf(out, len, "tap again to confirm");
+  // At most AGENTS_ARM_COLS shown. A long label drops the "tap again" words first, then is cut with ".."
+  // so that a cut one is never taken for the whole.
+  const int cols = AGENTS_ARM_COLS < (int)len - 1 ? AGENTS_ARM_COLS : (int)len - 1;
+  const char* pre = arm.reply ? "send \"" : "tap again: ";
+  const char* post = arm.reply ? "\"? tap again" : "";
+  if (!arm.reply && !(arm.cut && arm.key[0])) { snprintf(out, len, "tap again to confirm"); return; }
+  if ((int)(strlen(pre) + strlen(arm.label) + strlen(post)) > cols) {
+    pre = arm.reply ? "send \"" : "";
+    post = arm.reply ? "\"?" : "";
+  }
+  const int room = cols - (int)(strlen(pre) + strlen(post));
+  if ((int)strlen(arm.label) <= room) snprintf(out, len, "%s%s%s", pre, arm.label, post);
+  else snprintf(out, len, "%s%.*s..%s", pre, room - 2, arm.label, post);
 }
 
 bool agentsArmed(const AgentsArm& arm, uint32_t now_ms) {
@@ -678,6 +688,6 @@ void pages::agents(Grid& g, const AgentsView& v, const char* clock, int sel, int
   // A tap result or link state in status wins; with none, the bridge's health shows in red.
   const bool unwell = !v.status[0] && v.health[0];
   g.text(4, FOOT_ROW + 1, unwell ? v.health : v.status, unwell ? theme::STATE_BAD : theme::DIM,
-         unwell ? ATTR_BOLD : ATTR_NONE, pager ? PAGER_COL : STATUS_END);
-  if (!pager) g.textRight(GRID_COLS - 1, FOOT_ROW + 1, "tap: next", theme::DIM);
+         unwell ? ATTR_BOLD : ATTR_NONE, v.prompt ? GRID_COLS - 1 : pager ? PAGER_COL : STATUS_END);  // a prompt gets the room
+  if (!pager && !v.prompt) g.textRight(GRID_COLS - 1, FOOT_ROW + 1, "tap: next", theme::DIM);
 }
