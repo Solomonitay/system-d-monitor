@@ -57,7 +57,7 @@ static void test_sign() {
   uint8_t mac[32];
   char h[65];
   const char* m = "what do ya want for nothing?";  // RFC 4231 case 2
-  sign::hmacSha256("Jefe", (const uint8_t*)m, strlen(m), mac);
+  TEST_ASSERT_TRUE(sign::hmacSha256("Jefe", (const uint8_t*)m, 10, (const uint8_t*)m + 10, strlen(m) - 10, mac));
   hex(mac, 32, h);
   TEST_ASSERT_EQUAL_STRING("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843", h);
   // The same key, message and result as the bridge's selftest (signing()).
@@ -65,6 +65,17 @@ static void test_sign() {
   TEST_ASSERT_TRUE(sign::request("tok", "/act?k=aaaaaaaa&a=ok", 1700000000, out, sizeof out));
   TEST_ASSERT_EQUAL_STRING("/act?k=aaaaaaaa&a=ok&ts=1700000000&s=da79de76f9e130a3256dd57dfad5347e", out);
   TEST_ASSERT_FALSE(sign::request("tok", "/act?k=aaaaaaaa&a=ok", 1700000000, out, 60));  // does not fit
+  // Reply MACs: the same vector as the bridge's reply_mac() check.
+  const char* sig = "da79de76f9e130a3256dd57dfad5347e";
+  const char* mac32 = "fc2d7d4051ceac410691e3c69de01b4d";
+  TEST_ASSERT_TRUE(sign::replyOk("tok", sig, 200, "stopped 3", 9, mac32));
+  TEST_ASSERT_FALSE(sign::replyOk("tok", sig, 403, "stopped 3", 9, mac32));   // status changed
+  TEST_ASSERT_FALSE(sign::replyOk("tok", sig, 200, "stopped 4", 9, mac32));   // body changed
+  TEST_ASSERT_FALSE(sign::replyOk("tok", sig, 200, "stopped 3", 8, mac32));   // body cut
+  TEST_ASSERT_FALSE(sign::replyOk("tok", sig, 200, "stopped 3", 9, ""));      // no MAC
+  TEST_ASSERT_FALSE(sign::replyOk("tok", sig, 200, "stopped 3", 9, "fc2d7d4051ceac410691e3c69de01b4e"));
+  TEST_ASSERT_FALSE(sign::replyOk("nope", sig, 200, "stopped 3", 9, mac32));  // wrong key
+  TEST_ASSERT_FALSE(sign::replyOk("tok", "da79de76f9e130a3256dd57dfad5347f", 200, "stopped 3", 9, mac32));  // another request
   char longkey[100];  // longer than a block: hashed first
   memset(longkey, 'k', sizeof longkey - 1), longkey[99] = 0;
   TEST_ASSERT_TRUE(sign::request(longkey, "/agents?o=0&f=all", 1, out, sizeof out));

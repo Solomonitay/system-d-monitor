@@ -85,6 +85,10 @@ Result get(const char* host, uint16_t port, const char* path, Sink sink, void* c
       const char* v = line + 7;
       while (*v == ' ') v++;
       snprintf(r.server, sizeof r.server, "%.*s", (int)sizeof r.server - 1, v);
+    } else if (strncasecmp(line, "X-Mac:", 6) == 0) {
+      const char* v = line + 6;
+      while (*v == ' ') v++;
+      snprintf(r.mac, sizeof r.mac, "%s", v);
     } else if (strncasecmp(line, "Content-Length:", 15) == 0) {
       content_length = atol(line + 15);
     }

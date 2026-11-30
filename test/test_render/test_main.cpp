@@ -1044,6 +1044,12 @@ void test_agents_answer_flow() {
   TEST_ASSERT_EQUAL_STRING("too late: agent moved on", out);
   agentsTapStatus(0, false, "", out, sizeof out);
   TEST_ASSERT_EQUAL_STRING("tap failed", out);
+  agentsTapStatus(403, true, "replayed", out, sizeof out);
+  TEST_ASSERT_EQUAL_STRING("sent twice", out);
+  agentsTapStatus(403, true, "clock off", out, sizeof out);
+  TEST_ASSERT_EQUAL_STRING("clock off", out);
+  agentsTapStatus(0, false, "bad reply", out, sizeof out);
+  TEST_ASSERT_EQUAL_STRING("bad reply", out);
   // 7: all 40 characters of health survive parsing; the status line shows as many as fit.
   AgentsView h;
   pa("#3|total=1|need=0|health=0123456789012345678901234567890123456789\nk1|W|pi|a||5||||\n", h);

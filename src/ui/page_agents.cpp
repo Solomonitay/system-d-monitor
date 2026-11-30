@@ -522,6 +522,7 @@ void agentsTapStatus(int status, bool complete, const char* body, char* out, siz
   for (size_t i = 0; ok && i < n; i++) ok = body[i] >= ' ' && body[i] <= '~';
   snprintf(reason, sizeof reason, "%.*s", ok ? (int)n : 0, body);
   if (status == 200) snprintf(out, len, "%s", !complete ? "tap failed" : reason[0] ? reason : "sent");
+  else if (status == 403 && strcmp(reason, "replayed") == 0) snprintf(out, len, "sent twice");
   else if (status == 409 && (!reason[0] || strcmp(reason, "stale") == 0))  // a bare "stale" says nothing
     snprintf(out, len, "too late: agent moved on");
   else snprintf(out, len, "%s", reason[0] ? reason : "tap failed");

@@ -78,7 +78,17 @@ http::Result fetch(const char* path, Body& body, bool error_body = false, uint32
   }
   path = signed_path;
   // Taps wait on the Orca CLI, so allow far longer than a metrics read.
-  return http::get(AGENTS_HOST, AGENTS_PORT, path, toBody, &body, g_connect_ms, g_read_ms + extra_ms, error_body);
+  http::Result r = http::get(AGENTS_HOST, AGENTS_PORT, path, toBody, &body, g_connect_ms, g_read_ms + extra_ms, error_body);
+  // The bridge MACs every reply to a signed request, so someone on the Wi-Fi cannot rewrite what the screen
+  // acts on. Only a bare 403 passes without one (a bridge that could not verify us: "wrong token").
+  if (r.err == http::Err::OK && !(r.status == 403 && !r.mac[0]) &&
+      !(body.len == r.bytes && sign::replyOk(AGENTS_TOKEN, path + strlen(path) - 32, r.status, body.data, body.len, r.mac))) {
+    snprintf(body.data, sizeof body.data, "bad reply");
+    body.len = strlen(body.data);
+    r.err = http::Err::BAD_RESPONSE;
+    r.status = 0;
+  }
+  return r;
 }
 
 // One /text page, kept only if it is still the page wanted (else the user moved on while it was in flight).
@@ -183,6 +193,7 @@ void task(void*) {
     } else {
       LOGF("[agents] poll failed: err %d status %d\n", (int)r.err, r.status);
       setStatus(strcmp(body.data, "no clock") == 0 ? "waiting for clock"
+                : strcmp(body.data, "bad reply") == 0 ? "bad reply"
                 : r.status == 403 ? (strncmp(body.data, "clock", 5) == 0 ? "bridge: clock off" : "bridge: wrong token")
                 : r.status == 503 ? "bridge: orca down" : "bridge unreachable");
     }

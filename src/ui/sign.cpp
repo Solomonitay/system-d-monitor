@@ -10,8 +10,15 @@
 namespace sign {
 
 #ifdef ARDUINO
-void hmacSha256(const char* key, const uint8_t* msg, size_t n, uint8_t out[32]) {
-  mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), (const uint8_t*)key, strlen(key), msg, n, out);
+bool hmacSha256(const char* key, const uint8_t* a, size_t an, const uint8_t* b, size_t bn, uint8_t out[32]) {
+  mbedtls_md_context_t c;
+  mbedtls_md_init(&c);
+  const bool ok = mbedtls_md_setup(&c, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 1) == 0 &&
+                  mbedtls_md_hmac_starts(&c, (const uint8_t*)key, strlen(key)) == 0 &&
+                  mbedtls_md_hmac_update(&c, a, an) == 0 && mbedtls_md_hmac_update(&c, b, bn) == 0 &&
+                  mbedtls_md_hmac_finish(&c, out) == 0;
+  mbedtls_md_free(&c);
+  return ok;
 }
 #else
 namespace {
@@ -72,7 +79,7 @@ void finish(Sha& s, uint8_t out[32]) {
 }
 }  // namespace
 
-void hmacSha256(const char* key, const uint8_t* msg, size_t n, uint8_t out[32]) {
+bool hmacSha256(const char* key, const uint8_t* a, size_t an, const uint8_t* b, size_t bn, uint8_t out[32]) {
   uint8_t k[64] = {0}, pad[64], inner[32];
   const size_t kl = strlen(key);
   if (kl > 64) {  // a key longer than a block is hashed first
@@ -87,13 +94,15 @@ void hmacSha256(const char* key, const uint8_t* msg, size_t n, uint8_t out[32]) 
   for (int i = 0; i < 64; i++) pad[i] = k[i] ^ 0x36;
   begin(s);
   add(s, pad, 64);
-  add(s, msg, n);
+  add(s, a, an);
+  add(s, b, bn);
   finish(s, inner);
   for (int i = 0; i < 64; i++) pad[i] = k[i] ^ 0x5c;
   begin(s);
   add(s, pad, 64);
   add(s, inner, 32);
   finish(s, out);
+  return true;
 }
 #endif
 
@@ -101,10 +110,23 @@ bool request(const char* key, const char* path, uint32_t ts, char* out, size_t l
   const int n = snprintf(out, len, "%s&ts=%lu", path, (unsigned long)ts);
   if (n < 0 || (size_t)n + 3 + 32 >= len) return false;
   uint8_t mac[32];
-  hmacSha256(key, (const uint8_t*)out, (size_t)n, mac);
+  if (!hmacSha256(key, (const uint8_t*)out, (size_t)n, nullptr, 0, mac)) return false;
   memcpy(out + n, "&s=", 3);
   for (int i = 0; i < 16; i++) snprintf(out + n + 3 + 2 * i, 3, "%02x", mac[i]);
   return true;
+}
+
+bool replyOk(const char* key, const char* sig, int status, const char* body, size_t n, const char* mac) {
+  if (strlen(mac) != 32 || strlen(sig) != 32) return false;
+  char head[48];
+  const int h = snprintf(head, sizeof head, "%.32s\n%d\n", sig, status);
+  uint8_t m[32];
+  if (h < 0 || (size_t)h >= sizeof head || !hmacSha256(key, (const uint8_t*)head, (size_t)h, (const uint8_t*)body, n, m)) return false;
+  char want[33];
+  for (int i = 0; i < 16; i++) snprintf(want + 2 * i, 3, "%02x", m[i]);
+  uint8_t diff = 0;
+  for (int i = 0; i < 32; i++) diff |= (uint8_t)(want[i] ^ mac[i]);
+  return diff == 0;
 }
 
 }  // namespace sign
