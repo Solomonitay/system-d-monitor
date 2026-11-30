@@ -1176,10 +1176,11 @@ void test_agents_presets_parse() {
 
 // Detail page: button rows, paged text, read-to-the-end approvals, risky warning, presets (local addition).
 void test_ota_helpers() {
-  TEST_ASSERT_FALSE(otaShouldRun("", true));
-  TEST_ASSERT_FALSE(otaShouldRun(nullptr, true));
-  TEST_ASSERT_FALSE(otaShouldRun("pw", false));
-  TEST_ASSERT_TRUE(otaShouldRun("pw", true));
+  TEST_ASSERT_FALSE(otaShouldRun("", true, false));
+  TEST_ASSERT_FALSE(otaShouldRun(nullptr, true, false));
+  TEST_ASSERT_FALSE(otaShouldRun("pw", false, false));
+  TEST_ASSERT_TRUE(otaShouldRun("pw", true, false));
+  TEST_ASSERT_FALSE(otaShouldRun("pw", true, true));  // trial boot: keep the previous image to roll back to
   char t[32];
   otaProgressText(42, 100, t, sizeof t);
   TEST_ASSERT_EQUAL_STRING("UPDATING  42%", t);

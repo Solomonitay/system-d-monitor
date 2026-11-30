@@ -7,8 +7,11 @@
 #include "gfx/grid.h"
 #include "gfx/theme.h"
 
-// OTA is on only with a password set and Wi-Fi up; an empty password disables it completely.
-inline bool otaShouldRun(const char* password, bool wifi_up) { return password && password[0] && wifi_up; }
+// OTA is on only with a password set and Wi-Fi up; an empty password disables it completely. Not during an OTA
+// trial boot either: the update would be written over the other slot, the previous image the rollback needs.
+inline bool otaShouldRun(const char* password, bool wifi_up, bool trial) {
+  return password && password[0] && wifi_up && !trial;
+}
 
 // "UPDATING  42%"; the percentage is clamped to 0-100, and an unknown total reads 0%.
 inline void otaProgressText(unsigned done, unsigned total, char* out, size_t len) {
@@ -39,6 +42,7 @@ inline OtaAfterError otaAfterError(bool started, bool asleep_before) { return {s
 
 // First boot after an OTA (the bootloader marked the image pending): it must reach the network within
 // OTA_TRIAL_MS or the previous image comes back. Not pending (USB-flashed or already confirmed): nothing to do.
+// By design a LAN or Spark outage longer than that right after an OTA reverts a good image too.
 enum class OtaTrial { NONE, WAIT, CONFIRM, ROLLBACK };
 constexpr uint32_t OTA_TRIAL_MS = 10 * 60 * 1000;
 inline OtaTrial otaTrialStep(bool pending, bool proven, uint32_t ms_since_boot) {

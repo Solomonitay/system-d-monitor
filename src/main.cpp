@@ -229,6 +229,7 @@ void updateBacklight(uint32_t now) {
 static_assert(OTA_AUTH_ERROR == 0 && OTA_BEGIN_ERROR == 1 && OTA_CONNECT_ERROR == 2 && OTA_RECEIVE_ERROR == 3 &&
               OTA_END_ERROR == 4, "otaErrorText indexes ota_error_t");
 bool ota_listening = false;
+bool ota_trial = false;  // the running image is still pending verify (set in setup, cleared on confirm)
 bool ota_started = false;     // otaStart ran for the attempt in progress
 bool ota_was_asleep = false;  // the screen was off before it
 bool ota_sleep_after = false;  // a failed update woke a sleeping screen: sleep again when its message ends
@@ -273,7 +274,7 @@ void otaError(ota_error_t e) {
 // Called every loop: starts the listener once Wi-Fi is up (again after a reconnect), serves a transfer.
 void otaPoll() {
   if (!OTA_PASSWORD[0]) return;
-  const bool run = otaShouldRun(OTA_PASSWORD, net::up());
+  const bool run = otaShouldRun(OTA_PASSWORD, net::up(), ota_trial);
   // begin() returns void, so a failed bind cannot be seen; it is a no-op once it worked, so it is simply
   // called again every 30 s while Wi-Fi is up.
   static uint32_t begun_ms = 0;
@@ -299,24 +300,27 @@ void otaPoll() {
 void otaTrialPoll() {
   static bool done = false;
   if (done) return;
-  static bool pending = [] {
-    esp_ota_img_states_t st;
-    const bool p = esp_ota_get_state_partition(esp_ota_get_running_partition(), &st) == ESP_OK &&
-                   st == ESP_OTA_IMG_PENDING_VERIFY;
-    if (p) LOGLN("ota: trial boot, confirming within 10 min");
-    return p;
-  }();
   const bool bridge = agents::proven(), metrics = poller::proven();
-  switch (otaTrialStep(pending, bridge || metrics, millis())) {
+  switch (otaTrialStep(ota_trial, bridge || metrics, millis())) {
     case OtaTrial::WAIT: return;
-    case OtaTrial::CONFIRM:
-      esp_ota_mark_app_valid_cancel_rollback();
+    case OtaTrial::CONFIRM: {
+      const esp_err_t e = esp_ota_mark_app_valid_cancel_rollback();
+      if (e != ESP_OK) {  // still pending: no OTA over the previous image; the next reset rolls back
+        LOGF("ota: confirm failed: %s\n", esp_err_to_name(e));
+        break;
+      }
       LOGF("ota: confirmed (%s)\n", bridge ? "bridge" : "metrics");
+      ota_trial = false;  // otaPoll may listen now
       break;
-    case OtaTrial::ROLLBACK:
+    }
+    case OtaTrial::ROLLBACK: {
       LOGLN("ota: not confirmed in 10 min, rolling back");
-      esp_ota_mark_app_invalid_rollback_and_reboot();
-      break;
+      const esp_err_t e = esp_ota_mark_app_invalid_rollback_and_reboot();
+      // Only returns on failure: a plain reset still makes the bootloader drop the unconfirmed image.
+      LOGF("ota: rollback failed: %s, restarting\n", esp_err_to_name(e));
+      (void)e;  // unused when SERIAL_LOG is off
+      esp_restart();
+    }
     case OtaTrial::NONE: break;
   }
   done = true;
@@ -590,6 +594,10 @@ void setup() {
     LOGF("  [%d] %s:%u\n", i, kServers[i].host, (unsigned)kServers[i].port);
 
   logMemory("at boot");
+  esp_ota_img_states_t ota_state;
+  ota_trial = esp_ota_get_state_partition(esp_ota_get_running_partition(), &ota_state) == ESP_OK &&
+              ota_state == ESP_OTA_IMG_PENDING_VERIFY;
+  if (ota_trial) LOGLN("ota: trial boot, confirming within 10 min");
   prefs.begin("sysd", false);
   theme_index = theme::find(prefs.getString("theme", theme::DEFAULT_NAME).c_str());
   const uint32_t poll_ms = prefs.getUInt("poll_ms", POLL_MS);
