@@ -46,8 +46,10 @@ void waitTimeSync();
 // got no answer, and none has been answered since (false until that query was sent).
 void requestTimeSync();
 bool timeSyncFailed();
-// The last resort when NTP does not answer: the bridge's own time, taken from a MAC-verified refusal.
-void setTimeFromBridge(uint32_t unix_s);
+// The last resort when NTP does not answer: the bridge's own time, taken from a MAC-verified refusal. Only ever
+// forward: a time at or before one already taken this way is refused, so a replayed refusal cannot pull the clock
+// back. True if the clock was set.
+bool setTimeFromBridge(uint32_t unix_s);
 
 // Date and 12-hour time, "11-02-26 2:47:33 PM" (MM-DD-YY, user request), or
 // "" until the first time sync.

@@ -18,7 +18,9 @@ void setKeys(bool on);  // the KEYS page is visible: poll /keys each second (the
 // False if an earlier tap is still waiting.
 bool keyTap(const char* id, int n);
 void keysSnapshot(KeysView& v);
-void setModels(bool on);  // the MODELS page is visible: poll /models every 2 s (the agents poll slows to every 5 s)
+// The MODELS page is visible: poll /models every 2 s, less every third turn, which the agents poll takes (so
+// /agents is asked about every 6 s, and /models is 4 s apart then).
+void setModels(bool on);
 // Queue a model tap (row n, 1-based, of the list with this id; force: an F row, sent with x=1): the same slot
 // and 5 s freshness as an agent tap. False if an earlier tap is still waiting.
 bool modelTap(const char* id, int n, bool force);

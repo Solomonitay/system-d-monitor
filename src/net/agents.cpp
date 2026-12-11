@@ -21,7 +21,9 @@ constexpr uint32_t POLL_EVERY_MS = 2000, BACKGROUND_EVERY_MS = 5000;  // page sh
 // The KEYS page polls /keys once a second; /agents still gets its turn every KEYS_AGENTS_EVERY_MS, so an agent
 // that needs the user is noticed (agentsAlert) as it is on any page that is not the agents one.
 constexpr uint32_t KEYS_EVERY_MS = 1000, KEYS_AGENTS_EVERY_MS = 5000;
-// The MODELS page polls /models in the keypad's place, half as often: a switch takes minutes.
+// The MODELS page polls in the keypad's place, a turn every 2 s (a switch takes minutes). /agents takes a turn once
+// KEYS_AGENTS_EVERY_MS has passed, which is every third one: /models at 2 s and 4 s, /agents at 6 s, so the list is
+// up to 4 s old then and /agents is asked about every 6 s.
 constexpr uint32_t MODELS_EVERY_MS = 2000;
 
 // Longest request path before signing: /act with x=1 and p=N is 32 bytes; /text is 29 bytes; /model with x=1 is 27;
@@ -124,11 +126,10 @@ http::Result fetch(const char* path, Body& body, bool error_body = false, uint32
   if (r.err == http::Err::STATUS && r.status == 403 && agentsClockOff(body.data, r.mac[0], ts, text, sizeof text, &offset)) {
     snprintf(body.data, sizeof body.data, "%s", text);
     body.len = strlen(body.data);
-    bool set = false;
+    [[maybe_unused]] bool set = false;  // only the log line reads it
     if (r.mac[0]) {
       net::requestTimeSync();
-      set = clockFallback(net::timeSyncFailed(), true, offset);
-      if (set) net::setTimeFromBridge(ts - (uint32_t)offset);
+      set = clockFallback(net::timeSyncFailed(), true, offset) && net::setTimeFromBridge(ts - (uint32_t)offset);
     }
     LOGF("[agents] %s%s\n", body.data, set ? ": clock set from the bridge" : "");
   }
@@ -309,9 +310,11 @@ void task(void*) {
       last_agents = millis();
       pollAgents(body, parsed, need);
     }
-    // Wake early for a tap, or for the page being opened, so neither waits out the interval.
-    const uint32_t every = keys ? KEYS_EVERY_MS : models ? MODELS_EVERY_MS : g_active ? POLL_EVERY_MS : BACKGROUND_EVERY_MS;
-    for (uint32_t waited = 0; waited < every && (g_active || !g_paused); waited += 50) {
+    // Wake early for a tap, or for the page being opened, so neither waits out the interval. g_active is read
+    // each time round: the grid opened during a background wait refreshes within POLL_EVERY_MS, not 5 s later.
+    for (uint32_t waited = 0;
+         waited < (keys ? KEYS_EVERY_MS : models ? MODELS_EVERY_MS : g_active ? POLL_EVERY_MS : BACKGROUND_EVERY_MS) && (g_active || !g_paused);
+         waited += 50) {
       xSemaphoreTake(g_lock, portMAX_DELAY);
       const bool tap = g_pending[0] || g_want_new;
       xSemaphoreGive(g_lock);

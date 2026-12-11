@@ -181,11 +181,17 @@ void requestTimeSync() {  // one task calls this (the agents one)
 
 bool timeSyncFailed() { return g_req_failed; }
 
-void setTimeFromBridge(uint32_t unix_s) {
-  if ((time_t)unix_s < TIME_SET_S) return;  // not a time
+bool setTimeFromBridge(uint32_t unix_s) {  // one task calls this (the agents one)
+  static uint32_t accepted = 0;  // the latest bridge time taken since boot
+  if ((time_t)unix_s < TIME_SET_S || unix_s <= accepted) {  // not a time, or not after one already taken
+    LOGF("ntp: bridge time %lu refused (last taken %lu)\n", (unsigned long)unix_s, (unsigned long)accepted);
+    return false;
+  }
   const struct timeval now = {(time_t)unix_s, 0};
-  [[maybe_unused]] const bool ok = settimeofday(&now, nullptr) == 0;
+  const bool ok = settimeofday(&now, nullptr) == 0;
+  if (ok) accepted = unix_s;
   LOGF("ntp: no answer, clock %s the bridge's time %lu\n", ok ? "set to" : "NOT set to", (unsigned long)unix_s);
+  return ok;
 }
 
 namespace {
