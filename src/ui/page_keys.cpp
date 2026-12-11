@@ -86,12 +86,12 @@ void keysClear(KeysView& v, const char* msg) {
   snprintf(v.msg, sizeof v.msg, "%s", msg);
 }
 
-void keysError(int status, const char* body, char* out, size_t len) {
+void keysError(int status, const char* body, char* out, size_t len, const char* fallback) {
   (void)status;
   size_t n = strlen(body);
   while (n && (body[n - 1] == '\n' || body[n - 1] == '\r' || body[n - 1] == ' ')) n--;
   if (n > 0 && n < len && n < sizeof(KeysView::msg) && printable(body, n)) snprintf(out, len, "%.*s", (int)n, body);
-  else snprintf(out, len, "keys unavailable");
+  else snprintf(out, len, "%s", fallback);
 }
 
 bool keysTapGuard(uint32_t now_ms, uint32_t changed_ms) { return now_ms - changed_ms < KEYS_CHANGE_GUARD_MS; }
@@ -117,20 +117,25 @@ bool keysArmLive(const KeysView& v, const KeysArm& arm, uint32_t now_ms) {
   return keysArmed(arm, now_ms) && arm.index < v.n && strcmp(arm.id, v.id) == 0;
 }
 
-AgentsTap keysConfirm(const KeysView& v, const KeysHit& h, uint32_t now_ms, KeysArm& arm) {
+AgentsTap armTap(bool tappable, bool confirm, int index, const char* id, uint32_t now_ms, KeysArm& arm) {
   const KeysArm was = arm;
   arm = {};
-  if (h.kind != KeysHit::KEY || h.index >= v.n) return AgentsTap::HOLD;
-  if (!v.confirm[h.index]) return AgentsTap::SEND;
-  if (keysArmed(was, now_ms) && was.index == h.index && strcmp(was.id, v.id) == 0) {
+  if (!tappable) return AgentsTap::HOLD;
+  if (!confirm) return AgentsTap::SEND;
+  if (keysArmed(was, now_ms) && was.index == index && strcmp(was.id, id) == 0) {
     if (now_ms - was.at_ms >= AGENTS_CONFIRM_MIN_MS) return AgentsTap::SEND;
     arm = was;  // touch bounce: still waiting for the real second tap
     return AgentsTap::HOLD;
   }
-  arm.index = h.index;
-  snprintf(arm.id, sizeof arm.id, "%s", v.id);
+  arm.index = index;
+  snprintf(arm.id, sizeof arm.id, "%s", id);
   arm.at_ms = now_ms;
   return AgentsTap::HOLD;
+}
+
+AgentsTap keysConfirm(const KeysView& v, const KeysHit& h, uint32_t now_ms, KeysArm& arm) {
+  const bool key = h.kind == KeysHit::KEY && h.index < v.n;
+  return armTap(key, key && v.confirm[h.index], h.index, v.id, now_ms, arm);
 }
 
 void keysArmStatus(const KeysView& v, const KeysArm& arm, char* out, size_t len) {
