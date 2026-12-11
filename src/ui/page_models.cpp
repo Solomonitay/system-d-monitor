@@ -28,7 +28,7 @@ size_t lineLen(const char* p, const char* end) { return end > p && end[-1] == '\
 
 }  // namespace
 
-bool parseModels(const char* body, ModelsView& v) {
+bool parseModelsPage(const char* body, ModelsView& v) {
   const char* end = strchr(body, '\n');
   if (!end) end = body + strlen(body);
   const size_t hl = lineLen(body, end);
