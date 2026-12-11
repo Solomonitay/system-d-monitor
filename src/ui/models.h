@@ -11,7 +11,7 @@
 constexpr int MODELS_MAX = 40, MODELS_PER_PAGE = 5;
 
 struct ModelsView {
-  // The list, from the last /models answer (parseModels fills only this part).
+  // The list, from the last /models answer (parseModelsPage fills only this part).
   char id[9] = "";      // what a tap sends back; empty = no list
   char state[47] = "";  // the Spark in one line: "serving <label>", "switching <label> 2m", "cockpit down"
   uint8_t n = 0;
@@ -33,8 +33,8 @@ struct ModelsView {
 // n counts 1.., label 1-30 printable, state 1-10 of a-z and space, flags "", "C" or "CF", note 0-46 printable;
 // no field holds a bar. False, with v untouched, for anything else. An empty list sets msg to "no models".
 // Not reentrant (its scratch view is static, to stay off the caller's stack): one task calls it.
-// (An overload: metrics/server_info.h has an unrelated parseModels(json, len, ServerInfo&) for /v1/models.)
-bool parseModels(const char* body, ModelsView& v);
+// (Not parseModels: that is metrics/server_info.h's parser for a metrics server's /v1/models.)
+bool parseModelsPage(const char* body, ModelsView& v);
 // No list: v shows `msg` and no rows (and changed_ms is yours to set). For a failed /models, take the text from
 // keysError(status, body, out, len, "models unavailable").
 void modelsClear(ModelsView& v, const char* msg);

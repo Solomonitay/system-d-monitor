@@ -1969,7 +1969,7 @@ static void test_models_parse() {
   ModelsView v;
   v.page = 1;
   snprintf(v.status, sizeof v.status, "switching");
-  TEST_ASSERT_TRUE(parseModels(MODELS_BODY, v));
+  TEST_ASSERT_TRUE(parseModelsPage(MODELS_BODY, v));
   TEST_ASSERT_EQUAL_STRING("0123abcd", v.id);
   TEST_ASSERT_EQUAL_STRING("serving Qwen4-35B-A3B", v.state);
   TEST_ASSERT_EQUAL(7, v.n);
@@ -1987,7 +1987,7 @@ static void test_models_parse() {
   TEST_ASSERT_EQUAL(1, v.page);  // the caller's part is left alone
   TEST_ASSERT_EQUAL_STRING("switching", v.status);
   // CRLF line ends and a missing final newline parse the same.
-  TEST_ASSERT_TRUE(parseModels("#M1|id=89abcdef|state=no model serving\r\n1|A b|idle|C|\r\n2|B|off||embed", v));
+  TEST_ASSERT_TRUE(parseModelsPage("#M1|id=89abcdef|state=no model serving\r\n1|A b|idle|C|\r\n2|B|off||embed", v));
   TEST_ASSERT_EQUAL(2, v.n);
   TEST_ASSERT_EQUAL_STRING("no model serving", v.state);
   TEST_ASSERT_EQUAL_STRING("A b", v.label[0]);
@@ -1996,15 +1996,15 @@ static void test_models_parse() {
   TEST_ASSERT_FALSE(v.act[1]);  // nothing left over from the page before
   TEST_ASSERT_EQUAL_STRING("embed", v.note[1]);
   // An empty list says so; the meta state may be empty too.
-  TEST_ASSERT_TRUE(parseModels("#M1|id=89abcdef|state=cockpit down\n", v));
+  TEST_ASSERT_TRUE(parseModelsPage("#M1|id=89abcdef|state=cockpit down\n", v));
   TEST_ASSERT_EQUAL(0, v.n);
   TEST_ASSERT_EQUAL_STRING("no models", v.msg);
   TEST_ASSERT_EQUAL_STRING("cockpit down", v.state);
-  TEST_ASSERT_TRUE(parseModels("#M1|id=89abcdef|state=", v));
+  TEST_ASSERT_TRUE(parseModelsPage("#M1|id=89abcdef|state=", v));
   TEST_ASSERT_EQUAL_STRING("", v.state);
   // Forty rows with every field at its cap are the most; a bad body leaves the page as it was.
   const std::string forty = modelsBody(40);
-  TEST_ASSERT_TRUE(parseModels(forty.c_str(), v));
+  TEST_ASSERT_TRUE(parseModelsPage(forty.c_str(), v));
   TEST_ASSERT_EQUAL(40, v.n);
   TEST_ASSERT_EQUAL(46, strlen(v.state));
   TEST_ASSERT_EQUAL(30, strlen(v.label[39]));
@@ -2053,12 +2053,12 @@ static void test_models_parse() {
   };
 #undef H
   for (const char* b : bad) {
-    TEST_ASSERT_FALSE_MESSAGE(parseModels(b, v), b);
+    TEST_ASSERT_FALSE_MESSAGE(parseModelsPage(b, v), b);
     TEST_ASSERT_EQUAL_STRING("89abcdef", v.id);
     TEST_ASSERT_EQUAL(40, v.n);
     TEST_ASSERT_EQUAL_STRING("loading  x", v.st[0]);
   }
-  TEST_ASSERT_FALSE(parseModels((forty + "41|B|idle|C|\n").c_str(), v));  // a 41st row
+  TEST_ASSERT_FALSE(parseModelsPage((forty + "41|B|idle|C|\n").c_str(), v));  // a 41st row
   TEST_ASSERT_EQUAL_STRING("89abcdef", v.id);
   TEST_ASSERT_EQUAL(40, v.n);
   // A failed /models shows the bridge's own short reason, else this page's words.
@@ -2078,7 +2078,7 @@ static void test_models_parse() {
 
 static void test_models_hit_confirm() {
   ModelsView v;
-  TEST_ASSERT_TRUE(parseModels(MODELS_BODY, v));
+  TEST_ASSERT_TRUE(parseModelsPage(MODELS_BODY, v));
   // Five rows a page, each two grid rows over columns 1-46: rows 2-3, 5-6, 8-9, 11-12, 14-15.
   ModelsHit h = modelsHit(5 * 10, 5 * 24, v);
   TEST_ASSERT_EQUAL(ModelsHit::ROW, h.kind);
@@ -2122,7 +2122,7 @@ static void test_models_hit_confirm() {
   v.page = 0;
   // Five rows or fewer: no pager, the whole footer leaves the page.
   ModelsView few;
-  TEST_ASSERT_TRUE(parseModels("#M1|id=89abcdef|state=\n1|A|idle|C|\n2|B|idle|C|\n3|C|idle|C|\n4|D|idle|C|\n5|E|idle|C|\n", few));
+  TEST_ASSERT_TRUE(parseModelsPage("#M1|id=89abcdef|state=\n1|A|idle|C|\n2|B|idle|C|\n3|C|idle|C|\n4|D|idle|C|\n5|E|idle|C|\n", few));
   TEST_ASSERT_EQUAL(ModelsHit::NAV, modelsHit(28 * 10, 18 * 24, few).kind);
   TEST_ASSERT_EQUAL(ModelsHit::NAV, modelsHit(45 * 10, 19 * 24, few).kind);
   TEST_ASSERT_EQUAL(4, modelsHit(20 * 10, 14 * 24, few).index);
@@ -2199,7 +2199,7 @@ static void test_models_hit_confirm() {
 
 static void test_models_page() {
   ModelsView v;
-  TEST_ASSERT_TRUE(parseModels(MODELS_BODY, v));
+  TEST_ASSERT_TRUE(parseModelsPage(MODELS_BODY, v));
   Grid g;
   snprintf(v.status, sizeof v.status, "switching");
   pages::models(g, v, "3:04 PM");
@@ -2250,7 +2250,7 @@ static void test_models_page() {
   TEST_ASSERT_EQUAL(theme::BG, g.at(20, 8).bg);          // no eighth row
   // Eleven rows with every field at its cap: page 2 of 3, nothing cut, every line 48 columns.
   ModelsView full;
-  TEST_ASSERT_TRUE(parseModels(modelsBody(11).c_str(), full));
+  TEST_ASSERT_TRUE(parseModelsPage(modelsBody(11).c_str(), full));
   full.page = 1;
   pages::models(g, full, "3:04 PM");
   TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 18).c_str(), "2/3"));
@@ -2272,7 +2272,7 @@ static void test_models_page() {
   TEST_ASSERT_EQUAL_INT(GRID_ROWS, rows);
   // Five rows or fewer: "tap: next" and the clock, no pager.
   ModelsView few;
-  TEST_ASSERT_TRUE(parseModels("#M1|id=89abcdef|state=no model serving\n1|A|idle|C|ollama 1 GB\n", few));
+  TEST_ASSERT_TRUE(parseModelsPage("#M1|id=89abcdef|state=no model serving\n1|A|idle|C|ollama 1 GB\n", few));
   pages::models(g, few, "x");
   TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 19).c_str(), "tap: next"));
   TEST_ASSERT_NULL(strstr(dumpRow(g, 18).c_str(), "/"));
@@ -2282,7 +2282,7 @@ static void test_models_page() {
   TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "cockpit down"));
   TEST_ASSERT_EQUAL_STRING(std::string(48, ' ').c_str(), dumpRow(g, 1).c_str());
   for (int row = 2; row < 17; row++) TEST_ASSERT_EQUAL(theme::BG, g.at(20, row).bg);
-  TEST_ASSERT_TRUE(parseModels("#M1|id=89abcdef|state=\n", few));
+  TEST_ASSERT_TRUE(parseModelsPage("#M1|id=89abcdef|state=\n", few));
   pages::models(g, few, "x");
   TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "no models"));
 }
