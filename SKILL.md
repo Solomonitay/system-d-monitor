@@ -39,7 +39,7 @@ name `HOSTNAME` (`system-d-monitor`; 1–31 letters, digits or hyphens, no
 hyphen at either end, or the build fails), serial log `SERIAL_LOG` (0 =
 silent, the default; 1 = for troubleshooting), clock sync `NTP_SERVERS`
 (`pool.ntp.org`, `time.cloudflare.com`; a local NTP server if the network
-has no internet) every `NTP_SYNC_H` hours (12). Refresh,
+has no internet) every `NTP_SYNC_H` hours (1). Refresh,
 brightness and theme can also be changed later on the board's Settings screen.
 
 ## 2. Check the servers from this computer

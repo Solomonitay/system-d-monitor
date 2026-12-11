@@ -83,7 +83,7 @@ static_assert(NIGHT_PCT >= 1 && NIGHT_PCT <= 100, "NIGHT_PCT: 1 to 100");
 #define NTP_SERVERS {"pool.ntp.org", "time.cloudflare.com"}  // tried in turn; names or IPs
 #endif
 #ifndef NTP_SYNC_H
-#define NTP_SYNC_H 12  // re-sync every N hours
+#define NTP_SYNC_H 1  // re-sync every N hours
 #endif
 static const char* const kNtpServers[] = NTP_SERVERS;
 constexpr int kNtpServerCount = sizeof kNtpServers / sizeof kNtpServers[0];

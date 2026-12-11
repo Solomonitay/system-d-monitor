@@ -1,5 +1,11 @@
 # Changelog
 
+**Unreleased (local additions) - 2026-12-11**
+
+- Clock sync every hour by default (`NTP_SYNC_H 1`, was 12)
+- When the agents bridge refuses a request as "clock off", the screen asks for an NTP sync at once (at most once a minute, still sent in the gap after a poll) and shows how far its clock is from the bridge's (`bridge: clock off +42s`)
+- If that NTP query gets no answer, the clock is set from the bridge's own time, taken only from a reply whose MAC verifies
+
 **v0.1.8 - 2026-11-15**
 
 - Clock sync never overlaps a metrics request: the NTP query is sent in the gap after a poll

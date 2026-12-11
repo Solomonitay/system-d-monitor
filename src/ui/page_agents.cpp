@@ -528,6 +528,30 @@ void agentsTapStatus(int status, bool complete, const char* body, char* out, siz
   else snprintf(out, len, "%s", reason[0] ? reason : "tap failed");
 }
 
+bool agentsClockOff(const char* body, bool verified, uint32_t my_ts, char* out, size_t len, int32_t* offset) {
+  if (strncmp(body, "clock off", 9) != 0) return false;
+  const char* p = body + 9;  // nothing, or " " and ten digits (unix seconds)
+  size_t n = strlen(p);
+  while (n && (p[n - 1] == '\n' || p[n - 1] == '\r' || p[n - 1] == ' ')) n--;
+  if (n && p[0] != ' ') return false;  // "clock offset": another word
+  bool timed = verified && n == 11;
+  int64_t bridge = 0;  // 64 bits: ten digits can pass 2^32, and must not wrap into a small offset
+  for (size_t i = 1; timed && i < n; i++) {
+    timed = p[i] >= '0' && p[i] <= '9';
+    bridge = bridge * 10 + (p[i] - '0');
+  }
+  const int64_t d = (int64_t)my_ts - bridge;
+  timed = timed && d >= -99999 && d <= 99999;  // further off is not a drifting clock, and would not fit the line
+  *offset = timed ? (int32_t)d : 0;
+  if (timed) snprintf(out, len, "clock off %+ds", (int)d);
+  else snprintf(out, len, "clock off");
+  return true;
+}
+
+bool clockFallback(bool ntp_failed_since_request, bool verified, int32_t offset) {
+  return ntp_failed_since_request && verified && (offset > AGENTS_CLOCK_WINDOW_S || offset < -AGENTS_CLOCK_WINDOW_S);
+}
+
 void agentsExpireResult(AgentsView& v, uint32_t now_ms) {
   if (v.health[0] && v.status_ms && now_ms - v.status_ms > AGENTS_RESULT_MS) v.status[0] = '\0';
 }

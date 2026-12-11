@@ -114,6 +114,24 @@ http::Result fetch(const char* path, Body& body, bool error_body = false, uint32
     // Any verified status proves Wi-Fi, clock and key; replyTrusted lets a 403 through only with no MAC (anyone could send it).
     g_proven = true;
   }
+  // A "clock off" refusal: the status lines show how far this clock is from the bridge's. A verified one also asks
+  // for an NTP sync now (wifi.cpp, at most once a minute; the poller sends it in its next gap), and if the query
+  // asked for after an earlier refusal got no answer, the bridge's own time becomes the clock. Its MAC covers this
+  // request's signature, so an old refusal cannot be replayed to set the clock; one without a MAC, which anyone on
+  // the Wi-Fi could send, changes nothing but the words.
+  char text[24];
+  int32_t offset = 0;
+  if (r.err == http::Err::STATUS && r.status == 403 && agentsClockOff(body.data, r.mac[0], ts, text, sizeof text, &offset)) {
+    snprintf(body.data, sizeof body.data, "%s", text);
+    body.len = strlen(body.data);
+    bool set = false;
+    if (r.mac[0]) {
+      net::requestTimeSync();
+      set = clockFallback(net::timeSyncFailed(), true, offset);
+      if (set) net::setTimeFromBridge(ts - (uint32_t)offset);
+    }
+    LOGF("[agents] %s%s\n", body.data, set ? ": clock set from the bridge" : "");
+  }
   return r;
 }
 
@@ -216,9 +234,11 @@ void pollAgents(Body& body, AgentsView& parsed, int& need) {
     need = now;
   } else {
     LOGF("[agents] poll failed: err %d status %d\n", (int)r.err, r.status);
+    char clock_off[sizeof "bridge: clock off +99999s"];  // the refusal as fetch() worded it, offset included
+    snprintf(clock_off, sizeof clock_off, "bridge: %.17s", body.data);  // 17: "clock off +99999s"
     setStatus(strcmp(body.data, "no clock") == 0 ? "waiting for clock"
               : strcmp(body.data, "bad reply") == 0 ? "bad reply"
-              : r.status == 403 ? (strncmp(body.data, "clock", 5) == 0 ? "bridge: clock off" : "bridge: wrong token")
+              : r.status == 403 ? (strncmp(body.data, "clock", 5) == 0 ? clock_off : "bridge: wrong token")
               : r.status == 503 ? "bridge: orca down" : "bridge unreachable");
   }
 }
