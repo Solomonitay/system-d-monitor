@@ -33,8 +33,8 @@ struct KeysView {
 bool parseKeys(const char* body, KeysView& v);
 // No page: v shows `msg` and no buttons (and changed_ms is yours to set).
 void keysClear(KeysView& v, const char* msg);
-// A failed /keys: the bridge's short printable reason ("laptop unseen"), else "keys unavailable".
-void keysError(int status, const char* body, char* out, size_t len);
+// A failed /keys: the bridge's short printable reason ("laptop unseen"), else `fallback`.
+void keysError(int status, const char* body, char* out, size_t len, const char* fallback = "keys unavailable");
 // A tap this soon after the page changed is ignored.
 bool keysTapGuard(uint32_t now_ms, uint32_t changed_ms);
 void keysExpireResult(KeysView& v, uint32_t now_ms);  // a tap result older than AGENTS_RESULT_MS goes
@@ -58,6 +58,9 @@ bool keysArmed(const KeysArm& arm, uint32_t now_ms);
 bool keysArmLive(const KeysView& v, const KeysArm& arm, uint32_t now_ms);
 // HOLD: nothing to send. SEND: send button hit.index. Every call disarms; a first tap on a C button arms.
 AgentsTap keysConfirm(const KeysView& v, const KeysHit& h, uint32_t now_ms, KeysArm& arm);
+// The two-tap core, shared with the MODELS page: a tap on button `index` of page `id`. tappable: it is a button
+// at all; confirm: it takes two taps.
+AgentsTap armTap(bool tappable, bool confirm, int index, const char* id, uint32_t now_ms, KeysArm& arm);
 void keysArmStatus(const KeysView& v, const KeysArm& arm, char* out, size_t len);  // "tap again: <label>"
 
 namespace pages {
