@@ -31,7 +31,8 @@ struct ModelsView {
 
 // "#M1|id=8HEX|state=TEXT" (TEXT 0-46 printable characters) then at most 40 lines "n|label|state|flags|note":
 // n counts 1.., label 1-30 printable, state 1-10 of a-z and space, flags "", "C" or "CF", note 0-46 printable;
-// no field holds a bar. False, with v untouched, for anything else. An empty list sets msg to "no models".
+// no field holds a bar. Blank lines between rows are skipped, and a line may end in CR LF. False, with v untouched,
+// for anything else. An empty list sets msg to "no models".
 // Not reentrant (its scratch view is static, to stay off the caller's stack): one task calls it.
 // (Not parseModels: that is metrics/server_info.h's parser for a metrics server's /v1/models.)
 bool parseModelsPage(const char* body, ModelsView& v);

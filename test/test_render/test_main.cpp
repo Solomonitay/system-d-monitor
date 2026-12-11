@@ -2034,7 +2034,8 @@ static void test_models_parse() {
       H "1||idle|C|\n",                                        // empty label
       H "1|A|B|idle|C|\n",                                     // a bar in the label
       H "1|1234567890123456789012345678901|idle|C|\n",         // label over 30
-      H "1|A|\x7f|idle||\n",
+      H "1|A\x7f|idle||\n",                                    // DEL
+      H "1|caf\xc3\xa9|idle||\n",                               // ASCII only
       H "1|A\x1b[31m|idle||\n",                                // not printable
       H "1|A||C|\n",                                           // empty state
       H "1|A|loading   x||\n",                                 // state over 10

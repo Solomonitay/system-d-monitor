@@ -153,7 +153,7 @@ void pages::models(Grid& g, const ModelsView& v, const char* clock) {
   g.text(1, STATUS_ROW, v.status, v.prompt ? theme::VALUE : theme::DIM, ATTR_NONE, GRID_COLS - 1);
   g.text(1, FOOT_ROW + 1, "\xE2\x89\xA1", theme::TITLE, ATTR_BOLD);  // settings corner
   if (v.n > MODELS_PER_PAGE) {
-    char line[8];
+    char line[16];  // "8/8" at most; sized for two ints so the compiler sees it fits
     snprintf(line, sizeof line, "%d/%d", page + 1, (v.n + MODELS_PER_PAGE - 1) / MODELS_PER_PAGE);
     g.text(PAGER_COL + ARROW_W / 2, FOOT_ROW, "<", theme::TITLE, ATTR_BOLD);
     g.text(PAGER_COL + PAGER_W / 2 - (int)strlen(line) / 2, FOOT_ROW, line, theme::TITLE, ATTR_BOLD);
