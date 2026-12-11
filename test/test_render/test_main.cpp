@@ -1735,6 +1735,75 @@ void test_agents_cut_label_and_retry() {
   TEST_ASSERT_EQUAL(AgentsHit::NONE, hitAt(t, 20, 7).kind);
 }
 
+// A "clock off" refusal: the bridge (when its reply is MAC-verified) says its own time, and the screen shows
+// how far its clock is from it.
+static void test_agents_clock_off() {
+  const uint32_t bridge = 1796955596u;
+  char out[24] = "untouched";
+  int32_t off = 7;
+  TEST_ASSERT_TRUE(agentsClockOff("clock off 1796955596", true, bridge + 42, out, sizeof out, &off));  // the screen is ahead
+  TEST_ASSERT_EQUAL_STRING("clock off +42s", out);
+  TEST_ASSERT_EQUAL(42, off);
+  TEST_ASSERT_TRUE(agentsClockOff("clock off 1796955596\n", true, bridge - 42, out, sizeof out, &off));  // behind; a newline is fine
+  TEST_ASSERT_EQUAL_STRING("clock off -42s", out);
+  TEST_ASSERT_EQUAL(-42, off);
+  TEST_ASSERT_TRUE(agentsClockOff("clock off 1796955596\r\n", true, bridge + 99999, out, sizeof out, &off));
+  TEST_ASSERT_EQUAL_STRING("clock off +99999s", out);
+  TEST_ASSERT_EQUAL(99999, off);
+  TEST_ASSERT_TRUE(agentsClockOff("clock off 1796955596", true, bridge - 99999, out, sizeof out, &off));
+  TEST_ASSERT_EQUAL_STRING("clock off -99999s", out);
+  TEST_ASSERT_EQUAL(-99999, off);
+  // No offset (0): an older bridge that says no time, a reply without a valid MAC whatever number follows,
+  // a number that is not ten digits, or an offset too far to be a drifting clock.
+  struct { const char* body; bool verified; uint32_t my_ts; } plain[] = {
+      {"clock off", true, bridge + 42},
+      {"clock off\n", true, bridge + 42},
+      {"clock off 1796955596", false, bridge + 42},
+      {"clock off 12x", true, bridge + 42},
+      {"clock off 179695559", true, bridge + 42},          // 9 digits
+      {"clock off 1796955596123", true, bridge + 42},      // 13 digits
+      {"clock off 1796955596 x", true, bridge + 42},
+      {"clock off  1796955596", true, bridge + 42},
+      {"clock off -796955596", true, bridge + 42},
+      {"clock off 9999999999", true, UINT32_MAX},          // past 32 bits: not wrapped into a small offset
+      {"clock off 1796955596", true, bridge + 100000},
+      {"clock off 1796955596", true, bridge - 100000},
+      {"clock off 1796955596", true, 0},
+  };
+  for (const auto& c : plain) {
+    off = 7;
+    TEST_ASSERT_TRUE_MESSAGE(agentsClockOff(c.body, c.verified, c.my_ts, out, sizeof out, &off), c.body);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("clock off", out, c.body);
+    TEST_ASSERT_EQUAL_MESSAGE(0, off, c.body);
+  }
+  // Any other refusal is not this one: nothing is written.
+  snprintf(out, sizeof out, "untouched");
+  off = 7;
+  for (const char* b : {"forbidden", "replayed", "", "clock", "clock offset", "the clock off 1796955596"}) {
+    TEST_ASSERT_FALSE_MESSAGE(agentsClockOff(b, true, bridge + 42, out, sizeof out, &off), b);
+    TEST_ASSERT_EQUAL_STRING("untouched", out);
+    TEST_ASSERT_EQUAL(7, off);
+  }
+  // Every page shows the rewritten text as it is: a tap result, the keypad and the models page.
+  char shown[48];
+  agentsTapStatus(403, true, "clock off +42s", shown, sizeof shown);
+  TEST_ASSERT_EQUAL_STRING("clock off +42s", shown);
+  keysError(403, "clock off -99999s", shown, 40, "models unavailable");
+  TEST_ASSERT_EQUAL_STRING("clock off -99999s", shown);
+  // The bridge's time is used only when the NTP query asked for since the refusal failed, the reply was
+  // verified, and the clock really is outside the bridge's 30 s window.
+  TEST_ASSERT_TRUE(clockFallback(true, true, 42));
+  TEST_ASSERT_TRUE(clockFallback(true, true, -42));
+  TEST_ASSERT_TRUE(clockFallback(true, true, 31));
+  TEST_ASSERT_TRUE(clockFallback(true, true, -31));
+  TEST_ASSERT_FALSE(clockFallback(false, true, 42));  // NTP not tried yet, or it answered
+  TEST_ASSERT_FALSE(clockFallback(true, false, 42));
+  TEST_ASSERT_FALSE(clockFallback(true, true, 30));
+  TEST_ASSERT_FALSE(clockFallback(true, true, -30));
+  TEST_ASSERT_FALSE(clockFallback(true, true, 0));    // no offset known
+  TEST_ASSERT_TRUE(clockFallback(true, true, INT32_MIN));  // no overflow taking its size (agentsClockOff never gives one past 99999)
+}
+
 static const char* KEYS_BODY =
     "#K1|app=Spotify|id=0123abcd|info=Artist - Song [playing]\n1|Prev|\n2|Play/Pause|\n3|Next|\n4|Vol -|\n5|Vol +|\n6|Quit|C\n";
 
@@ -2324,6 +2393,7 @@ int main() {
   RUN_TEST(test_agents_cut_label_and_retry);
   RUN_TEST(test_agents_long_labels);
   RUN_TEST(test_agents_reply_flag_and_two_taps);
+  RUN_TEST(test_agents_clock_off);
   RUN_TEST(test_keys_parse);
   RUN_TEST(test_keys_hit_confirm_guard);
   RUN_TEST(test_keys_page);
