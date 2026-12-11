@@ -703,6 +703,8 @@ void test_agents_alert() {
   TEST_ASSERT_FALSE(agentsJump(P::AGENTS, 3600000));    // already there
   TEST_ASSERT_TRUE(agentsJump(P::KEYS, AGENTS_ALERT_QUIET_MS));  // the keypad gives way to an alert like a metrics page
   TEST_ASSERT_FALSE(agentsJump(P::KEYS, AGENTS_ALERT_QUIET_MS - 1));
+  TEST_ASSERT_TRUE(agentsJump(P::MODELS, AGENTS_ALERT_QUIET_MS));  // and so does the models page
+  TEST_ASSERT_FALSE(agentsJump(P::MODELS, AGENTS_ALERT_QUIET_MS - 1));
 
   // A queued tap is sent for 5 s, then dropped; the age survives millis() wrapping.
   TEST_ASSERT_TRUE(agentsTapFresh(1000, 1000));

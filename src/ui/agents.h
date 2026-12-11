@@ -129,7 +129,7 @@ int agentsNeed(const AgentsView& v);  // how many are B or Q (all pages): waitin
 // Should this poll alert? prev_need is the count at the previous successful
 // poll, or -1 before the first one (which only sets the baseline).
 bool agentsAlert(int prev_need, int need);
-// An alert shows the grid only from a metrics page or the keypad the user is not busy with
+// An alert shows the grid only from a metrics page, the keypad or the models page the user is not busy with
 // (no touch for QUIET); otherwise, and always from settings, it only pulses.
 constexpr uint32_t AGENTS_ALERT_QUIET_MS = 10000;
 bool agentsJump(pages::Page page, uint32_t since_touch_ms);
