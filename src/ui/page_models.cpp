@@ -6,15 +6,24 @@
 
 namespace {
 
-// Rows: five a page, each 46 x 2 cells with a 1-row gap, from col 1, row 2 (rows 2-3 ... 14-15). The first line
-// is the label and, right-aligned, the state; the second is the note. Row 1 is the Spark's state, row 17 the
-// tap result, rows 18-19 the navigation and the settings corner, as on the keypad.
-constexpr int FIRST_COL = 1, FIRST_ROW = 2, ROW_W = GRID_COLS - 2, ROW_H = 2, ROW_STEP = ROW_H + 1;
-constexpr int STATE_ROW = 1, STATUS_ROW = 17, FOOT_ROW = GRID_ROWS - 2, MSG_ROW = 8;
+// Layout (48 x 20):
+//   row 0:     title "MODELS" + clock
+//   row 1:     Spark serving/switching/idle/down banner
+//   row 2:     active agents strip ("Agents  ●codex · !claude")
+//   row 3:     divider rule with loaded / need-you summary
+//   rows 4-14: four model cards, each 46 x 2 cells with a 1-row gap (rows 4-5, 7-8, 10-11, 13-14)
+//   row 17:    tap status or two-tap confirmation prompt
+//   rows 18-19: footer (need-you / model count, settings corner, pager or "tap: next")
+constexpr int STATE_ROW = 1, AGENTS_ROW = 2, RULE_ROW = 3;
+constexpr int FIRST_COL = 1, FIRST_ROW = 4, ROW_W = GRID_COLS - 2, ROW_H = 2, ROW_STEP = ROW_H + 1;
+constexpr int TEXT_COL = FIRST_COL + 2;              // icon at col 1, space at col 2, label/note from col 3
+constexpr int NOTE_MAX_COLS = FIRST_COL + ROW_W - TEXT_COL;  // 44 cols inside right margin
+constexpr int STATUS_ROW = 17, FOOT_ROW = GRID_ROWS - 2, MSG_ROW = 9;
 // Pager (only with more than one page): the agents grid's (page_agents.cpp), cols 27-47 in thirds of 7.
 constexpr int PAGER_COL = 27, ARROW_W = 7, PAGER_W = 3 * ARROW_W;
-static_assert(sizeof(ModelsView::label[0]) - 1 + 1 + sizeof(ModelsView::st[0]) - 1 <= ROW_W, "label, a space and state fit a row");
-static_assert(sizeof(ModelsView::note[0]) - 1 <= ROW_W && sizeof(ModelsView::state) - 1 <= ROW_W, "a note and the state line fit");
+static_assert(TEXT_COL + sizeof(ModelsView::label[0]) - 1 + 1 + sizeof(ModelsView::st[0]) - 1 + 2 <= FIRST_COL + ROW_W,
+              "icon, label, a space and state pill fit a row");
+static_assert(sizeof(ModelsView::state) - 1 <= ROW_W, "the state line fits");
 
 // A field: printable ASCII without the bar that separates fields.
 bool field(const char* s, size_t n) {
@@ -25,6 +34,120 @@ bool field(const char* s, size_t n) {
 
 // Line [p, end) without a trailing CR.
 size_t lineLen(const char* p, const char* end) { return end > p && end[-1] == '\r' ? (size_t)(end - p - 1) : (size_t)(end - p); }
+
+bool isServing(const char* st) { return strcmp(st, "serving") == 0; }
+bool isLoaded(const char* st) { return strcmp(st, "loaded") == 0; }
+bool isTransitioning(const char* st) { return strncmp(st, "loading", 7) == 0 || strncmp(st, "switching", 9) == 0; }
+bool isErrorText(const char* s) {
+  return strstr(s, "down") || strstr(s, "error") || strstr(s, "fail") || strstr(s, "unavailable") ||
+         strstr(s, "clock off") || strstr(s, "wrong token") || strstr(s, "expired");
+}
+
+void drawPill(Grid& g, int col, int row, const char* text, uint8_t bg) {
+  char pill[16];
+  snprintf(pill, sizeof pill, " %s ", text);
+  const int end = g.text(col, row, pill, theme::BG, ATTR_BOLD);
+  g.shade(col, row, end - col, bg);
+}
+
+void drawPillRight(Grid& g, int end_col, int row, const char* text, uint8_t bg) {
+  char pill[16];
+  snprintf(pill, sizeof pill, " %s ", text);
+  const int at = g.textRight(end_col, row, pill, theme::BG, ATTR_BOLD);
+  g.shade(at, row, end_col - at, bg);
+}
+
+void drawClippedNote(Grid& g, int col, int row, const char* note, uint8_t fg) {
+  const size_t n = strlen(note);
+  if ((int)n <= NOTE_MAX_COLS) {
+    g.text(col, row, note, fg);
+    return;
+  }
+  char cut[NOTE_MAX_COLS + 4];
+  snprintf(cut, sizeof cut, "%.*s\xE2\x80\xA6", NOTE_MAX_COLS - 1, note);  // …
+  g.text(col, row, cut, fg);
+}
+
+void drawStateBanner(Grid& g, const ModelsView& v) {
+  if (!v.state[0]) {
+    if (v.n > 0) g.text(FIRST_COL, STATE_ROW, "no data", theme::DIM);
+    return;
+  }
+  if (strncmp(v.state, "serving ", 8) == 0) {
+    drawPill(g, FIRST_COL, STATE_ROW, "SERVING", theme::STATE_OK);
+    g.text(FIRST_COL + 10, STATE_ROW, v.state + 8, theme::TITLE, ATTR_BOLD, GRID_COLS - 1);
+  } else if (strncmp(v.state, "switching ", 10) == 0) {
+    drawPill(g, FIRST_COL, STATE_ROW, "SWITCH", theme::STATE_WAIT);
+    g.text(FIRST_COL + 9, STATE_ROW, v.state + 10, theme::STATE_WAIT, ATTR_BOLD, GRID_COLS - 1);
+  } else if (strncmp(v.state, "loading ", 8) == 0) {
+    drawPill(g, FIRST_COL, STATE_ROW, "LOADING", theme::STATE_WAIT);
+    g.text(FIRST_COL + 10, STATE_ROW, v.state + 8, theme::STATE_WAIT, ATTR_BOLD, GRID_COLS - 1);
+  } else if (strncmp(v.state, "no model", 8) == 0) {
+    drawPill(g, FIRST_COL, STATE_ROW, "IDLE", theme::DIM);
+    g.text(FIRST_COL + 7, STATE_ROW, v.state, theme::DIM, ATTR_NONE, GRID_COLS - 1);
+  } else if (isErrorText(v.state)) {
+    drawPill(g, FIRST_COL, STATE_ROW, "DOWN", theme::STATE_BAD);
+    g.text(FIRST_COL + 7, STATE_ROW, v.state, theme::STATE_BAD, ATTR_BOLD, GRID_COLS - 1);
+  } else {
+    g.text(FIRST_COL, STATE_ROW, v.state, theme::VALUE, ATTR_BOLD, GRID_COLS - 1);
+  }
+}
+
+void drawActiveAgents(Grid& g, const ModelsView& v) {
+  int col = g.text(FIRST_COL, AGENTS_ROW, "Agents ", theme::LABEL);
+  if (!v.agents_known) {
+    g.text(col + 1, AGENTS_ROW, "no data", theme::DIM);
+    return;
+  }
+  if (v.agents_active == 0) {
+    g.text(col + 1, AGENTS_ROW, "none active", theme::DIM);
+    return;
+  }
+  col++;  // one space after "Agents "
+  int drawn = 0;
+  for (int i = 0; i < v.agents_shown; i++) {
+    const ModelsAgent& a = v.active[i];
+    const int rem_after = (int)v.agents_active - (drawn + 1);
+    int tail = 0;
+    if (rem_after > 0) {
+      char buf[10];
+      tail = snprintf(buf, sizeof buf, " +%d", rem_after);
+    }
+    const int sep = drawn > 0 ? 3 : 0;  // " · "
+    const int item = 1 + (int)strlen(a.name);
+    if (drawn > 0 && col + sep + item + tail > GRID_COLS - 1) break;
+    if (drawn > 0) col = g.text(col, AGENTS_ROW, " \xC2\xB7 ", theme::DIM);
+    const char* glyph = a.state == 'B' ? "!" : a.state == 'Q' ? "?" : "\xE2\x97\x8F";  // ●
+    const uint8_t g_role = a.state == 'B' ? theme::STATE_BAD : a.state == 'Q' ? theme::STATE_WAIT : theme::STATE_OK;
+    const uint8_t n_role = a.state == 'B' ? theme::STATE_BAD : a.state == 'Q' ? theme::STATE_WAIT : theme::VALUE;
+    col = g.text(col, AGENTS_ROW, glyph, g_role, ATTR_BOLD, GRID_COLS - 1 - tail);
+    col = g.text(col, AGENTS_ROW, a.name, n_role, ATTR_BOLD, GRID_COLS - 1 - tail);
+    drawn++;
+  }
+  if ((int)v.agents_active > drawn) {
+    char more[12];
+    snprintf(more, sizeof more, " +%u", (unsigned)(v.agents_active - drawn));
+    g.text(col, AGENTS_ROW, more, theme::DIM, ATTR_NONE, GRID_COLS - 1);
+  }
+}
+
+void drawRule(Grid& g, const ModelsView& v) {
+  g.fill(FIRST_COL, RULE_ROW, ROW_W, 0x2500, theme::BORDER);
+  int loaded = 0;
+  for (int i = 0; i < v.n; i++)
+    if (isServing(v.st[i]) || isLoaded(v.st[i])) loaded++;
+  int end = GRID_COLS - 2;  // leave one ─ at the right end, matching page_agents detail
+  if (v.agents_known && v.agents_working > 0) {
+    char wk[20];
+    snprintf(wk, sizeof wk, " %u working ", (unsigned)v.agents_working);
+    end = g.textRight(end, RULE_ROW, wk, theme::DECODE, ATTR_BOLD) - 1;
+  }
+  if (loaded > 0) {
+    char ld[20];
+    snprintf(ld, sizeof ld, " %d loaded ", loaded);
+    g.textRight(end, RULE_ROW, ld, theme::STATE_OK, ATTR_BOLD);
+  }
+}
 
 }  // namespace
 
@@ -93,11 +216,46 @@ bool parseModelsPage(const char* body, ModelsView& v) {
 void modelsClear(ModelsView& v, const char* msg) {
   v.id[0] = v.state[0] = '\0';
   v.n = 0;
+  v.armed = -1;
   snprintf(v.msg, sizeof v.msg, "%s", msg);
 }
 
 void modelsExpireResult(ModelsView& v, uint32_t now_ms) {
   if (v.status_ms && now_ms - v.status_ms > AGENTS_RESULT_MS) v.status[0] = '\0';
+}
+
+void modelsSetAgents(ModelsView& dst, const AgentsView& src, bool known) {
+  dst.agents_known = known;
+  dst.agents_active = dst.agents_working = dst.agents_need = dst.agents_shown = 0;
+  if (!known) return;
+  int active = 0, working = 0, seen_need = 0;
+  for (const char want : {'W', 'B', 'Q'}) {
+    for (int i = 0; i < src.n; i++) {
+      if (src.a[i].state != want) continue;
+      active++;
+      if (want == 'W') working++;
+      else seen_need++;
+      if (dst.agents_shown < MODELS_AGENTS_MAX) {
+        ModelsAgent& a = dst.active[dst.agents_shown++];
+        snprintf(a.name, sizeof a.name, "%s", src.a[i].name);
+        a.state = want;
+        a.remote = src.a[i].remote;
+      }
+    }
+  }
+  // Meta `need` spans all pages; include any B/Q agents beyond page 0 so "+N" reflects them.
+  const int meta_need = src.need > 0 ? src.need : 0;
+  if (meta_need > seen_need) active += meta_need - seen_need;
+  dst.agents_active = (uint8_t)(active > 255 ? 255 : active);
+  dst.agents_working = (uint8_t)(working > 255 ? 255 : working);
+  dst.agents_need = (uint8_t)(meta_need > 255 ? 255 : meta_need);
+}
+
+AgentsPoll agentsNextPoll(bool keys_on, bool models_on, bool fresh_entry, uint32_t since_agents_ms,
+                          uint32_t agents_every_ms) {
+  if (models_on && (fresh_entry || since_agents_ms < agents_every_ms)) return AgentsPoll::MODELS;
+  if (keys_on && (fresh_entry || since_agents_ms < agents_every_ms)) return AgentsPoll::KEYS;
+  return AgentsPoll::AGENTS;
 }
 
 int modelsPage(int page, int n, int dir) {
@@ -137,23 +295,83 @@ void modelsArmStatus(const ModelsView& v, const KeysArm& arm, char* out, size_t 
 
 void pages::models(Grid& g, const ModelsView& v, const char* clock) {
   g.clear();
-  g.text(1, 0, "MODELS", theme::TITLE, ATTR_BOLD);
+  g.text(FIRST_COL, 0, "MODELS", theme::TITLE, ATTR_BOLD);
   g.textRight(GRID_COLS - 1, 0, clock, theme::DIM);
-  g.text(1, STATE_ROW, v.state, theme::VALUE, ATTR_NONE, GRID_COLS - 1);
+  drawStateBanner(g, v);
+  drawActiveAgents(g, v);
+  drawRule(g, v);
+
   const int page = modelsPage(v.page, v.n, 0);
-  if (v.n == 0) g.text(2, MSG_ROW, v.msg, theme::DIM);
-  for (int i = page * MODELS_PER_PAGE, row = FIRST_ROW; i < v.n && i < (page + 1) * MODELS_PER_PAGE; i++, row += ROW_STEP) {
-    g.text(FIRST_COL, row, v.label[i], theme::BG, ATTR_BOLD);
-    g.textRight(FIRST_COL + ROW_W, row, v.st[i], theme::BG);
-    g.text(FIRST_COL, row + 1, v.note[i], theme::BG);
-    // The shade says what a tap does: a load (orange when it is a force), nothing (dim), nothing as it is serving (green).
-    const uint8_t bg = v.act[i] ? (v.force[i] ? theme::STATE_WAIT : theme::VALUE) : strcmp(v.st[i], "serving") == 0 ? theme::STATE_OK : theme::DIM;
-    for (int r = 0; r < ROW_H; r++) g.shade(FIRST_COL, row + r, ROW_W, bg);
+  if (v.n == 0) {
+    const int len = (int)strlen(v.msg);
+    const int col = len < GRID_COLS ? (GRID_COLS - len) / 2 : 1;
+    const bool err = isErrorText(v.msg);
+    g.text(col, MSG_ROW, v.msg, err ? theme::STATE_BAD : theme::DIM, err ? ATTR_BOLD : ATTR_NONE, GRID_COLS - 1);
   }
-  g.text(1, STATUS_ROW, v.status, v.prompt ? theme::VALUE : theme::DIM, ATTR_NONE, GRID_COLS - 1);
-  g.text(1, FOOT_ROW + 1, "\xE2\x89\xA1", theme::TITLE, ATTR_BOLD);  // settings corner
+  for (int i = page * MODELS_PER_PAGE, row = FIRST_ROW; i < v.n && i < (page + 1) * MODELS_PER_PAGE; i++, row += ROW_STEP) {
+    const bool armed = v.armed == i && v.act[i];
+    const bool serving = isServing(v.st[i]);
+    const bool loaded = isLoaded(v.st[i]);
+    const bool moving = isTransitioning(v.st[i]);
+    if (armed) {
+      g.text(FIRST_COL, row, "\xE2\x96\xB6", theme::BG, ATTR_BOLD);  // ▶
+      g.text(TEXT_COL, row, v.label[i], theme::BG, ATTR_BOLD);
+      char st_pad[16];
+      snprintf(st_pad, sizeof st_pad, " %s ", v.st[i]);
+      g.textRight(FIRST_COL + ROW_W, row, st_pad, theme::BG, ATTR_BOLD);
+      drawClippedNote(g, TEXT_COL, row + 1, v.note[i], theme::BG);
+      const uint8_t bg = v.force[i] ? theme::STATE_WAIT : theme::VALUE;
+      for (int r = 0; r < ROW_H; r++) g.shade(FIRST_COL, row + r, ROW_W, bg);
+      continue;
+    }
+    // Unarmed card: clean dark background with status glyph, bold label, and coloured state pill.
+    const char* glyph = (serving || loaded || moving) ? "\xE2\x97\x8F" : v.act[i] ? "\xE2\x96\xB6" : "\xE2\x97\x8B";  // ● ▶ ○
+    const uint8_t g_role = (serving || loaded) ? theme::STATE_OK
+                           : moving ? theme::STATE_WAIT
+                           : v.act[i] ? (v.force[i] ? theme::STATE_WAIT : theme::DECODE)
+                           : theme::DIM;
+    g.text(FIRST_COL, row, glyph, g_role, ATTR_NONE);
+
+    const bool bright = serving || loaded || moving || v.act[i];
+    const uint8_t l_role = (serving || loaded || moving) ? theme::TITLE : v.act[i] ? theme::VALUE : theme::DIM;
+    g.text(TEXT_COL, row, v.label[i], l_role, bright ? ATTR_BOLD : ATTR_NONE);
+
+    if (serving || loaded) {
+      drawPillRight(g, FIRST_COL + ROW_W, row, v.st[i], theme::STATE_OK);
+    } else if (moving) {
+      drawPillRight(g, FIRST_COL + ROW_W, row, v.st[i], theme::STATE_WAIT);
+    } else if (v.act[i]) {
+      drawPillRight(g, FIRST_COL + ROW_W, row, v.st[i], v.force[i] ? theme::STATE_WAIT : theme::VALUE);
+    } else {
+      g.textRight(FIRST_COL + ROW_W, row, v.st[i], theme::DIM);
+    }
+
+    const uint8_t n_role = serving ? theme::VALUE : moving ? theme::STATE_WAIT : (loaded || v.act[i]) ? theme::LABEL : theme::DIM;
+    drawClippedNote(g, TEXT_COL, row + 1, v.note[i], n_role);
+  }
+
+  if (v.status[0]) {
+    if (v.prompt) {
+      const bool forced = strncmp(v.status, "FORCE:", 6) == 0;
+      g.text(FIRST_COL, STATUS_ROW, v.status, forced ? theme::STATE_WAIT : theme::TITLE, ATTR_BOLD, GRID_COLS - 1);
+    } else {
+      const bool err = isErrorText(v.status);
+      g.text(FIRST_COL, STATUS_ROW, v.status, err ? theme::STATE_BAD : theme::LABEL, err ? ATTR_BOLD : ATTR_NONE, GRID_COLS - 1);
+    }
+  }
+
+  if (v.agents_need > 0) {
+    char need[20];
+    snprintf(need, sizeof need, "%u need you", (unsigned)v.agents_need);
+    g.text(FIRST_COL, FOOT_ROW, need, theme::STATE_BAD, ATTR_BOLD);
+  } else if (v.n > 0) {
+    char cnt[16];
+    snprintf(cnt, sizeof cnt, "%u model%s", (unsigned)v.n, v.n == 1 ? "" : "s");
+    g.text(FIRST_COL, FOOT_ROW, cnt, theme::DIM);
+  }
+  g.text(FIRST_COL, FOOT_ROW + 1, "\xE2\x89\xA1", theme::TITLE, ATTR_BOLD);  // settings corner
   if (v.n > MODELS_PER_PAGE) {
-    char line[16];  // "8/8" at most; sized for two ints so the compiler sees it fits
+    char line[16];  // "10/10" at most; sized for two ints so the compiler sees it fits
     snprintf(line, sizeof line, "%d/%d", page + 1, (v.n + MODELS_PER_PAGE - 1) / MODELS_PER_PAGE);
     g.text(PAGER_COL + ARROW_W / 2, FOOT_ROW, "<", theme::TITLE, ATTR_BOLD);
     g.text(PAGER_COL + PAGER_W / 2 - (int)strlen(line) / 2, FOOT_ROW, line, theme::TITLE, ATTR_BOLD);

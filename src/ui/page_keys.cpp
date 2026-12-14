@@ -86,8 +86,11 @@ void keysClear(KeysView& v, const char* msg) {
   snprintf(v.msg, sizeof v.msg, "%s", msg);
 }
 
-void keysError(int status, const char* body, char* out, size_t len, const char* fallback) {
-  (void)status;
+void keysError(int status, const char* body, char* out, size_t len, const char* fallback, bool verified) {
+  if (status == 403 && !verified) {  // never show an unauthenticated 403 body from the LAN
+    snprintf(out, len, "bridge: wrong token");
+    return;
+  }
   size_t n = strlen(body);
   while (n && (body[n - 1] == '\n' || body[n - 1] == '\r' || body[n - 1] == ' ')) n--;
   if (n > 0 && n < len && n < sizeof(KeysView::msg) && printable(body, n)) snprintf(out, len, "%.*s", (int)n, body);

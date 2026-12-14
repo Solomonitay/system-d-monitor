@@ -33,8 +33,10 @@ struct KeysView {
 bool parseKeys(const char* body, KeysView& v);
 // No page: v shows `msg` and no buttons (and changed_ms is yours to set).
 void keysClear(KeysView& v, const char* msg);
-// A failed /keys: the bridge's short printable reason ("laptop unseen"), else `fallback`.
-void keysError(int status, const char* body, char* out, size_t len, const char* fallback = "keys unavailable");
+// A failed /keys or /models: the bridge's short printable reason ("laptop unseen"), else `fallback`.
+// An unsigned 403 (!verified) never shows its body and maps to "bridge: wrong token".
+void keysError(int status, const char* body, char* out, size_t len, const char* fallback = "keys unavailable",
+               bool verified = true);
 // A tap this soon after the page changed is ignored.
 bool keysTapGuard(uint32_t now_ms, uint32_t changed_ms);
 void keysExpireResult(KeysView& v, uint32_t now_ms);  // a tap result older than AGENTS_RESULT_MS goes

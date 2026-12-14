@@ -110,8 +110,9 @@ AgentsQueue agentsQueue(const AgentsView& v, const char* answered);
 enum class AgentsSlot : uint8_t { STORE, REJECT, DROP };
 AgentsSlot agentsSlot(bool pending, bool pending_show, bool show);
 // Status text for a tap's reply: the bridge's short printable body if it sent one, else fixed words.
-// status 0 = no reply; complete = the 200 body was read to the end.
-void agentsTapStatus(int status, bool complete, const char* body, char* out, size_t len);
+// status 0 = no reply; complete = the 200 body was read to the end; verified = reply carried a valid MAC
+// (an unsigned 403 never shows its body and always maps to "bridge: wrong token").
+void agentsTapStatus(int status, bool complete, const char* body, char* out, size_t len, bool verified = true);
 // A "clock off" refusal (a 403): the bridge tells a caller whose signature verified its own time ("clock off
 // 1796955596"; an older bridge says only "clock off"). True for one: out is "clock off +42s" and *offset is my_ts
 // (the time the request was signed with) minus the bridge's, in seconds, when that is known: the reply carried a

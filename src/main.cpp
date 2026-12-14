@@ -196,6 +196,7 @@ int models_page = 0;     // the page of the list the user chose
 void modelsRefresh() {
   agents::modelsSnapshot(models_view);
   models_view.page = modelsPage(models_page, models_view.n, 0);
+  if (models_view.n > 0) models_page = models_view.page;  // clamp so a later growth does not jump pages
 }
 int agents_frame = 0;  // creature animation step, bumped once a second by loop()
 uint8_t agents_filter = AGENTS_ALL;  // grid filter and page offset: what the poll asks for
@@ -264,6 +265,7 @@ void redraw() {
     modelsRefresh();
     modelsExpireResult(models_view, millis());
     models_view.prompt = modelsArmLive(models_view, models_arm, millis());
+    models_view.armed = models_view.prompt ? models_arm.index : -1;
     if (models_view.prompt) modelsArmStatus(models_view, models_arm, models_view.status, sizeof models_view.status);
     else models_arm = {};  // expired: or it would read as armed again when millis() wraps
     pages::models(grid, models_view, clock);
@@ -610,6 +612,9 @@ void onAgentsAlert(uint32_t now) {
 
 void sleepScreen() {
   asleep = true;
+  agents_arm = {};
+  keys_arm = {};
+  models_arm = {};
   agents::setPaused(true);
   backlight::set(backlight_duty = 0);
   LOGLN("screen -> off");
