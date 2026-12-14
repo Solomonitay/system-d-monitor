@@ -20,6 +20,7 @@ OUT = os.path.join(ROOT, "docs", "images")
 SHOTS = [  # (file, page, theme)
     ("overview.png", "overview", "elementarish"),
     ("graphs.png", "graphs", "elementarish"),
+    ("health.png", "health", "elementarish"),
     ("settings.png", "settings", "elementarish"),
 ]
 GALLERY = ("themes.png", "overview", ["SYSTEM-D", "nord", "gruvbox_dark", "tokyo-night", "dracula", "solarized_light"])

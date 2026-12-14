@@ -1,5 +1,12 @@
 # Changelog
 
+**Unreleased**
+
+- Optional per-server GPU & machine health monitoring via [`nv-monitor`](https://github.com/wentbackward/nv-monitor) Prometheus `/metrics` (`health_host`, `health_port`, optional Bearer `health_token` in `SERVERS`; empty = off, shows nothing)
+- Dedicated **Health** page (`Overview → Graphs → Health`) with 2× hero GPU temperature (°C) and GPU die power (`GPU W`), GPU utilization bar, hottest thermal zone (`Zone`, catching CPU hotspots on DGX Spark), ConnectX NIC temp, discrete VRAM or GB10 unified RAM, CPU, disk, optional throttle flag, and low-power + high-util + 0 tok/s `STUCK?` hint
+- Compact GPU health status notch on Overview's Throughput border when health is enabled, with configurable warning/critical thresholds (`HEALTH_*` in `config.h`)
+- Optional Bearer token header support in `http::get()` and `°` degree glyph in Terminus font
+
 **v0.1.8 - 2026-11-15**
 
 - Clock sync never overlaps a metrics request: the NTP query is sent in the gap after a poll

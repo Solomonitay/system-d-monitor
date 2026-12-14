@@ -37,7 +37,7 @@ bool readLine(WiFiClient& c, char* buf, size_t len, uint32_t deadline) {
 }  // namespace
 
 Result get(const char* host, uint16_t port, const char* path, Sink sink, void* ctx,
-           uint32_t connect_ms, uint32_t read_ms, bool error_body) {
+           uint32_t connect_ms, uint32_t read_ms, bool error_body, const char* bearer) {
   Result r;
   const uint32_t t0 = millis();
   IPAddress ip;
@@ -54,9 +54,15 @@ Result get(const char* host, uint16_t port, const char* path, Sink sink, void* c
     return r;
   }
   c.setNoDelay(true);
-  c.printf("GET %s HTTP/1.0\r\nHost: %s:%u\r\nUser-Agent: system-d-monitor\r\n"
-           "Accept: */*\r\nConnection: close\r\n\r\n",
-           path, host, (unsigned)port);
+  if (bearer && bearer[0]) {
+    c.printf("GET %s HTTP/1.0\r\nHost: %s:%u\r\nUser-Agent: system-d-monitor\r\n"
+             "Accept: */*\r\nAuthorization: Bearer %s\r\nConnection: close\r\n\r\n",
+             path, host, (unsigned)port, bearer);
+  } else {
+    c.printf("GET %s HTTP/1.0\r\nHost: %s:%u\r\nUser-Agent: system-d-monitor\r\n"
+             "Accept: */*\r\nConnection: close\r\n\r\n",
+             path, host, (unsigned)port);
+  }
 
   const uint32_t hard = t0 + MAX_TOTAL_MS;
   char line[256];

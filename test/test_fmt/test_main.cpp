@@ -94,6 +94,26 @@ static void test_sign() {
   TEST_ASSERT_EQUAL_STRING("/agents?o=0&f=all&ts=1&s=661b1a0bfb1f0afdb6b78ab6ec6f96bf", out);
 }
 
+static void test_health_formatters() {
+  constexpr float GiB = 1024.0f * 1024.0f * 1024.0f;
+  TEST_ASSERT_EQUAL_STRING("0", fmt::bytes(0));
+  TEST_ASSERT_EQUAL_STRING("512K", fmt::bytes(512.0f * 1024.0f));
+  TEST_ASSERT_EQUAL_STRING("256M", fmt::bytes(256.0f * 1024.0f * 1024.0f));
+  TEST_ASSERT_EQUAL_STRING("18.4G", fmt::bytes(18.4f * GiB));
+  TEST_ASSERT_EQUAL_STRING("128G", fmt::bytes(128.0f * GiB));
+  TEST_ASSERT_EQUAL_STRING("1.8T", fmt::bytes(1.8f * 1024.0f * GiB));
+  TEST_ASSERT_EQUAL_STRING("no data", fmt::bytes(NAN));
+
+  TEST_ASSERT_EQUAL_STRING("72\xC2\xB0" "C", fmt::temp(72.4f));
+  TEST_ASSERT_EQUAL_STRING("no data", fmt::temp(NAN));
+
+  TEST_ASSERT_EQUAL_STRING("<1m", fmt::uptime(42.0f));
+  TEST_ASSERT_EQUAL_STRING("15m", fmt::uptime(900.0f));
+  TEST_ASSERT_EQUAL_STRING("5h04m", fmt::uptime(5 * 3600.0f + 4 * 60.0f));
+  TEST_ASSERT_EQUAL_STRING("4d12h", fmt::uptime((4 * 24 + 12) * 3600.0f));
+  TEST_ASSERT_EQUAL_STRING("no data", fmt::uptime(NAN));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_speed);
@@ -101,5 +121,6 @@ int main() {
   RUN_TEST(test_short_pct_tokens);
   RUN_TEST(test_durations);
   RUN_TEST(test_sign);
+  RUN_TEST(test_health_formatters);
   return UNITY_END();
 }
