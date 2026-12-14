@@ -18,8 +18,8 @@ bool request(const char* key, const char* path, uint32_t ts, char* out, size_t l
 bool replyOk(const char* key, const char* sig, int status, const char* body, size_t n, const char* mac);
 
 // Whether a reply that carried a status may be believed: any status, 409 and 503 included, needs a valid MAC over
-// the whole body (n == bytes read). The one reply taken without a MAC is a 403 with no X-Mac at all (an old bridge, or
-// one that could not verify the request: "wrong token").
+// the whole body (n == bytes read). The one reply taken without a MAC is a 403 with no X-Mac at all (so the caller
+// can distinguish "bridge: wrong token" from "bad reply"); callers MUST discard the body when mac is empty.
 bool replyTrusted(const char* key, const char* sig, int status, const char* body, size_t n, size_t bytes, const char* mac);
 
 }  // namespace sign

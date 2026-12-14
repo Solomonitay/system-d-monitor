@@ -90,8 +90,10 @@ void tile(Grid& g, int col, int row, const Agent& a, int frame) {
       }
       g.put(col + (TILE_W - SPRITE_W / 2) / 2 + cx, row + cy, ch, colour, ATTR_SPRITE);
     }
+  if (a.state == 'B' && a.risky) g.text(col + 1, row, "!", theme::STATE_BAD, ATTR_BOLD);
   if (a.remote) g.text(col + TILE_W - 1, row, "L", theme::DIM);  // laptop; the sprite spans cols 3-8
-  centred(g, col, row + 2, a.name, theme::TITLE, ATTR_BOLD);
+  centred(g, col, row + 2, a.name, a.state == 'D' ? theme::LABEL : theme::TITLE,
+          a.state == 'D' ? ATTR_NONE : ATTR_BOLD);
   // The age rides in the label only when both fit; the state word matters more.
   char label[24], age[8];
   agentAge(a.age_s, age, sizeof age);
@@ -222,6 +224,10 @@ int wrapped(Grid& g, int row, int rows, const char* s, uint8_t fg) {
 // The text area (rows 2-12) and, with several pages, the pager (rows 13-14).
 void detailText(Grid& g, const AgentsView& v, const Agent& a) {
   if (!a.more) {  // fits: the task (label colour), then what it is doing or needs, no gap without a task
+    if (!a.task[0] && !a.text[0]) {
+      g.text(1, TEXT_ROW, "no data", theme::DIM);
+      return;
+    }
     const int used = wrapped(g, TEXT_ROW, 2, a.task, theme::LABEL);
     wrapped(g, TEXT_ROW + used, TEXT_ROWS - used, a.text, theme::VALUE);
     return;
@@ -244,20 +250,20 @@ void detailText(Grid& g, const AgentsView& v, const Agent& a) {
 }
 
 void detail(Grid& g, const AgentsView& v, const Agent& a) {
-  // Header: who it is, then the state as the same coloured label the grid uses.
-  const int col = g.text(1, 0, a.name, theme::TITLE, ATTR_BOLD);
-  g.text(col + 1, 0, a.type, theme::DIM);
+  // Header: draw state pill and age first so long names/types clip cleanly before them.
   char pill[14], age[8];
   snprintf(pill, sizeof pill, " %s ", stateLabel(a.state));
   const int at = g.textRight(GRID_COLS - 1, 0, pill, theme::BG, ATTR_BOLD);
   g.shade(at, 0, (int)strlen(pill), stateRole(a.state));
   agentAge(a.age_s, age, sizeof age);
-  g.textRight(at - 1, 0, age, theme::DIM);
+  const int age_at = g.textRight(at - 1, 0, age, theme::DIM);
+  const int col = g.text(1, 0, a.name, theme::TITLE, ATTR_BOLD, age_at - 1);
+  if (col + 1 < age_at - 1) g.text(col + 1, 0, a.type, theme::DIM, ATTR_NONE, age_at - 1);
   g.fill(1, 1, GRID_COLS - 2, 0x2500, theme::BORDER);
   if (a.use[0]) {  // inside the rule, a space either side
     char u[sizeof a.use + 2];
     snprintf(u, sizeof u, " %s ", a.use);
-    g.textRight(GRID_COLS - 2, 1, u, theme::DIM);
+    g.textRight(GRID_COLS - 2, 1, u, theme::LABEL);
   }
   detailText(g, v, a);
   Btn b[4];
@@ -269,7 +275,7 @@ void detail(Grid& g, const AgentsView& v, const Agent& a) {
   // The warning waits for a quiet status line: a tap result or the confirmation prompt matters more.
   if (a.risky && v.quiet) g.text(1, STATUS_ROW, "RISKY COMMAND: tap twice to approve", theme::STATE_BAD, ATTR_BOLD);
   else if (a.reply && v.quiet) g.text(1, STATUS_ROW, "tap a reply twice to send it", theme::DIM);
-  else g.text(1, STATUS_ROW, v.status, v.prompt ? theme::VALUE : theme::DIM, ATTR_NONE, GRID_COLS - 1);
+  else g.text(1, STATUS_ROW, v.status, v.prompt ? theme::VALUE : theme::DIM, v.prompt ? ATTR_BOLD : ATTR_NONE, GRID_COLS - 1);
   button(g, {1, BACK_ROW, GRID_COLS - 2, GRID_ROWS - BACK_ROW, "< BACK", nullptr, theme::DIM, true});
 }
 
@@ -514,7 +520,11 @@ AgentsSlot agentsSlot(bool pending, bool pending_show, bool show) {
   return show ? AgentsSlot::DROP : AgentsSlot::REJECT;
 }
 
-void agentsTapStatus(int status, bool complete, const char* body, char* out, size_t len) {
+void agentsTapStatus(int status, bool complete, const char* body, char* out, size_t len, bool verified) {
+  if (status == 403 && !verified) {  // never show an unauthenticated 403 body from the LAN
+    snprintf(out, len, "bridge: wrong token");
+    return;
+  }
   char reason[40];
   size_t n = strlen(body);
   while (n && (body[n - 1] == '\n' || body[n - 1] == '\r' || body[n - 1] == ' ')) n--;
@@ -691,7 +701,10 @@ void pages::agents(Grid& g, const AgentsView& v, const char* clock, int sel, int
   if (presets) return presetPage(g, v);
   const int need = agentsNeed(v);
   for (int i = 0; i < v.n; i++) tile(g, (i % PER_ROW) * TILE_W, (i / PER_ROW) * TILE_H, v.a[i], frame);
-  if (v.n == 0) g.text(2, 8, emptyMessage(v.filter), theme::DIM);
+  if (v.n == 0) {
+    const char* msg = emptyMessage(v.filter);
+    g.text((GRID_COLS - (int)strlen(msg)) / 2, 7, msg, theme::DIM);
+  }
   Btn bulk[4];
   for (int i = 0, n = bulkButtons(v, bulk); i < n; i++) button(g, bulk[i]);
   char line[GRID_COLS + 1];
@@ -713,7 +726,9 @@ void pages::agents(Grid& g, const AgentsView& v, const char* clock, int sel, int
   g.text(1, FOOT_ROW + 1, "\xE2\x89\xA1", theme::TITLE, ATTR_BOLD);  // settings corner
   // A tap result or link state in status wins; with none, the bridge's health shows in red.
   const bool unwell = !v.status[0] && v.health[0];
-  g.text(4, FOOT_ROW + 1, unwell ? v.health : v.status, unwell ? theme::STATE_BAD : theme::DIM,
-         unwell ? ATTR_BOLD : ATTR_NONE, v.prompt ? GRID_COLS - 1 : pager ? PAGER_COL : STATUS_END);  // a prompt gets the room
+  const uint8_t s_role = unwell ? theme::STATE_BAD : v.prompt ? theme::STATE_WAIT : theme::DIM;
+  const uint8_t s_attr = (unwell || v.prompt) ? ATTR_BOLD : ATTR_NONE;
+  g.text(4, FOOT_ROW + 1, unwell ? v.health : v.status, s_role, s_attr,
+         v.prompt ? GRID_COLS - 1 : pager ? PAGER_COL : STATUS_END);  // a prompt gets the room
   if (!pager && !v.prompt) g.textRight(GRID_COLS - 1, FOOT_ROW + 1, "tap: next", theme::DIM);
 }

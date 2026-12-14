@@ -8,7 +8,14 @@
 #include "gfx/grid.h"
 #include "keys.h"
 
-constexpr int MODELS_MAX = 40, MODELS_PER_PAGE = 5;
+constexpr int MODELS_MAX = 40, MODELS_PER_PAGE = 4;
+constexpr int MODELS_AGENTS_MAX = 8;
+
+struct ModelsAgent {
+  char name[sizeof(Agent::name)] = "";
+  char state = 0;       // 'W' working, 'B' approve, 'Q' waiting
+  bool remote = false;  // laptop (flag P)
+};
 
 struct ModelsView {
   // The list, from the last /models answer (parseModelsPage fills only this part).
@@ -16,13 +23,21 @@ struct ModelsView {
   char state[47] = "";  // the Spark in one line: "serving <label>", "switching <label> 2m", "cockpit down"
   uint8_t n = 0;
   char label[MODELS_MAX][31] = {};
-  char st[MODELS_MAX][11] = {};    // "serving", "ready", "absent", ...: shown, never acted on
+  char st[MODELS_MAX][11] = {};    // "serving", "loaded", "ready", "absent", ...
   bool act[MODELS_MAX] = {};       // flag C: a tap acts, always with two taps; without it the row is display only
   bool force[MODELS_MAX] = {};     // flag F: agents are working, so the second tap is a force (the request carries x=1)
   char note[MODELS_MAX][47] = {};
   char msg[40] = "";               // shown instead of rows when n is 0
+  // Active agents snapshot (from /agents, filled by the network task / caller; parseModelsPage leaves it alone).
+  bool agents_known = false;   // false until /agents has answered (shows "no data", never a fake 0)
+  uint8_t agents_active = 0;   // total active (W/B/Q) agents
+  uint8_t agents_working = 0;  // working (W) agents
+  uint8_t agents_need = 0;     // agents needing approval/input (B/Q, from bridge meta)
+  uint8_t agents_shown = 0;    // entries filled in active[] (working first, then approve, then waiting)
+  ModelsAgent active[MODELS_AGENTS_MAX] = {};
   // Set by the network task and the caller.
   int page = 0;             // page shown, 0..; one past the end shows the last
+  int armed = -1;           // armed row index (0..n-1) waiting for its second tap, or -1
   uint32_t changed_ms = 0;  // when id last changed (millis())
   char status[48] = "";     // the last tap's result
   uint32_t status_ms = 0;
@@ -40,6 +55,14 @@ bool parseModelsPage(const char* body, ModelsView& v);
 // keysError(status, body, out, len, "models unavailable").
 void modelsClear(ModelsView& v, const char* msg);
 void modelsExpireResult(ModelsView& v, uint32_t now_ms);  // a tap result older than AGENTS_RESULT_MS goes
+// Copy active (W/B/Q) agents from an unfiltered /agents snapshot into v. known=false marks them "no data".
+void modelsSetAgents(ModelsView& dst, const AgentsView& src, bool known);
+
+// Which endpoint the agents task polls next. On fresh page entry (KEYS or MODELS), fetch that page first
+// instead of making the user wait a full poll interval behind /agents; once tried, /agents still gets its turn.
+enum class AgentsPoll : uint8_t { AGENTS, KEYS, MODELS };
+AgentsPoll agentsNextPoll(bool keys_on, bool models_on, bool fresh_entry, uint32_t since_agents_ms,
+                          uint32_t agents_every_ms);
 
 struct ModelsHit {
   enum Kind : uint8_t { NONE, NAV, ROW, PAGE } kind;  // NAV leaves the page

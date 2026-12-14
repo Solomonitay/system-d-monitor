@@ -41,8 +41,11 @@ are btop's. See [Credits](#credits).
 
 ## Changelog
 
-**Unreleased (local additions) - 2026-12-11**
+**Unreleased (local additions) - 2026-12-13**
 
+- **MODELS page** (after `KEYS`): serving/switching status banner, active-agents strip (with honest `no data`), loaded/working counts, 4 readable model cards per page with status pills and armed-card highlight for two-tap load/unload
+- **AGENTS page readability pass:** risky `!` tile badge, calmer `DONE` tile names, bold confirmation prompts, clipped detail header, and honest `no data` on empty detail
+- **Polling & security fixes:** immediate fetch on page entry/wake, unfiltered background `/agents` snapshot for `MODELS`, clear arms on sleep, and unsigned `403` bridge replies never show their body (`bridge: wrong token`)
 - Clock sync every hour by default (`NTP_SYNC_H 1`, was 12)
 - When the agents bridge refuses a request as "clock off", the screen asks for an NTP sync at once (at most once a minute, still sent in the gap after a poll) and shows how far its clock is from the bridge's (`bridge: clock off +42s`)
 - If that NTP query gets no answer, the clock is set from the bridge's own time, taken only from a reply whose MAC verifies

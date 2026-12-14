@@ -58,7 +58,8 @@ std::atomic<bool> g_want_presets{false};
 uint32_t g_pending_ms = 0;  // guarded by g_lock: when it was queued
 KeysView g_keys;            // guarded by g_lock
 ModelsView g_models;        // guarded by g_lock
-std::atomic<bool> g_active{false}, g_paused{false}, g_kick{false}, g_keys_on{false}, g_models_on{false};
+std::atomic<bool> g_active{false}, g_paused{false}, g_kick{false}, g_keys_on{false}, g_models_on{false},
+    g_page_fresh{false};
 std::atomic<uint8_t> g_filter{0};
 std::atomic<int> g_offset{0};
 std::atomic<uint32_t> g_gen{0}, g_alerts{0};
@@ -115,22 +116,24 @@ http::Result fetch(const char* path, Body& body, bool error_body = false, uint32
   } else if ((r.err == http::Err::OK || r.err == http::Err::STATUS) && r.mac[0]) {
     // Any verified status proves Wi-Fi, clock and key; replyTrusted lets a 403 through only with no MAC (anyone could send it).
     g_proven = true;
+  } else if ((r.err == http::Err::OK || r.err == http::Err::STATUS) && r.status == 403 && !r.mac[0]) {
+    // Unsigned 403: never display or parse its body (anyone on the LAN could send it).
+    body.data[0] = '\0';
+    body.len = 0;
   }
-  // A "clock off" refusal: the status lines show how far this clock is from the bridge's. A verified one also asks
-  // for an NTP sync now (wifi.cpp, at most once a minute; the poller sends it in its next gap), and if the query
-  // asked for after an earlier refusal got no answer, the bridge's own time becomes the clock. Its MAC covers this
-  // request's signature, so an old refusal cannot be replayed to set the clock; one without a MAC, which anyone on
-  // the Wi-Fi could send, changes nothing but the words.
+  // A MAC-verified "clock off" refusal: the status lines show how far this clock is from the bridge's, asks for an
+  // NTP sync now (wifi.cpp, at most once a minute; the poller sends it in its next gap), and if the query asked for
+  // after an earlier refusal got no answer, the bridge's own time becomes the clock. Its MAC covers this request's
+  // signature, so an old refusal cannot be replayed to set the clock.
   char text[24];
   int32_t offset = 0;
-  if (r.err == http::Err::STATUS && r.status == 403 && agentsClockOff(body.data, r.mac[0], ts, text, sizeof text, &offset)) {
+  if (r.err == http::Err::STATUS && r.status == 403 && r.mac[0] &&
+      agentsClockOff(body.data, true, ts, text, sizeof text, &offset)) {
     snprintf(body.data, sizeof body.data, "%s", text);
     body.len = strlen(body.data);
     [[maybe_unused]] bool set = false;  // only the log line reads it
-    if (r.mac[0]) {
-      net::requestTimeSync();
-      set = clockFallback(net::timeSyncFailed(), true, offset) && net::setTimeFromBridge(ts - (uint32_t)offset);
-    }
+    net::requestTimeSync();
+    set = clockFallback(net::timeSyncFailed(), true, offset) && net::setTimeFromBridge(ts - (uint32_t)offset);
     LOGF("[agents] %s%s\n", body.data, set ? ": clock set from the bridge" : "");
   }
   return r;
@@ -150,7 +153,8 @@ void fetchText(const char* key, int page, Body& body) {
       g_view.text = t;
     } else {
       g_view.text.state = AgentText::FAILED;
-      agentsTextError(r.status == 200 ? "" : body.data, g_view.text.err, sizeof g_view.text.err);
+      if (r.status == 403 && !r.mac[0]) snprintf(g_view.text.err, sizeof g_view.text.err, "bridge: wrong token");
+      else agentsTextError(r.status == 200 ? "" : body.data, g_view.text.err, sizeof g_view.text.err);
     }
   }
   xSemaphoreGive(g_lock);
@@ -181,7 +185,7 @@ void fetchKeys(Body& body) {
   memcpy(was, g_keys.id, sizeof was);
   if (!(r.err == http::Err::OK && r.status == 200 && parseKeys(body.data, g_keys))) {
     char msg[sizeof g_keys.msg];
-    keysError(r.status, body.data, msg, sizeof msg);
+    keysError(r.status, body.data, msg, sizeof msg, "keys unavailable", r.mac[0] != '\0');
     keysClear(g_keys, msg);
   }
   if (strcmp(was, g_keys.id) != 0) g_keys.changed_ms = millis();
@@ -200,7 +204,7 @@ void fetchModels(Body& body) {
   memcpy(was, g_models.id, sizeof was);
   if (!(r.err == http::Err::OK && r.status == 200 && parseModelsPage(body.data, g_models))) {
     char msg[sizeof g_models.msg];
-    keysError(r.status, r.status == 200 ? "" : body.data, msg, sizeof msg, "models unavailable");
+    keysError(r.status, r.status == 200 ? "" : body.data, msg, sizeof msg, "models unavailable", r.mac[0] != '\0');
     modelsClear(g_models, msg);
   }
   if (strcmp(was, g_models.id) != 0) g_models.changed_ms = millis();
@@ -208,16 +212,20 @@ void fetchModels(Body& body) {
   g_gen++;
 }
 
-// One /agents poll: the tiles, and the alert when more agents need the user than at the last one.
+// One /agents poll: the tiles, active-agent summary for MODELS, and the alert when more agents need the user.
 void pollAgents(Body& body, AgentsView& parsed, int& need) {
   char path[PATH_LEN];
-  const uint8_t filter = g_filter;
-  const int offset = g_offset;
+  // While AGENTS is not visible, poll o=0&f=all so MODELS always sees all active agents even if the user left
+  // AGENTS on a narrower filter; g_view is only overwritten when the answer matches g_filter/g_offset.
+  const bool on_grid = g_active;
+  const uint8_t filter = on_grid ? g_filter.load() : (uint8_t)AGENTS_ALL;
+  const int offset = on_grid ? g_offset.load() : 0;
   snprintf(path, sizeof path, "/agents?o=%d&f=%s", offset, agentsFilterName(filter));
   const http::Result r = fetch(path, body, true);  // a refusal's word says which
   if (r.err == http::Err::OK && r.status == 200) {
     parseAgents(body.data, parsed);
     xSemaphoreTake(g_lock, portMAX_DELAY);
+    if (filter == AGENTS_ALL && offset == 0) modelsSetAgents(g_models, parsed, true);
     if (filter == g_filter && offset == g_offset) {  // else the answer is for a page no longer asked for
       memcpy(g_view.a, parsed.a, sizeof g_view.a);
       g_view.n = parsed.n;
@@ -235,6 +243,9 @@ void pollAgents(Body& body, AgentsView& parsed, int& need) {
     need = now;
   } else {
     LOGF("[agents] poll failed: err %d status %d\n", (int)r.err, r.status);
+    xSemaphoreTake(g_lock, portMAX_DELAY);
+    g_models.agents_known = false;  // honest "no data" on MODELS while the bridge is unreachable
+    xSemaphoreGive(g_lock);
     char clock_off[sizeof "bridge: clock off +99999s"];  // the refusal as fetch() worded it, offset included
     snprintf(clock_off, sizeof clock_off, "bridge: %.17s", body.data);  // 17: "clock off +99999s"
     setStatus(strcmp(body.data, "no clock") == 0 ? "waiting for clock"
@@ -275,7 +286,7 @@ void task(void*) {
       LOGF("[agents] %s -> %d %s\n", path + 1, r.status, body.data);
       // A short reply says what happened ("stopped 3", or why a tap failed); show it instead of a bare "sent".
       char msg[sizeof g_view.status];
-      agentsTapStatus(r.status, r.err == http::Err::OK, body.data, msg, sizeof msg);
+      agentsTapStatus(r.status, r.err == http::Err::OK, body.data, msg, sizeof msg, r.mac[0] != '\0');
       // A show that worked stays off the status line, which would hide the risky warning; a failure is shown.
       if (!agentsShowQuiet(strstr(path, "&a=show"), r.err == http::Err::OK && r.status == 200)) setTapStatus(path, msg);
     }
@@ -303,12 +314,14 @@ void task(void*) {
       continue;
     }
     const bool keys = g_keys_on, models = g_models_on;  // main.cpp shows one of the two at a time
-    if ((keys || models) && millis() - last_agents < KEYS_AGENTS_EVERY_MS) {
-      if (models) fetchModels(body);
-      else fetchKeys(body);
-    } else {
-      last_agents = millis();
-      pollAgents(body, parsed, need);
+    const bool page_fresh = (keys || models) && g_page_fresh.exchange(false);
+    switch (agentsNextPoll(keys, models, page_fresh, millis() - last_agents, KEYS_AGENTS_EVERY_MS)) {
+      case AgentsPoll::MODELS: fetchModels(body); break;
+      case AgentsPoll::KEYS: fetchKeys(body); break;
+      case AgentsPoll::AGENTS:
+        last_agents = millis();
+        pollAgents(body, parsed, need);
+        break;
     }
     // Wake early for a tap, or for the page being opened, so neither waits out the interval. g_active is read
     // each time round: the grid opened during a background wait refreshes within POLL_EVERY_MS, not 5 s later.
@@ -337,10 +350,19 @@ void begin(uint32_t connect_ms, uint32_t read_ms) {
 }
 
 void setActive(bool on) {
-  if (on && enabled() && !g_active) g_want_presets = true;  // each time the page is entered
+  if (on && enabled() && !g_active) {
+    g_want_presets = true;  // each time the page is entered
+    g_kick = true;          // refresh immediately instead of waiting out the interval
+  }
   g_active = on && enabled();
 }
-void setPaused(bool on) { g_paused = on; }
+void setPaused(bool on) {
+  const bool was = g_paused.exchange(on);
+  if (was && !on && enabled()) {
+    if (g_keys_on || g_models_on) g_page_fresh = true;  // fetch the cleared page first on wake
+    g_kick = true;
+  }
+}
 void setKeys(bool on) {
   if (on && enabled() && !g_keys_on) {  // each time the page is entered: no buttons until the first answer
     xSemaphoreTake(g_lock, portMAX_DELAY);
@@ -348,6 +370,7 @@ void setKeys(bool on) {
     keysClear(g_keys, "loading...");
     g_keys.changed_ms = millis();
     xSemaphoreGive(g_lock);
+    g_page_fresh = true;
     g_kick = true;
   }
   g_keys_on = on && enabled();
@@ -360,6 +383,7 @@ void setModels(bool on) {
     g_models.status_ms = 0;
     g_models.changed_ms = millis();
     xSemaphoreGive(g_lock);
+    g_page_fresh = true;
     g_kick = true;
   }
   g_models_on = on && enabled();
