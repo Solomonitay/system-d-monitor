@@ -29,16 +29,21 @@ constexpr bool hasHealth(const ServerCfg& s) { return s.health_host && s.health_
 constexpr uint16_t healthPort(const ServerCfg& s) { return s.health_port ? s.health_port : HEALTH_DEFAULT_PORT; }
 
 #ifdef SERVERS
-static const ServerCfg kServers[] = SERVERS;
+static constexpr ServerCfg kServers[] = SERVERS;
 #else  // older single-server config: SERVER_HOST / SERVER_PORT [/ SERVER_NAME]
 #ifdef SERVER_NAME
-static const ServerCfg kServers[] = {{SERVER_NAME, SERVER_HOST, SERVER_PORT}};
+static constexpr ServerCfg kServers[] = {{SERVER_NAME, SERVER_HOST, SERVER_PORT}};
 #else
-static const ServerCfg kServers[] = {{nullptr, SERVER_HOST, SERVER_PORT}};
+static constexpr ServerCfg kServers[] = {{nullptr, SERVER_HOST, SERVER_PORT}};
 #endif
 #endif
 constexpr int kServerCount = sizeof kServers / sizeof kServers[0];
 static_assert(kServerCount >= 1 && kServerCount <= 4, "SERVERS: 1 to 4 entries");
+// A health token goes into an HTTP header: printable ASCII only, no space (a CR or LF would let it add headers).
+constexpr bool validToken(const char* t) { return !t || !*t || (*t > ' ' && *t < 0x7f && validToken(t + 1)); }
+constexpr bool validTokens(int i = 0) { return i >= kServerCount || (validToken(kServers[i].health_token) && validTokens(i + 1)); }
+static_assert(validToken(nullptr) && validToken("") && validToken("abc-123_XYZ.~") && !validToken("a\r\nX: y") && !validToken("a b") && !validToken("a\x7f"), "validToken self-check");
+static_assert(validTokens(), "SERVERS: health_token must be printable ASCII with no spaces or control characters");
 
 #ifndef BRIGHTNESS_PCT
 #define BRIGHTNESS_PCT 100  // first-boot backlight; then set in Settings
