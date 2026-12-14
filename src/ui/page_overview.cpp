@@ -22,6 +22,72 @@ constexpr const char* SEP = " \xC2\xB7 ";  // " · "
 
 uint8_t valueRole(float v, uint8_t role) { return isnan(v) ? (uint8_t)theme::DIM : role; }
 
+// Compact GPU health badge for Overview's Throughput top border (only when
+// health_host is configured). Returns the theme role to colour the notch text.
+uint8_t overviewHealthBadge(const HealthView& h, char* out, size_t n) {
+  out[0] = '\0';
+  if (!h.enabled) return theme::DIM;
+  if (!h.ok) {
+    snprintf(out, n, "%s", h.error[0] ? "GPU offline" : "GPU no data");
+    return h.error[0] ? theme::STATE_WAIT : theme::DIM;
+  }
+  if (h.stuck_hint) {
+    snprintf(out, n, "STUCK? %.0fW%s%.0f%%", h.gpu_power_w, SEP, h.gpu_util_pct);
+    return theme::STATE_BAD;
+  }
+  if (h.has_throttle && healthThrottleLabel(h.throttle_mask)) {
+    if (!isnan(h.gpu_temp_c)) snprintf(out, n, "THROTTLE %.0f\xC2\xB0" "C", h.gpu_temp_c);
+    else snprintf(out, n, "THROTTLE");
+    return theme::STATE_BAD;
+  }
+  const auto sev = [](float v, float w, float c) -> int {
+    if (isnan(v)) return 0;
+    if (c > 0.0f && v >= c) return 2;
+    if (w > 0.0f && v >= w) return 1;
+    return 0;
+  };
+  int worst = sev(h.gpu_temp_c, h.thresh.temp_warn_c, h.thresh.temp_crit_c);
+  const int zsev = sev(h.zone_temp_c, h.thresh.temp_warn_c, h.thresh.temp_crit_c);
+  if (zsev > worst) worst = zsev;
+  const int psev = sev(h.gpu_power_w, h.thresh.power_warn_w, h.thresh.power_crit_w);
+  if (psev > worst) worst = psev;
+  const int msev = sev(h.mem_pct, h.thresh.mem_warn_pct, h.thresh.mem_crit_pct);
+  if (msev > worst) worst = msev;
+  const int vsev = sev(h.gpu_mem_pct, h.thresh.mem_warn_pct, h.thresh.mem_crit_pct);
+  if (vsev > worst) worst = vsev;
+  const uint8_t role = worst >= 2 ? theme::BAD : worst == 1 ? theme::WARN : theme::GOOD;
+
+  // Surface a thermal-zone hotspot (e.g. DGX Spark CPU 95°C while GPU is 82°C).
+  if (zsev >= 1 && (isnan(h.gpu_temp_c) || h.zone_temp_c > h.gpu_temp_c)) {
+    if (!isnan(h.gpu_power_w))
+      snprintf(out, n, "ZONE %.0f\xC2\xB0" "C%s%.0fW", h.zone_temp_c, SEP, h.gpu_power_w);
+    else snprintf(out, n, "ZONE %.0f\xC2\xB0" "C", h.zone_temp_c);
+    return role;
+  }
+  char parts[32] = "";
+  auto append = [&](const char* item) {
+    if (parts[0]) strncat(parts, SEP, sizeof parts - strlen(parts) - 1);
+    strncat(parts, item, sizeof parts - strlen(parts) - 1);
+  };
+  if (!isnan(h.gpu_temp_c)) append(fmt::temp(h.gpu_temp_c).s);
+  if (!isnan(h.gpu_power_w)) {
+    char p[12];
+    snprintf(p, sizeof p, "%.0fW", h.gpu_power_w);
+    append(p);
+  }
+  if (!isnan(h.gpu_util_pct)) {
+    char u[12];
+    snprintf(u, sizeof u, "%.0f%%", h.gpu_util_pct);
+    append(u);
+  }
+  if (!parts[0]) {
+    snprintf(out, n, "GPU no data");
+    return theme::DIM;
+  }
+  snprintf(out, n, "GPU %s", parts);
+  return role;
+}
+
 bool allMissing(std::initializer_list<float> vs) {
   for (float v : vs)
     if (!isnan(v)) return false;
@@ -235,15 +301,21 @@ void overview(Grid& g, const View& v) {
   activityDetail(g, 7, v);
   boxBottom(g, 8, theme::BOX2);
 
-  // Throughput (box 3): top 9, 2x totals 10-11, bottom 12.
+  // Throughput (box 3): top 9, 2x totals 10-11, bottom 12. Its top edge keeps
+  // PR#3's "clock not set" label; the GPU health badge lives on the Streams box
+  // below (row 13) so the two right-hand labels never collide.
   boxTop(g, 9, theme::BOX3, "Throughput",
          v.has_today ? nullptr : "clock not set", theme::DIM);
   throughputTotals(g, 10, v);
   boxBottom(g, 12, theme::BOX3);
 
   // Streams (box 3): top 13 (column labels in the edge), rows 14-15, bottom 16.
+  // The compact GPU health badge rides this top edge (right-aligned from col 47,
+  // clear of the ctx/tokens/TTFT/TG column labels that end at col 44).
   const uint8_t str_box = theme::BOX3;
-  boxTop(g, 13, str_box, "Streams");
+  char health_badge[36];
+  const uint8_t badge_role = overviewHealthBadge(v.health, health_badge, sizeof health_badge);
+  boxTop(g, 13, str_box, "Streams", health_badge[0] ? health_badge : nullptr, badge_role);
   g.textRight(22, 13, "ctx", theme::DIM);
   g.textRight(29, 13, "tokens", theme::DIM);
   g.textRight(36, 13, "TTFT", theme::DIM);

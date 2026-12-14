@@ -258,6 +258,48 @@ version.
   `cache_config_info` (KV pool size, 355,241 tokens on dick6000). Captured
   in `test/fixtures/vllm-0.33.0rc1-idle/`.
 
+### 4.4 Optional GPU & machine health (`nv-monitor`)
+
+Each server in `SERVERS` may optionally configure `health_host` (empty /
+`nullptr` = disabled, shows nothing), `health_port` (default `9101`) and
+`health_token` (optional `Authorization: Bearer <token>` header, never logged).
+The active server's poller task scrapes `GET /metrics` from
+[`nv-monitor`](https://github.com/wentbackward/nv-monitor) using a dedicated
+streaming parser (`src/metrics/health_prom.cpp`, 512 B line buffer).
+
+| Metric | Labels / Rule | Notes |
+|---|---|---|
+| `nv_gpu_info` | `name` (first GPU) | GPU box title; counts GPUs |
+| `nv_gpu_temperature_celsius` | max across GPUs (`<= 0` ignored) | GPU die temperature (°C) |
+| `nv_gpu_power_watts` | sum across GPUs | GPU die power draw (`GPU W`, not wall power) |
+| `nv_gpu_utilization_percent` | max across GPUs | GPU compute utilization (%) |
+| `nv_gpu_clock_mhz` | `type="graphics"`, max (`<= 0` ignored) | GPU graphics clock |
+| `nv_gpu_memory_{used,total}_bytes` | sum across GPUs | Discrete VRAM; omitted by `nv-monitor` on GB10 unified memory |
+| `nv_gpu_fan_speed_percent` | max across GPUs | Discrete GPUs (omitted on Spark) |
+| `nv_gpu_{temperature,power}_peak_30m_*` | max temp / sum power | Shown in GPU box on unified-memory hosts |
+| `nv_gpu_throttle_reasons` | bitwise OR across GPUs (optional) | NVML `clocksThrottleReasons` bitmask; ignores `0x01`/`0x02`, flags active thermal/power slowdowns if exported |
+| `nv_cpu_temperature_celsius` | `<= 0` ignored | Hottest `/sys/class/thermal/thermal_zone*` sensor (catches ~95 °C CPU hotspots on Spark) |
+| `nv_cpu_temperature_peak_30m_celsius` | `<= 0` ignored | 30-minute hottest thermal-zone peak |
+| `nv_nic_asic_temperature_celsius` | `<= 0` ignored | ConnectX NIC ASIC temperature |
+| `nv_cpu_usage_percent` | `cpu="overall"` only | Aggregate CPU % (per-core series ignored) |
+| `nv_cpu_frequency_mhz` | `<= 0` ignored | CPU frequency |
+| `nv_load_average` | `interval="1m"` only | 1-minute load average |
+| `nv_memory_{total,used,bufcache}_bytes` | — | System / unified RAM (HugePages-aware on GB10) |
+| `nv_swap_{total,used}_bytes` | — | Swap (omitted when total is 0) |
+| `nv_disk_{total,used}_bytes` | `mountpoint="/"` preferred, else first real mount | Root filesystem usage |
+| `nv_uptime_seconds` | — | Host uptime |
+
+**Failure isolation & stuck hint:**
+- Health polling failures back off to 10 s after 3 consecutive failures and never
+  affect the LLM engine's `ServerState` or `/metrics` cadence; conversely, an
+  unreachable LLM engine does not stop health polling.
+- An HTTP 200 body with zero recognised `nv_*` lines is reported as `not nv-monitor`.
+- **Stuck hint (`HealthView::stuck_hint`):** set when health is fresh,
+  `gpu_util_pct >= HEALTH_STUCK_UTIL_PCT` (80 %), `gpu_power_w <= HEALTH_STUCK_POWER_W`
+  (30 W), and the engine reports `running > 0` with `tg_live == 0` continuously
+  for at least `HEALTH_STUCK_S` seconds (15 s; `0` disables). Clears immediately
+  when tokens advance, power rises, utilization drops, or the request ends.
+
 ---
 
 ## 5. Derived metrics
@@ -586,7 +628,7 @@ Then the overview opens. A failure stays on screen with its reason; an
 unrecognised server shows `srv … not TensorFold or vLLM`. The overview
 opens anyway after 10 s, in the matching state (§8).
 
-### 7.5 Agents, Keys & Models (local additions)
+### 7.5 Agents, Keys & Models
 
 When `AGENTS_HOST` is configured in `include/config.h`, tapping through pages cycles:
 `OVERVIEW → GRAPHS → AGENTS → KEYS → MODELS → OVERVIEW`. All three pages talk to the LAN hub bridge (`AGENTS_HOST:AGENTS_PORT`) via a single `agents` task on core 0 (`src/net/agents.cpp`).
@@ -603,6 +645,50 @@ When `AGENTS_HOST` is configured in `include/config.h`, tapping through pages cy
   - **Row 3 (Divider):** `BORDER` rule with right-aligned loaded-model count (`STATE_OK`) and working-agent count (`DECODE`).
   - **Rows 4–14 (4 model cards per page, 2 rows each + 1-row gap):** Status glyph (`●`/`▶`/`○`), bold model name, right-aligned status pill (`STATE_OK` for `serving` and `loaded`, `STATE_WAIT` for `loading`/`switching` and `CF` force-load rows, `VALUE` for plain `C` rows, plain `DIM` text with no pill for display-only rows), and clipped note below. Every tappable row (`C`/`CF`) requires two taps; the armed card highlights full-width (`STATE_WAIT` for `CF`, `VALUE` for `C`) with a bold prompt on row 17.
   - **Rows 18–19:** `N need you` alert reminder (bold red) or model count, `≡` settings corner, and `< 1/N >` pager (cols 27–47) when `n > 4` (else `tap: next`). Armed states clear on settings, alert jump, page leave, and display sleep; `models_page` clamps when the list shrinks.
+
+### 7.6 Health (optional, per server)
+
+Shown in the centre-tap cycle (`overview → graphs → health → …`) only for
+servers with `health_host` configured in `SERVERS`. Switching to a server
+without a health source returns to `overview`. When enabled, Overview's
+`Throughput` top border also shows a compact right-hand health notch
+(`GPU 72°C · 48W · 84%`, or `ZONE 95°C · 48W`, `THROTTLE …`, `STUCK? …`,
+`GPU offline`); when disabled, Overview and Graphs are unchanged.
+
+```
+╭─┐SYSTEM-D┌─────┐11-02-26 12:47:33 PM┌─┐⣀⣤⣶⣿┌─╮
+│ dgx-spark · 192.168.1.50             OK BUSY │
+│ TensorFold · deepseek-v4.1-flash-1017        │
+╰──────────────────────────────────────────────╯
+╭─┐GPU · NVIDIA GB10┌────────────────┐unified┌─╮
+│ TEMP  ７２ °C      PWR  ４８．５ GPU W       │
+│ GPU                draw                      │
+│ Util  84.0% ██████████████████░░░░  2100 MHz │
+│ Zone  86°C · NIC 54°C                        │
+│ 30m   pk 84°C · 92.4 GPU W · zone 91°C       │
+╰──────────────────────────────────────────────╯
+╭─┐Machine┌──────────────────────────┐up 4d12h┌╮
+│ CPU   34.5% ████████░░░░░░░░░░░    load 4.12 │
+│ RAM   94.2G/128G  73.6% ███████████░░░░░░░░░ │
+│       cache 18.4G · swap 0/8.0G · 3.9 GHz    │
+│ Disk  612G/953G   64.2% ██████████░░░░░░░░░░ │
+╰──────────────────────────────────────────────╯
+╭─┐Status┌─────────────────────────────────────╮
+│ WARN: Zone 86°C                              │
+╰─┘≡└─┘poll 2s · ok 0.4s ago└──┘tap: overview└─╯
+```
+
+- Uses the same four btop boxes (`BORDER`, `BOX2`, `BOX3`, `BOX4`) on rows
+  0–3, 4–10, 11–16, 17–19 as Overview.
+- Threshold colours use the active theme's `GOOD` / `WARN` / `BAD` roles
+  (defaults: temps 85/95 °C, GPU power 90/115 W, RAM/VRAM 80/92 %, CPU
+  85/95 %, disk 80/90 %; all configurable via `HEALTH_*` in `config.h`).
+- On discrete GPUs (`nv_gpu_memory_total_bytes` present), row 9 shows a `VRAM`
+  usage bar; on unified-memory GPUs (DGX Spark GB10), the GPU box shows the
+  `unified` notch and 30-minute peaks on row 9.
+- The `Status` box highlights the highest-priority condition in fixed state
+  colours (`STATE_OK` / `STATE_WAIT` / `STATE_BAD`): endpoint errors, `STUCK?`,
+  `THROTTLE`, critical/warning threshold offenders, or nominal threshold reminder.
 
 ---
 
@@ -795,10 +881,10 @@ src/hw/       panel.cpp (ST7701 + RGB bus)  backlight.cpp  touch_gt911.cpp
 src/gfx/      grid.cpp  raster.cpp  font.cpp  font_ter10x20.h (generated)
               theme.cpp  platform.h (FAST_DATA / FAST_CODE)
 src/net/      (M3) wifi.cpp  http_get.cpp  poller.cpp  agents.cpp
-src/metrics/  (M3–M4) prom.cpp  tf_health.cpp  sample.h  derive.cpp  ring.h
+src/metrics/  (M3–M4) prom.cpp  health_prom.cpp  tf_health.cpp  sample.h  derive.cpp  ring.h
 src/ui/       view.h  fmt.cpp  widgets.cpp  chrome.cpp  page_overview.cpp
               page_graphs.cpp  page_agents.cpp  page_keys.cpp  page_models.cpp
-              sign.cpp  demo_view.cpp
+              page_health.cpp  sign.cpp  demo_view.cpp
 test/fixtures/tensorfold-1.1.8-idle/  metrics.txt health.json v1_models.json
 test/fixtures/tensorfold-2026-11-03-idle/  (same files, later build, §4.1)
 test/fixtures/tensorfold-2026-11-08-idle/  health.json (2.7 KB /health, §4.1)

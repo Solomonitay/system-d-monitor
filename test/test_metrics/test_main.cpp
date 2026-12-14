@@ -12,6 +12,7 @@
 
 #include "gfx/grid.h"
 #include "metrics/derive.h"
+#include "metrics/health_prom.h"
 #include "metrics/prom.h"
 #include "metrics/server_info.h"
 #include "ui/pages.h"
@@ -933,6 +934,149 @@ static void test_finished_requests_fallback() {
   TEST_ASSERT_EQUAL_FLOAT(5, v.reqs_boot);
 }
 
+static HealthSample parseHealthProm(const std::string& body, size_t chunk = 4096) {
+  HealthSample hs;
+  HealthPromParser p(hs);
+  for (size_t i = 0; i < body.size(); i += chunk) p.feed(body.data() + i, std::min(chunk, body.size() - i));
+  p.finish();
+  return hs;
+}
+
+static void test_health_prom_dgx_spark_fixture() {
+  const std::string body = readFixtureIn("nv-monitor-dgx-spark", "metrics.txt");
+  HealthSample a = parseHealthProm(body);
+  HealthSample b = parseHealthProm(body, 1);  // byte-by-byte streaming must match
+  TEST_ASSERT_EQUAL_STRING("NVIDIA GB10", a.gpu_name);
+  TEST_ASSERT_EQUAL_STRING(a.gpu_name, b.gpu_name);
+  TEST_ASSERT_EQUAL_UINT8(1, a.gpu_count);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 72.0f, a.gpu_temp_c);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 48.5f, a.gpu_power_w);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 84.0f, a.gpu_util_pct);
+  TEST_ASSERT_FLOAT_WITHIN(0.1f, 2100.0f, a.gpu_clock_mhz);  // graphics only, not 2500 memory clock
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 84.0f, a.gpu_temp_peak_30m);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 92.4f, a.gpu_power_peak_30m);
+  TEST_ASSERT_TRUE(std::isnan(a.gpu_mem_total_b));  // GB10 unified memory omits NVML VRAM
+  TEST_ASSERT_TRUE(std::isnan(a.gpu_mem_used_b));
+  TEST_ASSERT_FALSE(a.has_throttle);
+
+  // Hottest thermal zone, ConnectX NIC, CPU overall (not summed per core), 1m load, root "/" disk
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 86.0f, a.cpu_temp_c);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 91.0f, a.cpu_temp_peak_30m);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 54.0f, a.nic_temp_c);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 34.5f, a.cpu_util_pct);
+  TEST_ASSERT_FLOAT_WITHIN(0.1f, 3900.0f, a.cpu_freq_mhz);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 4.12f, a.load_1m);
+  TEST_ASSERT_FLOAT_WITHIN(1e6f, 137438953472.0f, a.mem_total_b);
+  TEST_ASSERT_FLOAT_WITHIN(1e6f, 101146480640.0f, a.mem_used_b);
+  TEST_ASSERT_FLOAT_WITHIN(1e6f, 19756849561.0f, a.mem_bufcache_b);
+  TEST_ASSERT_FLOAT_WITHIN(1e6f, 1023275991040.0f, a.disk_total_b);  // "/" preferred over "/boot/efi"
+  TEST_ASSERT_FLOAT_WITHIN(1e6f, 657129996288.0f, a.disk_used_b);
+  TEST_ASSERT_FLOAT_WITHIN(1.0f, 388800.0f, a.uptime_s);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, a.gpu_power_w, b.gpu_power_w);
+  TEST_ASSERT_EQUAL_UINT16(a.matched, b.matched);
+}
+
+static void test_health_prom_discrete_multi_gpu_and_throttle() {
+  const char* body =
+      "nv_gpu_info{gpu=\"0\",name=\"RTX 6000 Ada\"} 1\n"
+      "nv_gpu_info{gpu=\"1\",name=\"RTX 6000 Ada\"} 1\n"
+      "nv_gpu_temperature_celsius{gpu=\"0\"} 68\n"
+      "nv_gpu_temperature_celsius{gpu=\"1\"} 79\n"
+      "nv_gpu_power_watts{gpu=\"0\"} 180.5\n"
+      "nv_gpu_power_watts{gpu=\"1\"} 210.0\n"
+      "nv_gpu_utilization_percent{gpu=\"0\"} 50\n"
+      "nv_gpu_utilization_percent{gpu=\"1\"} 92\n"
+      "nv_gpu_memory_total_bytes{gpu=\"0\"} 51539607552\n"
+      "nv_gpu_memory_total_bytes{gpu=\"1\"} 51539607552\n"
+      "nv_gpu_memory_used_bytes{gpu=\"0\"} 25769803776\n"
+      "nv_gpu_memory_used_bytes{gpu=\"1\"} 38654705664\n"
+      "nv_gpu_fan_speed_percent{gpu=\"0\"} 55\n"
+      "nv_gpu_fan_speed_percent{gpu=\"1\"} 70\n"
+      "nv_gpu_throttle_reasons{gpu=\"0\"} 1\n"   // GpuIdle (harmless)
+      "nv_gpu_throttle_reasons{gpu=\"1\"} 32\n"  // 0x20 SW Thermal Slowdown
+      "nv_cpu_temperature_celsius 0\n"           // unreadable sysfs -> must stay NaN!
+      "nv_cpu_frequency_mhz 0\n";                // unreadable sysfs -> must stay NaN!
+  HealthSample hs = parseHealthProm(body);
+  TEST_ASSERT_EQUAL_UINT8(2, hs.gpu_count);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 79.0f, hs.gpu_temp_c);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 390.5f, hs.gpu_power_w);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 92.0f, hs.gpu_util_pct);
+  TEST_ASSERT_FLOAT_WITHIN(1e6f, 103079215104.0f, hs.gpu_mem_total_b);
+  TEST_ASSERT_FLOAT_WITHIN(1e6f, 64424509440.0f, hs.gpu_mem_used_b);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 70.0f, hs.gpu_fan_pct);
+  TEST_ASSERT_TRUE(hs.has_throttle);
+  TEST_ASSERT_EQUAL_STRING("SW thermal", healthThrottleLabel(hs.gpu_throttle_mask));
+  TEST_ASSERT_NULL(healthThrottleLabel(0x01u | 0x02u));  // idle + app clocks are not slowdowns
+  TEST_ASSERT_EQUAL_STRING("SW power cap", healthThrottleLabel(0x04u));
+  TEST_ASSERT_EQUAL_STRING("HW thermal", healthThrottleLabel(0x40u | 0x20u));
+  TEST_ASSERT_TRUE(std::isnan(hs.cpu_temp_c));
+  TEST_ASSERT_TRUE(std::isnan(hs.cpu_freq_mhz));
+}
+
+static void test_health_deriver_and_stuck_hint() {
+  Rig r;
+  // Disabled by default -> shows nothing
+  r.d.onSample(r.at(0, 0, 0, 0, 0, 0), r.id, r.info);
+  TEST_ASSERT_FALSE(r.view(1000).health.enabled);
+
+  HealthThresholds th;
+  th.stuck_util_pct = 80.0f;
+  th.stuck_power_w = 30.0f;
+  th.stuck_s = 15;
+  r.d.setHealthConfig(true, th);
+
+  HealthSample hs = parseHealthProm(readFixtureIn("nv-monitor-dgx-spark", "metrics.txt"));
+  hs.t_ms = 2000;
+  r.d.onSample(r.at(2000, 100, 0, 0, 1.0f, 0, 1), r.id, r.info);  // active decode (tg = 50/s)
+  r.d.onHealthSample(hs);
+  View v = r.view(2500);
+  TEST_ASSERT_TRUE(v.health.enabled);
+  TEST_ASSERT_TRUE(v.health.ok);
+  TEST_ASSERT_TRUE(v.health.unified_mem);
+  TEST_ASSERT_FALSE(v.health.stuck_hint);
+  TEST_ASSERT_FLOAT_WITHIN(0.2f, 73.6f, v.health.mem_pct);
+  TEST_ASSERT_FLOAT_WITHIN(0.2f, 64.2f, v.health.disk_pct);
+
+  // Active prefill: running=1, tg=0, high util (95%), HIGH power (75W) -> NOT stuck!
+  hs.gpu_util_pct = 95.0f;
+  hs.gpu_power_w = 75.0f;
+  hs.t_ms = 4000;
+  r.d.onSample(r.at(4000, 100, 0, 0, 1.0f, 0, 1), r.id, r.info);
+  r.d.onHealthSample(hs);
+  TEST_ASSERT_FALSE(r.view(25000).health.stuck_hint);
+
+  // Hung engine: running=1, tg=0, high util (95%), LOW power (22W)
+  hs.gpu_power_w = 22.0f;
+  hs.t_ms = 10000;
+  r.d.onSample(r.at(10000, 100, 0, 0, 1.0f, 0, 1), r.id, r.info);
+  r.d.onHealthSample(hs);
+  TEST_ASSERT_FALSE(r.view(18000).health.stuck_hint);  // only 8s (< 15s)
+
+  hs.t_ms = 26000;
+  r.d.onSample(r.at(26000, 100, 0, 0, 1.0f, 0, 1), r.id, r.info);
+  r.d.onHealthSample(hs);
+  v = r.view(26000);
+  TEST_ASSERT_TRUE(v.health.stuck_hint);
+  TEST_ASSERT_FLOAT_WITHIN(0.5f, 16.0f, v.health.stuck_s);
+
+  // Tokens advance again -> stuck hint clears immediately
+  hs.t_ms = 28000;
+  r.d.onSample(r.at(28000, 150, 0, 0, 1.5f, 0, 1), r.id, r.info);
+  r.d.onHealthSample(hs);
+  TEST_ASSERT_FALSE(r.view(28500).health.stuck_hint);
+
+  // 3 health failures mark health stale with error while LLM engine stays OK BUSY
+  r.d.onHealthFailure(30000, "http 401");
+  r.d.onHealthFailure(32000, "http 401");
+  r.d.onHealthFailure(34000, "http 401");
+  r.d.onSample(r.at(34000, 200, 0, 0, 2.0f, 0, 1), r.id, r.info);
+  v = r.view(34500);
+  TEST_ASSERT_EQUAL(ServerState::BUSY, v.state);
+  TEST_ASSERT_FALSE(v.health.ok);
+  TEST_ASSERT_TRUE(v.health.stale);
+  TEST_ASSERT_EQUAL_STRING("http 401", v.health.error);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_fixture_values);
@@ -969,5 +1113,8 @@ int main() {
   RUN_TEST(test_stuck_across_millis_wrap);
   RUN_TEST(test_throughput_totals_and_midnight_reset);
   RUN_TEST(test_finished_requests_fallback);
+  RUN_TEST(test_health_prom_dgx_spark_fixture);
+  RUN_TEST(test_health_prom_discrete_multi_gpu_and_throttle);
+  RUN_TEST(test_health_deriver_and_stuck_hint);
   return UNITY_END();
 }

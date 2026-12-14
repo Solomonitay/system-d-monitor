@@ -27,5 +27,8 @@ Str dur(float s);         // 312ms · 1.85s · 12.4s
 Str durShort(float s);    // 1.2s (stream table)
 Str durWhole(float s);    // 12s · 1m14s · 2h05m (prefill / stuck elapsed)
 Str count(float v);       // 42
+Str bytes(float b);       // 0 · 512M · 94.2G · 128G · 1.8T
+Str temp(float c);        // 72°C
+Str uptime(float s);      // <1m · 12m · 5h20m · 4d12h
 
 }  // namespace fmt
