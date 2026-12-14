@@ -263,8 +263,8 @@ uint32_t pollMs() { return g_timing.poll_ms; }
 void snapshot(int index, View& v, WifiLink link) {
   if (index < 0 || index >= g_count) return;
   Slot& s = *g_slots[index];
-  const uint32_t now = millis();
   xSemaphoreTake(s.lock, portMAX_DELAY);
+  const uint32_t now = millis();  // after the lock: the poller cannot store a later t_ms than this
   const uint32_t retry = (int32_t)(s.retry_at - now) > 0 ? s.retry_at - now : 0;
   s.deriver.fill(v, now, g_timing.poll_ms, link, retry);
   memcpy(v.server_ip, s.ip, sizeof v.server_ip);
