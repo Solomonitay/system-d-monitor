@@ -2178,7 +2178,6 @@ static void test_keys_page() {
   TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "Play/Pause"));
 }
 
-<<<<<<< HEAD
 // Seven rows, two pages: a serving lane, two lanes whose load stops agents (CF), one not downloaded, two Ollama
 // models (C) and a beside lane that is display only.
 static const char* MODELS_BODY =
@@ -3019,7 +3018,6 @@ static void test_overview_health_badge_only_when_enabled() {
 }
 
 
-=======
 // Alert band (SPEC.md §7.1): the server DOWN shows a CRIT alert in the
 // header's status row; up, there is none and the header looks as today.
 static void test_alert_band() {
@@ -3059,7 +3057,6 @@ static void test_alert_band() {
   TEST_ASSERT_TRUE_MESSAGE(line.find("SERVER DOWN") == std::string::npos, line.c_str());
 }
 
->>>>>>> 7725aa0 (ui: alert band in the header status row)
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_overview_matches_golden);
@@ -3101,7 +3098,6 @@ int main() {
   RUN_TEST(test_keys_parse);
   RUN_TEST(test_keys_hit_confirm_guard);
   RUN_TEST(test_keys_page);
-<<<<<<< HEAD
   RUN_TEST(test_models_parse);
   RUN_TEST(test_models_parse_fuzz);
   RUN_TEST(test_models_widest_row);
@@ -3118,8 +3114,6 @@ int main() {
   RUN_TEST(test_overview_health_badge_only_when_enabled);
   RUN_TEST(test_ask_result_and_hits);
   RUN_TEST(test_ask_page_draws);
-=======
   RUN_TEST(test_alert_band);
->>>>>>> 7725aa0 (ui: alert band in the header status row)
   return UNITY_END();
 }
