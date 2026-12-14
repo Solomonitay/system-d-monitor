@@ -3,6 +3,7 @@
 
 #include "prom.h"
 
+#include <float.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -81,8 +82,8 @@ int streamSlot(const char* labels) {
   return (*end == '\0' && v >= 0 && v < SAMPLE_STREAMS) ? (int)v : -1;
 }
 
-void addTo(float& dst, float v) { dst = isnan(dst) ? v : dst + v; }
-void keepMax(float& dst, float v) { dst = (isnan(dst) || v > dst) ? v : dst; }
+void addTo(double& dst, double v) { dst = isnan(dst) ? v : dst + v; }
+void keepMax(double& dst, double v) { dst = (isnan(dst) || v > dst) ? v : dst; }
 
 }  // namespace
 
@@ -188,12 +189,16 @@ void PromParser::parseLine(char* line, size_t n) {
   const float v = (float)value;
   const int slot = labels ? streamSlot(labels) : -1;
   switch (e->combine) {
-    case Combine::SUM:
-      if (!isnan(v) && !isinf(v)) addTo(s_.v[e->field], v);
+    case Combine::SUM: {
+      const bool finite = !isnan(value) && fabs(value) <= FLT_MAX;  // past FLT_MAX would be inf in the float views
+      if (finite) addTo(s_.v[e->field], value);
       break;
-    case Combine::MAX:
-      if (!isnan(v) && !isinf(v)) keepMax(s_.v[e->field], v);
+    }
+    case Combine::MAX: {
+      const bool finite = !isnan(value) && fabs(value) <= FLT_MAX;  // past FLT_MAX would be inf in the float views
+      if (finite) keepMax(s_.v[e->field], value);
       break;
+    }
     case Combine::STREAM_KV:
       if (isnan(v) || isinf(v)) break;
       if (slot >= 0) {

@@ -12,10 +12,10 @@ namespace {
 // generation_tokens_total only counts finished requests, so use the
 // running-included completion counter where the build has one, else add the
 // live streams' gauge (SPEC.md §5, open question 1).
-float genLive(const Sample& s, Engine e) {
+double genLive(const Sample& s, Engine e) {
   if (e == Engine::TENSORFOLD) {
     if (s.has(F_GEN_LIVE)) return s.get(F_GEN_LIVE);
-    float running = s.has(F_GEN_RUNNING) ? s.get(F_GEN_RUNNING) : 0.0f;
+    double running = s.has(F_GEN_RUNNING) ? s.get(F_GEN_RUNNING) : 0.0;
     return s.get(F_GEN_TOKENS) + running;
   }
   return s.get(F_GEN_TOKENS);
@@ -205,7 +205,7 @@ bool Deriver::onSample(const Sample& s, const Identity& id, const ServerInfo& in
 
   // Track token progress while requests are running for stuck detection.
   // Never uses GPU utilization; requires an exported generated-token counter.
-  const float cur_gen_live = genLive(s, id.engine);
+  const double cur_gen_live = genLive(s, id.engine);
   const float running_now = s.get(F_RUNNING);
   if (id.engine != Engine::UNKNOWN && !isnan(running_now) && running_now > 0 && !isnan(cur_gen_live)) {
     if (!tracking_progress_) {

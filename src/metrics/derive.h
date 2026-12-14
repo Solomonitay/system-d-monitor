@@ -90,7 +90,7 @@ class Deriver {
   // Stuck detection (token progress while running > 0; never GPU utilization).
   uint32_t stuck_after_s_ = DEFAULT_STUCK_AFTER_S;
   bool tracking_progress_ = false;
-  float last_gen_progress_ = NAN;
+  double last_gen_progress_ = NAN;
   uint32_t last_progress_ms_ = 0;
 
   // Cumulative work totals observed since monitor boot and since local midnight.

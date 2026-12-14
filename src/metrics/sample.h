@@ -57,7 +57,7 @@ struct StreamSample {
 
 struct Sample {
   uint32_t t_ms = 0;  // millis() when the response finished
-  float v[F_COUNT];
+  double v[F_COUNT];  // double: a float loses single tokens past 2^24
   StreamSample streams[SAMPLE_STREAMS];
   char model_name[48] = "";  // vLLM's model_name label, first seen
 
@@ -66,8 +66,8 @@ struct Sample {
   uint16_t n_vllm = 0;
 
   Sample() {
-    for (float& x : v) x = NAN;
+    for (double& x : v) x = NAN;
   }
-  float get(Field f) const { return v[f]; }
+  double get(Field f) const { return v[f]; }
   bool has(Field f) const { return !isnan(v[f]); }
 };

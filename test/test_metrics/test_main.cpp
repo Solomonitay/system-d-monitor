@@ -768,6 +768,32 @@ static void test_stuck_detection_and_recovery() {
   TEST_ASSERT_NOT_EQUAL(Activity::STUCK, v.activity);
 }
 
+static void test_prom_counter_keeps_single_tokens() {
+  Sample s = parse("vllm:generation_tokens_total{model_name=\"m\"} 1000000002\n");
+  TEST_ASSERT_TRUE(s.get(F_GEN_TOKENS) == 1000000002.0);
+  Sample s2 = parse("vllm:generation_tokens_total{model_name=\"m\"} 1e39\n");
+  TEST_ASSERT_TRUE(std::isnan(s2.get(F_GEN_TOKENS)));
+}
+
+// A counter past 2^24 loses single tokens while stored as float; with a slow
+// stream (2 tokens per 2 s poll) the stuck timer must still see progress and
+// never mark the request stuck.
+static void test_stuck_with_huge_counters() {
+  Rig r;
+  r.d.setStuckAfterS(30);
+  Sample s0 = r.at(0, 0, 0, 0, 0, 0, 0);
+  s0.v[F_GEN_TOKENS] = 1e9;
+  r.d.onSample(s0, r.id, r.info);
+  for (int k = 1; k <= 40; k++) {
+    Sample s = r.at(k * 2000u, 1, 0, 0, 0, 0, 1);  // running = 1 (the last argument)
+    s.v[F_GEN_TOKENS] = 1e9 + 2.0 * k;             // 2 tokens per poll
+    r.d.onSample(s, r.id, r.info);
+  }
+  View v = r.view(80000);
+  TEST_ASSERT_NOT_EQUAL(Activity::STUCK, v.activity);
+  TEST_ASSERT_NOT_EQUAL(ServerState::STUCK, v.state);
+}
+
 // millis() wraps after ~49.7 days: stuck timing must use unsigned differences.
 static void test_stuck_across_millis_wrap() {
   Rig r;
@@ -934,6 +960,8 @@ int main() {
   RUN_TEST(test_wifi_connecting_at_boot);
   RUN_TEST(test_live_activity_states);
   RUN_TEST(test_stuck_detection_and_recovery);
+  RUN_TEST(test_prom_counter_keeps_single_tokens);
+  RUN_TEST(test_stuck_with_huge_counters);
   RUN_TEST(test_stuck_across_millis_wrap);
   RUN_TEST(test_throughput_totals_and_midnight_reset);
   RUN_TEST(test_finished_requests_fallback);
