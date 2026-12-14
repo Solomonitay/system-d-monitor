@@ -3038,15 +3038,16 @@ static void test_alert_band() {
     TEST_ASSERT_EQUAL_UINT8_MESSAGE(theme::BAD, g.at(start + i, 1).fg, line.c_str());
     TEST_ASSERT_EQUAL_UINT8_MESSAGE(ATTR_BOLD, g.at(start + i, 1).attr, line.c_str());
   }
-  // The rest of the row stays inside the box.
+  // The rest of the row stays blank.
   TEST_ASSERT_EQUAL_UINT16_MESSAGE(' ', g.at(widgets::CONTENT_END - 1, 1).ch, line.c_str());
-  TEST_ASSERT_EQUAL_UINT8_MESSAGE(theme::DIM, g.at(start + utf8Columns("SERVER DOWN"), 1).fg, line.c_str());
+  TEST_ASSERT_EQUAL_UINT8_MESSAGE(theme::BG, g.at(start + utf8Columns("SERVER DOWN"), 1).fg, line.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(line.find("no data") == std::string::npos, line.c_str());
   TEST_ASSERT_TRUE_MESSAGE(line.find("SERVER DOWN") != std::string::npos, line.c_str());
   TEST_ASSERT_TRUE_MESSAGE(line.find("OK ") == std::string::npos, line.c_str());  // state replaced
   // Up → no alert, and the header looks exactly as today.
   v.state = ServerState::IDLE;
   alerts::Alert none = alerts::top(v);
-  TEST_ASSERT_EQUAL_UINT8(0, none.level);
+  TEST_ASSERT_EQUAL_UINT8(alerts::NONE, none.level);
   TEST_ASSERT_EQUAL_CHAR('\0', none.text[0]);
   Grid g2;
   pages::overview(g2, demoView());
@@ -3055,6 +3056,29 @@ static void test_alert_band() {
   std::getline(in2, line);
   TEST_ASSERT_TRUE_MESSAGE(line.find("OK BUSY") != std::string::npos, line.c_str());
   TEST_ASSERT_TRUE_MESSAGE(line.find("SERVER DOWN") == std::string::npos, line.c_str());
+}
+
+// A WARN-level alert is drawn in the theme's warning colour. No current rule
+// produces one, so the band is drawn through a synthetic alert.
+static void test_alert_warn_colour() {
+  Grid g;
+  const alerts::Alert warn = alerts::alertForTest(alerts::WARN, demoView());
+  TEST_ASSERT_EQUAL_UINT8(alerts::WARN, warn.level);
+  pages::chrome(g, demoView(), &warn);
+  const int width = utf8Columns(warn.text);
+  const int start = widgets::CONTENT_COL + (widgets::CONTENT_END - widgets::CONTENT_COL - width) / 2;
+  for (int i = 0; i < width; i++) {
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(theme::WARN, g.at(start + i, 1).fg, warn.text);
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(ATTR_BOLD, g.at(start + i, 1).attr, warn.text);
+  }
+  // The rest of the row stays blank, and the level mapping is right: a CRIT
+  // alert goes to the bad colour.
+  TEST_ASSERT_EQUAL_UINT8_MESSAGE(theme::BG, g.at(start + width, 1).fg, warn.text);
+  const alerts::Alert crit = alerts::alertForTest(alerts::CRIT, demoView());
+  Grid g2;
+  pages::chrome(g2, demoView(), &crit);
+  const int start2 = widgets::CONTENT_COL + (widgets::CONTENT_END - widgets::CONTENT_COL - width) / 2;
+  TEST_ASSERT_EQUAL_UINT8_MESSAGE(theme::BAD, g2.at(start2, 1).fg, crit.text);
 }
 
 int main() {
@@ -3115,5 +3139,6 @@ int main() {
   RUN_TEST(test_ask_result_and_hits);
   RUN_TEST(test_ask_page_draws);
   RUN_TEST(test_alert_band);
+  RUN_TEST(test_alert_warn_colour);
   return UNITY_END();
 }

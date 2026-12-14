@@ -517,50 +517,36 @@ Values are illustrative, and assume TensorFold already exports Appendix A.
 
 | Rows | Box | Content |
 |---|---|---|
-<<<<<<< HEAD
 | 1–4 | header (BORDER) | top edge: `┐SYSTEM-D┌─────┐11-02-26 7:42:10 PM┌─┐` (two notches; the border between them is the divider, 5–6 columns; the date is **MM-DD-YY** and the date + time notch sits one `─` from the Wi-Fi notch; user request, 2026-11-02) and the Wi-Fi strength as braille bars `┐⣀⣤⣶⣿┌` in the top-right notch (RSSI ≥ −55/−67/−75/−85 dBm → 4/3/2/1 lit; lit bars in the fixed state colours: 3–4 green, 2 orange, 1 red, unlit dim; user request, 2026-11-08); row 2: **server name · IP** (the resolved address), state right-aligned (§8); row 3: **engine · model**; bottom edge |
 | 5–10 | Activity (BOX2) | top-right notch shows the sparkline span (`120s`, `60s`, `5m`, …); rows 6–7: 2× prominent activity state (`GENERATING` good, `PREFILLING` prefill, `QUEUED` title, `STUCK` warn, `IDLE` dim) on the left and 2× live decode speed (`tok/s` / `live`) on the right; rows 8–9: `run x/max · wait n` and contextual sub-line (`no tok 1m14s` [plus `· 22W` if `gpu_power_w` hook is populated] in warn when `STUCK`, `prefilling Ns` in prefill, `waiting in queue` when `QUEUED`, blank when `IDLE`) beside the 2-row 60-sample pixel-bar speed trend |
 | 11–15 | Throughput (BOX3) | rows 12–13: 2× tokens generated and requests finished **Today** (reset at local midnight via NTP); row 14: **Since boot** totals. When the NTP clock is not set, rows 12–13 promote **Since boot** to the 2× row and row 14 reads `clock not set · counting since boot` |
 | 16–20 | Engine (BOX4) | row 17: KV cache % with wide dynamic bar (3–22 cells) and `used/cap tok` (`KV peak` lives on Graphs); row 18: `PP last … · TTFT …`; row 19: `MTP … · cache-hit …`; bottom edge = footer: `┘≡└` settings notch, `┘poll 2s · ok 0.4s ago└` (or the problem, §8), `┘tap: graphs└` or `┘1/2└` |
-=======
-| 1–4 | header (BORDER) | top edge: `┐SYSTEM-D┌─────┐11-02-26 7:42:10 PM┌─┐` (two notches; the border between them is the divider, 5–6 columns; the date is **MM-DD-YY** and the date + time notch sits one `─` from the Wi-Fi notch; user request, 2026-11-02) and the Wi-Fi strength as braille bars `┐⣀⣤⣶⣿┌` in the top-right notch (RSSI ≥ −55/−67/−75/−85 dBm → 4/3/2/1 lit; lit bars in the fixed state colours: 3–4 green, 2 orange, 1 red, unlit dim; user request, 2026-11-08); row 2: **server name · IP** (the resolved address), state right-aligned (§8), or the **alert band** (§7.1.1); row 3: **engine · model**; bottom edge |
-| 5–11 | Throughput (BOX2) | hero TG live at 2× + 2-row 120 s sparkline; `PP last 3,354/s · prefilling 12s`; `run x/max · wait n · TG avg … · max …` (since start, §5); `KV 31.4% ██░░░░ · peak 31.4% · 329K/1.0M tok` (Cache folded in; peak and the bar's width: §5 KV row) |
-| 12–17 | Streams (BOX3) | column labels `ctx tokens TTFT TG` in the top edge over their columns; 4 stream rows (dgx042's batch size) |
-| 18–20 | Averages (BOX4) | `TTFT · MTP · cache-hit`; bottom edge = footer: `┘≡└` settings notch, `┘poll 2s · ok 0.4s ago└` (or the problem, §8), `┘tap: graphs└` or `┘1/2└` |
->>>>>>> b70bfea (docs: alert band in SPEC and CHANGELOG)
 
 **Decode ≠ prefill:** the decode (TG) and prefill (PP) numbers and graphs
 always use two distinct colours (`decode`, `prefill` in §6), so the two
 rates can't be confused at a glance.
 
-<<<<<<< HEAD
 **Readability pass (2026-12-13):** `TG avg` / `TG max` since boot moved to
 the Graphs page (`boot` / `peak` in the TG box), `KV peak` already lives on
 Graphs (`KV % max`), and the 6-row per-slot `Streams` table was retired from
 the Overview (it showed `no data` on vLLM and on TensorFold builds without
 Appendix A; `StreamView` / linger derivation stays intact in `Deriver`). See
 `docs/plans/2026-12-13-live-activity-and-throughput-design.md`.
-=======
+
 ### 7.1.1 Alert band
 
 When something is wrong, the header's status row (row 2) shows the most
 important active alert centred across the full width in the theme's warning
 (**WARN**) or bad (**CRIT**) colour (`alerts::top()`, `src/ui/alerts.h`).
 With no alert the row shows the usual `server · IP` and state, exactly as
-before. One rule for now: the server on screen is **DOWN** → CRIT
-`SERVER DOWN` (the state is replaced by the alert; the footer keeps the
-reason). Two rules are planned but not implemented: a **request stuck** in
-prefill and a **GPU too hot** (needs the engine to export its temperature
-first).
-
-**Stream rows:**
-- `decoding` shows everything. TG is the stream's own Δtokens/Δt.
-- `prefill` has no first token yet, so TTFT and TG read `no data`.
-- `idle` shows ctx and tokens; TTFT and TG stay blank, because there's no
-  request to measure.
-- Before TensorFold exports Appendix A (today's 1.1.8), each row shows id,
-  ctx % and tokens, then `no data`.
->>>>>>> b70bfea (docs: alert band in SPEC and CHANGELOG)
+before. Rules, most important first: the server on screen is **DOWN**
+(3 failed polls) → CRIT `SERVER DOWN`; a **request stuck** (the deriver's
+STUCK state: running requests with no token progress for `STUCK_AFTER_S`)
+→ WARN `REQUEST STUCK`; the **GPU die or hottest thermal zone** at or past
+the Health page's temperature thresholds (`HEALTH_TEMP_WARN_C` /
+`HEALTH_TEMP_CRIT_C`) → WARN `GPU 87°C` / `ZONE 96°C`, CRIT with the value
+in the bad colour. The alert replaces the state on row 2; the footer keeps
+the reason.
 
 ### 7.2 Graphs
 
@@ -909,18 +895,11 @@ src/hw/       panel.cpp (ST7701 + RGB bus)  backlight.cpp  touch_gt911.cpp
               screen.cpp (diff + band blit to the PSRAM framebuffer)
 src/gfx/      grid.cpp  raster.cpp  font.cpp  font_ter10x20.h (generated)
               theme.cpp  platform.h (FAST_DATA / FAST_CODE)
-<<<<<<< HEAD
 src/net/      (M3) wifi.cpp  http_get.cpp  poller.cpp  agents.cpp
 src/metrics/  (M3–M4) prom.cpp  health_prom.cpp  tf_health.cpp  sample.h  derive.cpp  ring.h
-src/ui/       view.h  fmt.cpp  widgets.cpp  chrome.cpp  page_overview.cpp
+src/ui/       view.h  fmt.cpp  widgets.cpp  chrome.cpp  alerts.cpp  page_overview.cpp
               page_graphs.cpp  page_agents.cpp  page_keys.cpp  page_models.cpp
               page_health.cpp  sign.cpp  demo_view.cpp
-=======
-src/net/      (M3) wifi.cpp  http_get.cpp  poller.cpp
-src/metrics/  (M3–M4) prom.cpp  tf_health.cpp  sample.h  derive.cpp  ring.h
-src/ui/       view.h  fmt.cpp  widgets.cpp  chrome.cpp  alerts.cpp  page_overview.cpp
-              page_graphs.cpp  demo_view.cpp
->>>>>>> b70bfea (docs: alert band in SPEC and CHANGELOG)
 test/fixtures/tensorfold-1.1.8-idle/  metrics.txt health.json v1_models.json
 test/fixtures/tensorfold-2026-11-03-idle/  (same files, later build, §4.1)
 test/fixtures/tensorfold-2026-11-08-idle/  health.json (2.7 KB /health, §4.1)

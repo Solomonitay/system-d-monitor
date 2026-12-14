@@ -61,7 +61,7 @@ void truncate(char* dst, size_t n, const char* src, int cols) {
 //   │ gpu-box · 192.168.1.50            OK IDLE │
 //   │ TensorFold · deepseek-v4.1-flash-1017     │
 //   ╰───────────────────────────────────────────╯
-int chrome(Grid& g, const View& v) {
+int chrome(Grid& g, const View& v, const alerts::Alert* alert) {
   // Wi-Fi strength as rising braille bars, like the braille graphs.
   static const uint32_t BARS[4] = {0x28C0, 0x28E4, 0x28F6, 0x28FF};  // ⣀⣤⣶⣿
   const uint8_t box = theme::BORDER;
@@ -90,16 +90,15 @@ int chrome(Grid& g, const View& v) {
   // the whole row in the theme's warning or bad colour instead.
   StateLabel st = stateLabel(v.state);
   boxRow(g, 1, box);
-  const alerts::Alert alert = alerts::top(v);
-  if (alert.level) {
+  const alerts::Alert drawn = alert ? *alert : alerts::top(v);
+  if (drawn.level != alerts::NONE) {
     // The alert text centred across the full width in the theme's warning
-    // (WARN) or bad (CRIT) colour.
-    const uint8_t role = alert.level >= alerts::CRIT ? theme::BAD : theme::WARN;
+    // (WARN) or bad (CRIT) colour; the rest of the row stays blank.
+    const uint8_t role = drawn.level >= alerts::CRIT ? theme::BAD : theme::WARN;
     g.fill(CONTENT_COL, 1, CONTENT_END - CONTENT_COL, ' ', theme::BG);
-    const int width = utf8Columns(alert.text);
+    const int width = utf8Columns(drawn.text);
     const int start = CONTENT_COL + (CONTENT_END - CONTENT_COL - width) / 2;
-    g.text(start, 1, alert.text, role, ATTR_BOLD);
-    g.text(start + width, 1, fmt::NO_DATA, theme::DIM);  // fill the rest of the row
+    g.text(start, 1, drawn.text, role, ATTR_BOLD);
   } else {
     const int state_col = g.textRight(CONTENT_END, 1, st.text, st.role, ATTR_BOLD);
     Writer(g, 1, CONTENT_COL, state_col - 1)

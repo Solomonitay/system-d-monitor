@@ -12,15 +12,20 @@ namespace alerts {
 
 // Priority order: CRIT wins over WARN; among equal levels the first rule in
 // alerts.cpp wins.
-enum Level : uint8_t { WARN = 0, CRIT = 1 };
+enum Level : uint8_t { NONE = 0, WARN = 1, CRIT = 2 };
 
 struct Alert {
   uint8_t level;        // Level
   char text[40];        // shown across the header's status row
 };
 
-// Returns the most important active alert for the current view, or none
-// (level == 0, text empty). Rules are listed in alerts.cpp.
+// Returns the most important active alert for the current view, or NONE.
+// Rules are listed in alerts.cpp.
 Alert top(const View& v);
+
+// The alert drawn for a synthetic rule the test picks (n <= 0 never
+// applies), so the band's colour mapping can be checked for levels no
+// current rule produces.
+Alert alertForTest(int n, const View& v);
 
 }  // namespace alerts
