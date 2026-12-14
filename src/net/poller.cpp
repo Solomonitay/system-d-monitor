@@ -30,9 +30,9 @@ struct Timing {
 } g_timing;
 
 // Collects a small JSON body. TensorFold's /health grew to 2.7 KB on the
-// 2026-11 build (per-stream details), so 8 KB leaves headroom.
+// 2026-11 build (per-stream details), so the default 8 KB leaves headroom.
 struct Buffer {
-  char data[8192];
+  char data[JSON_BUF_BYTES];
   size_t len = 0;
   bool truncated = false;
 };
@@ -57,6 +57,8 @@ struct Slot {
   Deriver deriver;         // guarded by lock
   uint32_t retry_at = 0;   // guarded by lock
   char ip[16] = "";        // guarded by lock: last resolved address
+  char json_note[40] = "";  // guarded by lock: why an info reply was unusable, for the footer
+  const char* note_path = nullptr;  // task only: the request json_note is about
   ServerInfo info;         // task only
   Sample sample;           // task only
   Buffer json;             // task only
@@ -64,6 +66,8 @@ struct Slot {
   TaskHandle_t handle = nullptr;
   std::atomic<uint32_t> poll_after{0};  // millis(): first poll after a switch waits for this
 };
+
+static_assert(sizeof Slot::json_note == sizeof View::status, "json_note is copied into the footer");
 
 Slot* g_slots[4];
 int g_count = 0;
@@ -82,11 +86,26 @@ bool fetchJson(Slot& s, const char* path, bool (*parse)(const char*, size_t, Ser
   s.json.len = 0;
   s.json.truncated = false;
   http::Result r = http::get(s.cfg.host, s.cfg.port, path, toBuffer, &s.json, g_timing.connect_ms,
-                             g_timing.read_ms);
-  bool ok = r.err == http::Err::OK && parse(s.json.data, s.json.len, s.info);
-  LOGF("[%s] %-11s %s, %u B, %u ms%s\n", s.label, path, ok ? "ok" : "failed",
-       (unsigned)r.bytes, (unsigned)r.ms,
-       s.json.truncated ? " (truncated: over the JSON buffer)" : "");
+                             g_timing.read_ms, false, HTTP_MAX_MS, API_TOKEN);
+  const bool got = r.err == http::Err::OK && !s.json.truncated;
+  const bool ok = got && parse(s.json.data, s.json.len, s.info);
+  // A reply that arrived but can't be used goes on the footer; vLLM's empty
+  // /health is normal (the engine is told by /version), so it doesn't count.
+  const char* screen_note = s.json.truncated ? "too large" : got && !ok && s.json.len ? "bad JSON" : nullptr;
+  [[maybe_unused]] const char* log_note =
+      s.json.truncated ? "truncated (over JSON_BUF_BYTES)" : got && !ok && s.json.len ? "invalid JSON" : nullptr;
+  const bool clears = ok && s.note_path &&
+                      (strcmp(s.note_path, path) == 0 ||
+                       (strcmp(path, "/version") == 0 && strcmp(s.note_path, "/health") == 0));
+  if (screen_note || clears) {
+    xSemaphoreTake(s.lock, portMAX_DELAY);
+    if (screen_note) snprintf(s.json_note, sizeof s.json_note, "%s %s", path, screen_note);
+    else s.json_note[0] = '\0';
+    xSemaphoreGive(s.lock);
+    s.note_path = screen_note ? path : nullptr;
+  }
+  LOGF("[%s] %-11s %s, %u B, %u ms%s%s\n", s.label, path, ok ? "ok" : "failed",
+       (unsigned)r.bytes, (unsigned)r.ms, log_note ? ": " : "", log_note ? log_note : "");
   return ok;
 }
 
@@ -143,7 +162,7 @@ void task(void* arg) {
     s.sample = Sample();
     PromParser parser(s.sample);
     http::Result r = http::get(s.cfg.host, s.cfg.port, "/metrics", toParser, &parser,
-                               g_timing.connect_ms, g_timing.read_ms);
+                               g_timing.connect_ms, g_timing.read_ms, false, HTTP_MAX_MS, API_TOKEN);
     parser.finish();
     s.sample.t_ms = millis();
     if (r.ip[0]) {
@@ -249,6 +268,9 @@ void snapshot(int index, View& v, WifiLink link) {
   const uint32_t retry = (int32_t)(s.retry_at - now) > 0 ? s.retry_at - now : 0;
   s.deriver.fill(v, now, g_timing.poll_ms, link, retry);
   memcpy(v.server_ip, s.ip, sizeof v.server_ip);
+  const bool healthy = v.state == ServerState::IDLE || v.state == ServerState::BUSY ||
+                       v.state == ServerState::WARMING;
+  if (healthy && s.json_note[0]) memcpy(v.status, s.json_note, sizeof v.status);
   xSemaphoreGive(s.lock);
 }
 

@@ -7,6 +7,7 @@
 //   tap centre                     overview ↔ graphs (anywhere with 1 server)
 //   tap bottom-left corner (≡)     settings: refresh rate, brightness, theme
 //   hold 2.2 s anywhere            screen off (backlight); a tap turns it back on
+//   finger on the screen at boot   forget saved settings (back to config.h)
 //
 // One poller task per server (core 0) fetches the data; this loop (core 1)
 // handles touch and redraws after every poll and every clock second. Theme,
@@ -66,13 +67,16 @@ int list_page = 0;  // settings: page of the theme list
 uint8_t brightness_pct = BRIGHTNESS_PCT;
 int server = 0;  // index into kServers
 
-// Server and page are saved to NVS only once they've stayed put for
-// SAVE_DELAY_MS, and only if they changed. A flash write holds off the LCD
-// interrupts and can glitch the image (bring-up §2.10); this keeps it away
-// from the redraw and poll a switch causes, and rapid switching writes
-// nothing (user request, 2026-11-08: 9 s).
+// Server, page and the Settings choices are saved to NVS only once they've
+// stayed put for SAVE_DELAY_MS, and only if they changed. A flash write holds
+// off the LCD interrupts and can glitch the image (bring-up §2.10); this
+// keeps it away from the redraw and poll a switch causes, and rapid switching
+// writes nothing (user request, 2026-11-08: 9 s).
 constexpr uint32_t SAVE_DELAY_MS = 9000;
 uint8_t saved_server = 0, saved_page = 0;  // what NVS holds (no read-back)
+int saved_theme = 0;
+uint32_t saved_poll_ms = 0;
+uint8_t saved_bright_pct = 0;
 bool save_pending = false;
 bool auto_jumped = false;  // on the agents page because of an alert, until the user changes page
 uint32_t jump_ms = 0;      // when that jump happened
@@ -87,7 +91,11 @@ void saveIfSettled(uint32_t now) {
   if (!save_pending || now - changed_ms < SAVE_DELAY_MS) return;
   save_pending = false;
   // An alert's jump is not the user's choice: the saved page stays as it was.
-  const uint8_t p = auto_jumped ? saved_page : page == pages::Page::GRAPHS ? 1 : page == pages::Page::AGENTS || page == pages::Page::KEYS ? 2 : 0;
+  const pages::Page dash = page == pages::Page::SETTINGS ? back_to : page;
+  const uint8_t p = auto_jumped ? saved_page
+                    : dash == pages::Page::GRAPHS ? 1
+                    : dash == pages::Page::AGENTS || dash == pages::Page::KEYS ? 2
+                    : 0;
   if (server != saved_server) {
     prefs.putUChar("server", (uint8_t)server);
     saved_server = (uint8_t)server;
@@ -98,6 +106,45 @@ void saveIfSettled(uint32_t now) {
     saved_page = p;
     LOGF("saved page %u\n", p);
   }
+  if (theme_index != saved_theme) {
+    prefs.putString("theme", theme::get(theme_index).name);
+    saved_theme = theme_index;
+    LOGF("saved theme %s\n", theme::get(theme_index).name);
+  }
+  if (poller::pollMs() != saved_poll_ms) {
+    saved_poll_ms = poller::pollMs();
+    prefs.putUInt("poll_ms", saved_poll_ms);
+    LOGF("saved poll %u ms\n", (unsigned)saved_poll_ms);
+  }
+  if (brightness_pct != saved_bright_pct) {
+    prefs.putUChar("bright_pct", brightness_pct);
+    saved_bright_pct = brightness_pct;
+    LOGF("saved brightness %u%%\n", brightness_pct);
+  }
+}
+
+// A config.h value that Settings can override wins again after a reflash
+// when it changed: the saved choice is dropped. An unchanged one leaves the
+// saved choice alone (cfg_key remembers which value was compiled in).
+void dropIfDefaultChanged(const char* cfg_key, const char* key, uint32_t compiled) {
+  const bool known = prefs.isKey(cfg_key);
+  if (known && prefs.getUInt(cfg_key) == compiled) return;
+  if (known && prefs.isKey(key)) {
+    prefs.remove(key);
+    LOGF("config.h changed: dropped saved %s\n", key);
+  }
+  prefs.putUInt(cfg_key, compiled);
+}
+
+// A finger on the screen at power-on or reset clears everything saved
+// (Settings, page, server), so config.h applies again.
+constexpr uint32_t BOOT_RESET_WINDOW_MS = 250;
+bool touchedAtBoot() {
+  for (const uint32_t t0 = millis(); millis() - t0 < BOOT_RESET_WINDOW_MS; delay(TOUCH_POLL_MS)) {
+    const touch::Point p = touch::read();
+    if (p.fresh && p.down) return true;
+  }
+  return false;
 }
 uint32_t last_rotate = 0, last_touch_ms = 0;
 bool touch_ok = false;
@@ -340,7 +387,7 @@ void openSettings() {
 
 void setTheme(int index) {
   theme_index = index;
-  prefs.putString("theme", theme::get(theme_index).name);
+  markChanged();
   LOGF("theme -> %s\n", theme::get(theme_index).name);
   screen::invalidate();
   redraw();
@@ -352,7 +399,7 @@ void stepPoll(int dir) {
   i += dir;
   if (i < 0 || i >= pages::POLL_OPTION_COUNT) return;
   poller::setPollMs(pages::POLL_OPTIONS_MS[i]);
-  prefs.putUInt("poll_ms", pages::POLL_OPTIONS_MS[i]);
+  markChanged();
   LOGF("poll -> %u ms\n", (unsigned)pages::POLL_OPTIONS_MS[i]);
   redraw();
 }
@@ -364,7 +411,7 @@ void stepBrightness(int dir) {
   if (i < 0 || i >= pages::BRIGHTNESS_OPTION_COUNT) return;
   brightness_pct = pages::BRIGHTNESS_OPTIONS_PCT[i];
   updateBacklight(millis());  // just touched, so this is the chosen brightness even at night
-  prefs.putUChar("bright_pct", brightness_pct);
+  markChanged();
   LOGF("brightness -> %u%% (duty %u)\n", brightness_pct, pages::brightnessDuty(brightness_pct));
   redraw();
 }
@@ -598,19 +645,32 @@ void setup() {
   ota_trial = esp_ota_get_state_partition(esp_ota_get_running_partition(), &ota_state) == ESP_OK &&
               ota_state == ESP_OTA_IMG_PENDING_VERIFY;
   if (ota_trial) LOGLN("ota: trial boot, confirming within 10 min");
+
+  touch::Info tinfo;
+  touch_ok = touch::begin(&tinfo);
+  LOGF("touch %s\n", touch_ok ? "ok" : "not found");
+
   prefs.begin("sysd", false);
-  theme_index = theme::find(prefs.getString("theme", theme::DEFAULT_NAME).c_str());
-  const uint32_t poll_ms = prefs.getUInt("poll_ms", POLL_MS);
-  brightness_pct = prefs.getUChar("bright_pct", BRIGHTNESS_PCT);
+  if (touch_ok && touchedAtBoot()) {
+    prefs.clear();
+    pressed = swallow = true;  // the finger still down does nothing when lifted
+    press_ms = millis();
+    LOGLN("touched at boot: saved settings cleared");
+  }
+  dropIfDefaultChanged("cfg_poll_ms", "poll_ms", POLL_MS);
+  dropIfDefaultChanged("cfg_bright", "bright_pct", BRIGHTNESS_PCT);
+  saved_theme = theme_index = theme::find(prefs.getString("theme", theme::DEFAULT_NAME).c_str());
+  // Clamped: NVS may hold a value from an older build or a bad write.
+  const uint32_t raw_poll = prefs.getUInt("poll_ms", POLL_MS);
+  const uint8_t raw_bright = prefs.getUChar("bright_pct", BRIGHTNESS_PCT);
+  saved_poll_ms = constrain(raw_poll, kPollMsMin, kPollMsMax);
+  saved_bright_pct = constrain(raw_bright, kBrightnessMin, kBrightnessMax);
+  brightness_pct = saved_bright_pct;
   saved_page = prefs.getUChar("page", 0);
   if (saved_page > 2 || (saved_page == 2 && !agents::enabled())) saved_page = 0;
   page = saved_page == 2 ? pages::Page::AGENTS : saved_page ? pages::Page::GRAPHS : pages::Page::OVERVIEW;
   saved_server = prefs.getUChar("server", 0);
   server = saved_server % kServerCount;
-
-  touch::Info tinfo;
-  touch_ok = touch::begin(&tinfo);
-  LOGF("touch %s\n", touch_ok ? "ok" : "not found");
 
   // Wi-Fi before the display: its start-up reads and writes flash (PHY
   // calibration, saved config), and a long flash operation while the RGB
@@ -629,7 +689,7 @@ void setup() {
   screen::begin(gfx);
   logMemory("after panel");
 
-  poller::begin(kServers, kServerCount, server, poll_ms, CONNECT_MS, READ_MS);
+  poller::begin(kServers, kServerCount, server, saved_poll_ms, CONNECT_MS, READ_MS);
   agents::begin(CONNECT_MS, READ_MS);
   agents::setActive(page == pages::Page::AGENTS);
 

@@ -26,9 +26,12 @@ inline bool bodyShort(long content_length, size_t bytes) { return content_length
 
 using Sink = void (*)(const char* data, size_t len, void* ctx);
 
+// error_body: also deliver the body of a non-200 reply (err stays STATUS).
+// max_ms caps the whole request; a non-empty token is sent as
+// "Authorization: Bearer <token>".
 Result get(const char* host, uint16_t port, const char* path, Sink sink, void* ctx,
-           uint32_t connect_ms, uint32_t read_ms,
-           bool error_body = false);  // error_body: also deliver the body of a non-200 reply (err stays STATUS)
+           uint32_t connect_ms, uint32_t read_ms, bool error_body = false,
+           uint32_t max_ms = 5000, const char* token = nullptr);
 
 // Short reason for the footer: "dns gpu-box.lan", "refused", "timeout", "http 503", …
 void describe(const Result& r, const char* host, char* out, size_t len);
