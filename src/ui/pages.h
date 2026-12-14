@@ -8,7 +8,7 @@
 // page from the View. Arduino-free.
 namespace pages {
 
-enum class Page : uint8_t { OVERVIEW, GRAPHS, HEALTH, SETTINGS, AGENTS, KEYS, MODELS };  // HEALTH, AGENTS, KEYS, MODELS: local additions (health_prom.h, agents.h, keys.h, models.h)
+enum class Page : uint8_t { OVERVIEW, GRAPHS, HEALTH, SETTINGS, AGENTS, KEYS, MODELS, ASK };  // HEALTH, AGENTS, KEYS, MODELS, ASK: local additions (health_prom.h, agents.h, keys.h, models.h, ask.h)
 
 void overview(Grid& g, const View& v);
 void graphs(Grid& g, const View& v);
