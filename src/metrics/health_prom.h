@@ -48,7 +48,7 @@ struct HealthSample {
   float disk_used_b = NAN;         // nv_disk_used_bytes  (mountpoint="/" preferred)
   float uptime_s = NAN;            // nv_uptime_seconds
 
-  uint16_t matched = 0;            // recognised nv_* metric lines parsed
+  uint32_t matched = 0;            // recognised nv_* metric lines parsed
 };
 
 class HealthPromParser {
