@@ -212,6 +212,19 @@ void fetchModels(Body& body) {
   g_gen++;
 }
 
+// /swap: where a model swap stands (phase, and the new model's first measured speed). Polled after /models while a
+// swap runs, on entering the page, and once more when it ends (swapWanted). A failed or unparsable answer reads as no
+// swap: never a stale "loading" that would block the rows.
+void fetchSwap(Body& body) {
+  const http::Result r = fetch("/swap", body, true, 2000);
+  SwapView got;
+  const bool ok = r.err == http::Err::OK && r.status == 200 && parseSwap(body.data, got);
+  xSemaphoreTake(g_lock, portMAX_DELAY);
+  g_models.swap = ok ? got : SwapView();
+  xSemaphoreGive(g_lock);
+  g_gen++;
+}
+
 // One /agents poll: the tiles, active-agent summary for MODELS, and the alert when more agents need the user.
 void pollAgents(Body& body, AgentsView& parsed, int& need) {
   char path[PATH_LEN];
@@ -304,6 +317,7 @@ void task(void*) {
       }
       if (g_models_on) {  // asleep: no stale rows on wake
         xSemaphoreTake(g_lock, portMAX_DELAY);
+        g_models.swap = SwapView();
         if (g_models.id[0]) {
           modelsClear(g_models, "loading...");
           g_models.changed_ms = millis();
@@ -316,7 +330,14 @@ void task(void*) {
     const bool keys = g_keys_on, models = g_models_on;  // main.cpp shows one of the two at a time
     const bool page_fresh = (keys || models) && g_page_fresh.exchange(false);
     switch (agentsNextPoll(keys, models, page_fresh, millis() - last_agents, KEYS_AGENTS_EVERY_MS)) {
-      case AgentsPoll::MODELS: fetchModels(body); break;
+      case AgentsPoll::MODELS: {
+        fetchModels(body);
+        xSemaphoreTake(g_lock, portMAX_DELAY);
+        const bool swap = g_models.id[0] && swapWanted(g_models.state, g_models.swap, page_fresh);
+        xSemaphoreGive(g_lock);
+        if (swap) fetchSwap(body);
+        break;
+      }
       case AgentsPoll::KEYS: fetchKeys(body); break;
       case AgentsPoll::AGENTS:
         last_agents = millis();
@@ -378,6 +399,7 @@ void setKeys(bool on) {
 void setModels(bool on) {
   if (on && enabled() && !g_models_on) {  // each time the page is entered: no rows until the first answer
     xSemaphoreTake(g_lock, portMAX_DELAY);
+    g_models.swap = SwapView();
     modelsClear(g_models, "loading...");  // field by field: a whole ModelsView{} would be 4 KB on the caller's stack
     g_models.status[0] = '\0';
     g_models.status_ms = 0;

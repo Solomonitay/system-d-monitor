@@ -24,6 +24,9 @@ SHOTS = [  # (file, page, theme)
     ("models.png", "models", "SYSTEM-D"),
     ("models-armed.png", "models-armed", "SYSTEM-D"),
     ("models-p2.png", "models-p2", "SYSTEM-D"),
+    ("swap-loading.png", "swap-loading", "SYSTEM-D"),
+    ("swap-ready.png", "swap-ready", "SYSTEM-D"),
+    ("swap-failed.png", "swap-failed", "SYSTEM-D"),
     ("agents.png", "agents", "SYSTEM-D"),
     ("agents-detail.png", "agents-detail", "SYSTEM-D"),
 ]

@@ -3,7 +3,7 @@
 
 // Host renderer for screenshots: draws a page with the firmware's own grid,
 // font and rasteriser and writes a 480×480 binary PPM.
-//   render_screen <overview|graphs|settings|models|models-armed|models-p2|agents|agents-detail> <theme name> <out.ppm>
+//   render_screen <overview|graphs|settings|models|models-armed|models-p2|swap-loading|swap-ready|swap-failed|agents|agents-detail> <theme name> <out.ppm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -34,7 +34,7 @@ AgentsView demoAgents() {
   return v;
 }
 
-ModelsView demoModels(int page = 0, bool armed = false) {
+ModelsView demoModels(int page = 0, bool armed = false, const char* swap = nullptr, const char* state = nullptr) {
   ModelsView v;
   parseModelsPage(
       "#M1|id=0123abcd|state=serving Qwen4-35B-A3B\n"
@@ -49,6 +49,8 @@ ModelsView demoModels(int page = 0, bool armed = false) {
   const AgentsView av = demoAgents();
   modelsSetAgents(v, av, true);
   v.page = page;
+  if (swap) parseSwap(swap, v.swap);
+  if (state) snprintf(v.state, sizeof v.state, "%s", state);
   if (armed) {
     v.armed = 1;
     v.prompt = true;
@@ -61,7 +63,7 @@ ModelsView demoModels(int page = 0, bool armed = false) {
 
 int main(int argc, char** argv) {
   if (argc != 4) {
-    fprintf(stderr, "usage: %s <overview|graphs|settings|models|models-armed|models-p2|agents|agents-detail> <theme> <out.ppm>\n",
+    fprintf(stderr, "usage: %s <overview|graphs|settings|models|models-armed|models-p2|swap-loading|swap-ready|swap-failed|agents|agents-detail> <theme> <out.ppm>\n",
             argv[0]);
     return 2;
   }
@@ -72,6 +74,16 @@ int main(int argc, char** argv) {
   else if (!strcmp(argv[1], "models")) pages::models(g, demoModels(0, false), "12-13-26 3:04:12 PM");
   else if (!strcmp(argv[1], "models-armed")) pages::models(g, demoModels(0, true), "12-13-26 3:04:12 PM");
   else if (!strcmp(argv[1], "models-p2")) pages::models(g, demoModels(1, false), "12-13-26 3:04:12 PM");
+  else if (!strcmp(argv[1], "swap-loading"))
+    pages::models(g, demoModels(0, false, "#W1|phase=loading|label=Qwen3.8-27B|min=3|ttft=|tps=|why=\n", "switching Qwen3.8-27B 3m loading-weights"),
+                  "12-13-26 3:04:12 PM");
+  else if (!strcmp(argv[1], "swap-ready"))
+    pages::models(g, demoModels(0, false, "#W1|phase=ready|label=Qwen3.8-27B|min=4|ttft=420|tps=412|why=\n", "serving Qwen3.8-27B"),
+                  "12-13-26 3:04:12 PM");
+  else if (!strcmp(argv[1], "swap-failed"))
+    pages::models(g, demoModels(0, false, "#W1|phase=failed|label=Qwen3.8-27B|min=1|ttft=|tps=|why=spark-qwen: could not start 27b\n",
+                                "failed: could not start 27b"),
+                  "12-13-26 3:04:12 PM");
   else if (!strcmp(argv[1], "agents")) pages::agents(g, demoAgents(), "12-13-26 3:04:12 PM", -1, 0);
   else if (!strcmp(argv[1], "agents-detail")) pages::agents(g, demoAgents(), "12-13-26 3:04:12 PM", 0, 0);
   else pages::draw(!strcmp(argv[1], "graphs") ? pages::Page::GRAPHS : pages::Page::OVERVIEW, g, demoView());
