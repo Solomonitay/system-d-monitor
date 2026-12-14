@@ -15,6 +15,7 @@
 #include "golden.h"
 #include "gfx/grid.h"
 #include "gfx/raster.h"
+#include "ui/alerts.h"
 #include "ui/demo_view.h"
 #include "gfx/theme.h"
 #include "ui/agents.h"
@@ -277,7 +278,16 @@ static void test_state_colours_in_every_theme() {
     v.state = w.state;
     Grid g;
     pages::overview(g, v);
-    TEST_ASSERT_EQUAL_UINT8(w.role, g.at(GRID_COLS - 3, 1).fg);  // last letter of the state, row 2
+    if (w.state == ServerState::DOWN) {
+      // The alert band replaces the state on row 2 (SPEC.md §7.1).
+      std::istringstream in(g.dump());
+      std::string line;
+      std::getline(in, line);
+      std::getline(in, line);
+      TEST_ASSERT_TRUE_MESSAGE(line.find("SERVER DOWN") != std::string::npos, line.c_str());
+    } else {
+      TEST_ASSERT_EQUAL_UINT8(w.role, g.at(GRID_COLS - 3, 1).fg);  // last letter of the state, row 2
+    }
     for (int i = 0; i < theme::count(); i++)
       TEST_ASSERT_EQUAL_HEX16_MESSAGE(w.rgb, theme::get(i).rgb565[w.role], theme::get(i).name);
   }
@@ -2168,6 +2178,7 @@ static void test_keys_page() {
   TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "Play/Pause"));
 }
 
+<<<<<<< HEAD
 // Seven rows, two pages: a serving lane, two lanes whose load stops agents (CF), one not downloaded, two Ollama
 // models (C) and a beside lane that is display only.
 static const char* MODELS_BODY =
@@ -3008,6 +3019,47 @@ static void test_overview_health_badge_only_when_enabled() {
 }
 
 
+=======
+// Alert band (SPEC.md §7.1): the server DOWN shows a CRIT alert in the
+// header's status row; up, there is none and the header looks as today.
+static void test_alert_band() {
+  // DOWN → CRIT alert, shown centred across the status row in the bad colour.
+  View v = demoView();
+  v.state = ServerState::DOWN;
+  alerts::Alert a = alerts::top(v);
+  TEST_ASSERT_EQUAL_UINT8(alerts::CRIT, a.level);
+  TEST_ASSERT_EQUAL_STRING("SERVER DOWN", a.text);
+  Grid g;
+  pages::overview(g, v);
+  std::istringstream in(g.dump());
+  std::string line;
+  std::getline(in, line);  // row 0: top edge
+  std::getline(in, line);  // row 1: the status row
+  const int start = 2 + (widgets::CONTENT_END - 2 - utf8Columns("SERVER DOWN")) / 2;  // centred
+  for (int i = 0; i < utf8Columns("SERVER DOWN"); i++) {
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(theme::BAD, g.at(start + i, 1).fg, line.c_str());
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(ATTR_BOLD, g.at(start + i, 1).attr, line.c_str());
+  }
+  // The rest of the row stays inside the box.
+  TEST_ASSERT_EQUAL_UINT16_MESSAGE(' ', g.at(widgets::CONTENT_END - 1, 1).ch, line.c_str());
+  TEST_ASSERT_EQUAL_UINT8_MESSAGE(theme::DIM, g.at(start + utf8Columns("SERVER DOWN"), 1).fg, line.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(line.find("SERVER DOWN") != std::string::npos, line.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(line.find("OK ") == std::string::npos, line.c_str());  // state replaced
+  // Up → no alert, and the header looks exactly as today.
+  v.state = ServerState::IDLE;
+  alerts::Alert none = alerts::top(v);
+  TEST_ASSERT_EQUAL_UINT8(0, none.level);
+  TEST_ASSERT_EQUAL_CHAR('\0', none.text[0]);
+  Grid g2;
+  pages::overview(g2, demoView());
+  std::istringstream in2(g2.dump());
+  std::getline(in2, line);
+  std::getline(in2, line);
+  TEST_ASSERT_TRUE_MESSAGE(line.find("OK BUSY") != std::string::npos, line.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(line.find("SERVER DOWN") == std::string::npos, line.c_str());
+}
+
+>>>>>>> 7725aa0 (ui: alert band in the header status row)
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_overview_matches_golden);
@@ -3049,6 +3101,7 @@ int main() {
   RUN_TEST(test_keys_parse);
   RUN_TEST(test_keys_hit_confirm_guard);
   RUN_TEST(test_keys_page);
+<<<<<<< HEAD
   RUN_TEST(test_models_parse);
   RUN_TEST(test_models_parse_fuzz);
   RUN_TEST(test_models_widest_row);
@@ -3065,5 +3118,8 @@ int main() {
   RUN_TEST(test_overview_health_badge_only_when_enabled);
   RUN_TEST(test_ask_result_and_hits);
   RUN_TEST(test_ask_page_draws);
+=======
+  RUN_TEST(test_alert_band);
+>>>>>>> 7725aa0 (ui: alert band in the header status row)
   return UNITY_END();
 }
