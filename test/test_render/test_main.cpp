@@ -2047,6 +2047,68 @@ static std::string dumpRow(const Grid& g, int row) {
   return line;
 }
 
+// Cheap fuzz: mutations of a valid /models body either parse to bounded,
+// printable fields or leave the view untouched, and every result draws.
+static void test_models_parse_fuzz() {
+  uint32_t seed = 4242;
+  auto rnd = [&]() { return seed = seed * 1103515245u + 12345u, (seed >> 16) & 0x7FFF; };
+  const char junk[] = "|\n\r#CF0aZ ~\x7F\x80\xC3\x01";
+  static ModelsView v;
+  Grid g;
+  int parsed = 0;
+  for (int iter = 0; iter < 3000; iter++) {
+    std::string b = MODELS_BODY;
+    for (int m = 0, n = 1 + rnd() % 4; m < n; m++) {
+      const size_t at = rnd() % b.size();
+      switch (rnd() % 3) {
+        case 0: b[at] = junk[rnd() % (sizeof junk - 1)]; break;
+        case 1: b.erase(at, 1 + rnd() % 4); break;
+        default: b.insert(at, std::string(1 + rnd() % 50, junk[rnd() % (sizeof junk - 1)]));
+      }
+      if (b.empty()) b = "#";
+    }
+    modelsClear(v, "before");
+    if (!parseModelsPage(b.c_str(), v)) {
+      TEST_ASSERT_EQUAL_STRING("before", v.msg);  // untouched
+      continue;
+    }
+    parsed++;
+    TEST_ASSERT_TRUE(v.n <= MODELS_MAX);
+    TEST_ASSERT_EQUAL(8, (int)strlen(v.id));
+    for (int i = 0; i < v.n; i++) {
+      TEST_ASSERT_TRUE(v.label[i][0] && strlen(v.label[i]) < sizeof v.label[0]);
+      for (const char* c = v.label[i]; *c; c++) TEST_ASSERT_TRUE(*c >= ' ' && *c <= '~' && *c != '|');
+      for (const char* c = v.note[i]; *c; c++) TEST_ASSERT_TRUE(*c >= ' ' && *c <= '~' && *c != '|');
+      for (const char* c = v.st[i]; *c; c++) TEST_ASSERT_TRUE(*c == ' ' || (*c >= 'a' && *c <= 'z'));
+    }
+    v.page = rnd() % 12;
+    v.armed = v.n ? (int)(rnd() % v.n) : -1;
+    pages::models(g, v, "12-13-26 9:41:07 PM");
+  }
+  TEST_ASSERT_TRUE(parsed > 100);  // the mutations do reach the row checks
+}
+
+// The widest fields the parser allows keep each row's label and state pill apart.
+static void test_models_widest_row() {
+  std::string body = "#M1|id=0123abcd|state=serving " + std::string(38, 'S') + "\n";
+  for (int i = 1; i <= 4; i++)
+    body += std::to_string(i) + "|" + std::string(30, 'A' + i) + "|abcdefghij|" + (i % 2 ? "CF" : "C") + "|" +
+            std::string(46, 'n') + "\n";
+  static ModelsView v;
+  TEST_ASSERT_TRUE(parseModelsPage(body.c_str(), v));
+  for (int armed = -1; armed < 4; armed++) {
+    v.armed = armed;
+    Grid g;
+    pages::models(g, v, "12-13-26 12:41:07 PM");
+    const std::string d = g.dump();
+    for (int i = 1; i <= 4; i++) {
+      TEST_ASSERT_TRUE(d.find(std::string(30, 'A' + i)) != std::string::npos);
+      TEST_ASSERT_TRUE(d.find(std::string(30, 'A' + i) + "   abcdefghij") != std::string::npos);  // pill keeps its pad
+    }
+    TEST_ASSERT_TRUE(d.find("nnn\xE2\x80\xA6") != std::string::npos);  // 46-char notes are cut with an ellipsis
+  }
+}
+
 static void test_models_parse() {
   ModelsView v;
   v.page = 1;
@@ -2546,6 +2608,8 @@ int main() {
   RUN_TEST(test_keys_hit_confirm_guard);
   RUN_TEST(test_keys_page);
   RUN_TEST(test_models_parse);
+  RUN_TEST(test_models_parse_fuzz);
+  RUN_TEST(test_models_widest_row);
   RUN_TEST(test_models_hit_confirm);
   RUN_TEST(test_models_page);
   RUN_TEST(test_models_agents_and_poll);
