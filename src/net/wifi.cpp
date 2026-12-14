@@ -222,4 +222,10 @@ void clock(char* out, size_t len) {
   snprintf(out, len, "%s %s", date, time[0] == '0' ? time + 1 : time);  // drop the hour's leading zero
 }
 
+int32_t localDay() {
+  struct tm t;
+  if (!localTime(t)) return -1;
+  return (int32_t)((t.tm_year + 1900) * 10000 + (t.tm_mon + 1) * 100 + t.tm_mday);
+}
+
 }  // namespace net

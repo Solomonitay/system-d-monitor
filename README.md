@@ -123,8 +123,9 @@ Then edit `include/config.h`:
 
 - Optional settings further down `config.h`: `ROTATE_S`, `POLL_MS`,
   `CONNECT_MS`, `READ_MS`, `HTTP_MAX_MS`, `JSON_BUF_BYTES`, `API_TOKEN`
-  (optional bearer token), `BRIGHTNESS_PCT` and `SERIAL_LOG` (0 = silent,
-  the default; 1 = serial log for troubleshooting).
+  (optional bearer token), `STUCK_AFTER_S` (default 60 s; 0 = off),
+  `BRIGHTNESS_PCT` and `SERIAL_LOG` (0 = silent, the default;
+  1 = serial log for troubleshooting).
 - The header clock is set over NTP: `NTP_SERVERS` (default `pool.ntp.org`,
   then `time.cloudflare.com`) every `NTP_SYNC_H` hours (default 1). On a
   network without internet, put a local NTP server there. With the agents
@@ -217,6 +218,8 @@ pio run -e mirror && .pio/build/mirror/program        # q quits; 1-4 or ←/→ 
 
 | Term | Meaning |
 |---|---|
+| **Activity** | prominent 2× live state: `IDLE`, `GENERATING`, `PREFILLING`, `QUEUED`, or `STUCK` (requests running with no token progress for `STUCK_AFTER_S` seconds, shown in the warning colour) |
+| **Today / Since boot** | tokens generated and requests finished observed by the monitor: **Today** resets at local midnight using the NTP clock; if the clock isn't set yet, it shows **Since boot** |
 | **TG** / **PP** | decode (token generation) / prefill (prompt processing), in tokens per second. Always shown in two different colours |
 | **live** | tokens the server produced per real second, summed over every request running at once: throughput as seen from outside. Updates every poll |
 | **TG avg / max** | average and peak live TG since the monitor started (or the server restarted), counting only polls where it was generating and on screen |
@@ -227,7 +230,7 @@ pio run -e mirror && .pio/build/mirror/program        # q quits; 1-4 or ←/→ 
 | **KV peak** | the highest KV reading in the recent history (the last 60 polls: 60 s at a 1 s refresh, 2 min at 2 s), so you can still see how full the cache got after a request finishes |
 | **Streams** | per-request slots (TensorFold). Columns read `no data` unless the server exports per-stream metrics (`SPEC.md`, Appendix A). When a request finishes, its row stays for **10 s** marked `done`, showing its final values, so you can still read it |
 | **TTFT · MTP · cache-hit** | mean time to first token · speculative-decoding acceptance (accepted ÷ drafted tokens) · prompt tokens served from the prefix cache |
-| **header** | `SYSTEM-D`, the date (MM-DD-YY) and time, and the board's Wi-Fi signal as braille bars `⣀⣤⣶⣿` (top right: green at 3–4 bars, orange at 2, red at 1); then server name · IP with its state, in the same colours in every theme: green `OK IDLE` / `OK BUSY` / `OK WARM`; orange `CONNECTING` (just after boot or a server switch), `OK RESTART`, `STALE`; red `DOWN`, `NO WIFI`, `UNKNOWN`; then engine · model |
+| **header** | `SYSTEM-D`, the date (MM-DD-YY) and time, and the board's Wi-Fi signal as braille bars `⣀⣤⣶⣿` (top right: green at 3–4 bars, orange at 2, red at 1); then server name · IP with its state, in the same colours in every theme: green `OK IDLE` / `OK BUSY` / `OK WARM`; orange `STUCK`, `CONNECTING` (just after boot or a server switch), `OK RESTART`, `STALE`; red `DOWN`, `NO WIFI`, `UNKNOWN`; then engine · model |
 | **footer** | `≡` (settings), then `poll 2s · ok 0.4s ago`, or the problem (`timeout · retry 8s`, `dns gpu-box.lan`, `not TensorFold or vLLM`, …) |
 | **no data** | not exported, not received yet, or nothing happened in the window |
 

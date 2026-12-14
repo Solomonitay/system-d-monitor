@@ -10,7 +10,11 @@
 constexpr int RING_LEN = 60;  // 120 s at 2 s per sample
 constexpr int MAX_STREAMS = 8;
 
-enum class ServerState : uint8_t { IDLE, BUSY, WARMING, RESTART, STALE, DOWN, NO_WIFI, UNKNOWN, CONNECTING };
+enum class ServerState : uint8_t { IDLE, BUSY, WARMING, STUCK, RESTART, STALE, DOWN, NO_WIFI, UNKNOWN, CONNECTING };
+
+// Prominent live activity state for the server on screen (SPEC.md §5, §7.1).
+// NO_DATA when the server isn't reachable / identified or request gauges are absent.
+enum class Activity : uint8_t { NO_DATA, IDLE, GENERATING, PREFILLING, QUEUED, STUCK };
 
 // The board's own Wi-Fi link (net::link()). JOINING: first connection after
 // boot, still within the grace period; CANT_JOIN: never connected after it
@@ -43,7 +47,13 @@ struct View {
   char model[48] = "";
   ServerState state = ServerState::UNKNOWN;
 
-  // Throughput
+  // Live activity & throughput
+  Activity activity = Activity::NO_DATA;
+  float stuck_s = NAN;       // seconds without token progress while STUCK, NaN otherwise
+  // Optional hook for external GPU power telemetry (e.g. nv-monitor): when set
+  // (not NaN) while STUCK, the overview annotates the stuck state with wattage.
+  float gpu_power_w = NAN;
+
   // tg_avg / tg_max: live TG since the monitor started or the server last
   // restarted; the average covers only polls where it was generating.
   float tg_live = NAN, tg_avg = NAN, tg_eng = NAN;
@@ -58,6 +68,12 @@ struct View {
   float pp_last = NAN;        // last finished request: prompt ÷ prefill time
   float prefilling_s = NAN;   // seconds the current prefill has run, NaN = none
   float running = NAN, max_batch = NAN, waiting = NAN;
+
+  // Cumulative work observed by this monitor: today (reset at local midnight
+  // using NTP; NaN and has_today=false when the clock isn't set) and since boot.
+  bool has_today = false;
+  float tokens_today = NAN, reqs_today = NAN;
+  float tokens_boot = NAN, reqs_boot = NAN;
 
   // Cache. kv_capacity: tokens behind 100 % (vLLM: KV pool size; TensorFold:
   // the context window, as its KV ratio is per stream). ctx_window sizes the

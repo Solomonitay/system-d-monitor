@@ -24,6 +24,7 @@
 #define POLL_MS     2000          // /metrics every N ms (1000–30000); Settings can override until changed here
 #define CONNECT_MS  800           // max wait for a server to accept the connection (100–HTTP_MAX_MS); longer = "refused"
 #define READ_MS     1500          // max silence from the server while reading a reply (100–HTTP_MAX_MS); longer = "timeout"
+#define STUCK_AFTER_S 60          // seconds with running requests and no token progress -> STUCK (0 = off)
 #define HTTP_MAX_MS 5000          // hard cap on one HTTP request, start to finish (1000–30000)
 #define JSON_BUF_BYTES 8192       // per-server buffer for /health, /version and /v1/models (1024–32768)
 #define API_TOKEN   ""            // optional bearer token ("Authorization: Bearer <token>"); keep in gitignored config.h
