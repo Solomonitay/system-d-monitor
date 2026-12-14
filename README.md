@@ -21,7 +21,7 @@ are btop's. See [Credits](#credits).
 
 ![SYSTEM-D Monitor running on the board: switching pages, opening Settings and changing theme](docs/images/demo.gif)
 
-![Overview](docs/images/overview.png) ![Graphs](docs/images/graphs.png)
+![Overview](docs/images/overview.png) ![Graphs](docs/images/graphs.png) ![Health](docs/images/health.png)
 
 - **No server-side setup.** The board polls each engine's own `/metrics`
   endpoint over Wi-Fi every few seconds and works out rates itself. Nothing
@@ -132,6 +132,12 @@ Then edit `include/config.h`:
   the bridge's own signed time is the fallback when NTP does not answer.
 - Each entry in `SERVERS` is `{label, host, port}`, and there can be 1–4.
   A `nullptr` label shows the host up to its first dot.
+- **Optional GPU & machine health (`nv-monitor`):** append
+  `health_host, health_port, health_token` to any `SERVERS` entry to poll
+  [`nv-monitor`](https://github.com/wentbackward/nv-monitor)'s Prometheus
+  `/metrics` endpoint (default port `9101`, optional Bearer token). Leave
+  `health_host` omitted or empty (`""` / `nullptr`) to keep health off (shows
+  nothing). See [GPU & machine health (optional)](#gpu--machine-health-optional).
 - Use a host name your router's DNS resolves (`gpu-box.lan`) or an IP
   address. The ESP32 has no DNS search domain, so a bare `gpu-box` won't
   resolve.
@@ -175,7 +181,7 @@ with Wi-Fi off) and shows `NO WIFI` with `no include/config.h`.
 | Touch | Does |
 |---|---|
 | tap the **left / right third** | previous / next server (the footer shows which, e.g. `1/2`) |
-| tap the **centre** | overview ↔ graphs |
+| tap the **centre** | overview → graphs → health *(when configured)* → overview |
 | tap the **bottom-left corner** (`≡`) | **Settings**: refresh rate (1, 2, 3, 5, 10 or 30 s), screen brightness (60–100 %) and theme. Tap a theme to apply it; `done` returns |
 | **hold 3 s** anywhere | screen off (the board keeps polling in the background) |
 | tap while off | screen back on |
@@ -248,6 +254,71 @@ shows `UNKNOWN · not TensorFold or vLLM`. [`SPEC.md`](SPEC.md) §4–5 lists
 the exact metrics read and the formula behind every number. If your server's
 output looks different, `tools/capture.sh host:port N name` saves its
 responses as a test fixture.
+
+## GPU & machine health (optional)
+
+Each server in `SERVERS` can optionally point at
+[`nv-monitor`](https://github.com/wentbackward/nv-monitor)'s built-in
+Prometheus `/metrics` endpoint (single `<80 KB` C binary, built for NVIDIA
+DGX Spark Grace + GB10 and standard Linux NVIDIA GPU hosts). When enabled for
+a server, SYSTEM-D Monitor adds a **Health** page (GPU temp °C and GPU die
+power `GPU W` at 2×, GPU utilization, hottest thermal zone, NIC temp, discrete
+VRAM or GB10 unified RAM, CPU, disk, and threshold alerts) plus a compact GPU
+health notch on Overview's Throughput border. Leaving `health_host` empty
+disables it completely.
+
+**1. Install and run `nv-monitor` on the GPU host (e.g. DGX Spark):**
+
+```sh
+# Download the aarch64/x86_64 binary from github.com/wentbackward/nv-monitor/releases,
+# or build from source:
+sudo apt install build-essential libncurses-dev
+git clone https://github.com/wentbackward/nv-monitor.git
+cd nv-monitor && make && sudo make install
+
+# Run headless on port 9101 with a Bearer token (env var avoids leaking it in ps):
+NV_MONITOR_TOKEN="choose-a-token" nv-monitor -n -p 9101
+```
+
+To keep it running across reboots, add a small systemd unit (e.g.
+`/etc/systemd/system/nv-monitor.service`) with `Environment="NV_MONITOR_TOKEN=..."`
+and `ExecStart=/usr/local/bin/nv-monitor -n -p 9101`, then `sudo systemctl enable --now nv-monitor`.
+
+Verify from another machine on the LAN:
+
+```sh
+curl -s -H "Authorization: Bearer choose-a-token" http://dgx-spark.lan:9101/metrics | grep -m5 '^nv_'
+```
+
+**2. Enable it per server in `include/config.h`:**
+
+```cpp
+#define SERVERS { \
+    {"dgx-spark", "dgx-spark.lan", 40000, "dgx-spark.lan", 9101, "choose-a-token"}, \
+    {nullptr,     "gpu-box.lan",   8000},  /* health off: shows nothing */ \
+}
+```
+
+- **Unified memory (DGX Spark GB10):** NVML reports device VRAM as unsupported
+  on GB10, so `nv-monitor` omits `nv_gpu_memory_*`. The Health page marks the
+  GPU `unified`, shows 30-minute peaks in the GPU box, and tracks unified
+  system RAM (HugePages-aware) in the Machine box. Discrete GPUs show both
+  VRAM and system RAM.
+- **`GPU W` & stuck hint:** Reported wattage is GPU die power, not wall power.
+  If GPU utilization stays high (`>= HEALTH_STUCK_UTIL_PCT`, default `80%`)
+  while GPU power drops low (`<= HEALTH_STUCK_POWER_W`, default `30 W`) and a
+  running request produces 0 tok/s for `HEALTH_STUCK_S` seconds (default `15`),
+  the screen flags `STUCK?` / `LOW W!`.
+- **Hottest thermal zone:** `Zone` shows `nv_cpu_temperature_celsius` (the
+  hottest `/sys/class/thermal/thermal_zone*` sensor), catching CPU/SoC
+  hotspots (~95 °C) that GPU temperature alone can miss.
+- **Thresholds** (overridable in `config.h`, defaults in `config.example.h`):
+  `HEALTH_TEMP_WARN_C` (85) / `HEALTH_TEMP_CRIT_C` (95),
+  `HEALTH_POWER_WARN_W` (90) / `HEALTH_POWER_CRIT_W` (115),
+  `HEALTH_MEM_WARN_PCT` (80) / `HEALTH_MEM_CRIT_PCT` (92),
+  `HEALTH_CPU_WARN_PCT` (85) / `HEALTH_CPU_CRIT_PCT` (95),
+  `HEALTH_DISK_WARN_PCT` (80) / `HEALTH_DISK_CRIT_PCT` (90),
+  and `HEALTH_STUCK_*`.
 
 ## Troubleshooting
 

@@ -112,7 +112,7 @@ void graphs(Grid& g, const View& v) {
                        2, 100, false, fmt::speed, theme::PREFILL, true, v.pp_per_request}, span);
   boxBottom(g, row++, theme::BOX3);
   row = graph(g, row, {"KV %", theme::BOX4, v.kv_hist, 2, 0, true, fmt::pct, theme::GOOD, false, false}, span);
-  footer(g, v, "tap: overview", theme::BOX4);
+  footer(g, v, v.health.enabled ? "tap: health" : "tap: overview", theme::BOX4);
 }
 
 }  // namespace pages

@@ -137,6 +137,7 @@ bool Deriver::onSample(const Sample& s, const Identity& id, const ServerInfo& in
     tg_busy_polls_ = 0;
     restarted_ = true;
     restart_ms_ = s.t_ms;
+    stuck_tracking_ = false;
     for (int i = 0; i < SAMPLE_STREAMS; i++) was_active_[i] = lingering_[i] = false;
   }
 
@@ -168,6 +169,9 @@ bool Deriver::onSample(const Sample& s, const Identity& id, const ServerInfo& in
   const bool prefilling = per_request && s.get(F_RUNNING) > 0 && tg == 0 && kvPct(s) > 0;
   if (prefilling && !prefilling_) prefill_since_ms_ = s.t_ms;
   prefilling_ = prefilling;
+  last_tg_live_ = tg;
+  last_running_ = s.get(F_RUNNING);
+  updateStuck(s.t_ms);
   pushRings(tg, pp, kvPct(s));
 
   // Streams: remember each slot's last active row; when its request ends,
@@ -201,6 +205,9 @@ void Deriver::onResume() {
   n_ = 0;
   if (rings_init_) pushRings(NAN, NAN, NAN);
   prefilling_ = false;
+  last_tg_live_ = NAN;
+  last_running_ = NAN;
+  stuck_tracking_ = false;
   for (int i = 0; i < SAMPLE_STREAMS; i++) was_active_[i] = lingering_[i] = false;
   resuming_ = true;
 }
@@ -209,9 +216,53 @@ void Deriver::onFailure(uint32_t t_ms, const char* reason) {
   (void)t_ms;
   resuming_ = false;
   failures_++;
+  stuck_tracking_ = false;
   strncpy(reason_, reason ? reason : "error", sizeof reason_ - 1);
   reason_[sizeof reason_ - 1] = '\0';
   pushRings(NAN, NAN, NAN);
+}
+
+void Deriver::setHealthConfig(bool enabled, const HealthThresholds& thresh) {
+  health_enabled_ = enabled;
+  health_thresh_ = thresh;
+  if (!enabled) stuck_tracking_ = false;
+}
+
+void Deriver::onHealthSample(const HealthSample& hs) {
+  health_sample_ = hs;
+  health_ever_ok_ = true;
+  health_last_ok_ms_ = hs.t_ms;
+  health_failures_ = 0;
+  health_error_[0] = '\0';
+  updateStuck(hs.t_ms);
+}
+
+void Deriver::onHealthFailure(uint32_t t_ms, const char* reason) {
+  (void)t_ms;
+  health_failures_++;
+  strncpy(health_error_, reason ? reason : "error", sizeof health_error_ - 1);
+  health_error_[sizeof health_error_ - 1] = '\0';
+  if (health_failures_ >= 3) stuck_tracking_ = false;
+}
+
+void Deriver::updateStuck(uint32_t now_ms) {
+  // Hung engine signal on DGX Spark: high GPU utilization (~95%) while GPU die
+  // power drops to idle-like levels (16–27 W) and running requests produce 0 tok/s.
+  const bool match =
+      health_enabled_ && health_ever_ok_ && health_failures_ < 3 && health_thresh_.stuck_s > 0 &&
+      failures_ == 0 && !resuming_ && n_ >= 2 &&
+      !isnan(last_running_) && last_running_ > 0.0f &&
+      !isnan(last_tg_live_) && last_tg_live_ == 0.0f &&
+      !isnan(health_sample_.gpu_util_pct) && health_sample_.gpu_util_pct >= health_thresh_.stuck_util_pct &&
+      !isnan(health_sample_.gpu_power_w) && health_sample_.gpu_power_w <= health_thresh_.stuck_power_w;
+  if (match) {
+    if (!stuck_tracking_) {
+      stuck_tracking_ = true;
+      stuck_since_ms_ = now_ms;
+    }
+  } else {
+    stuck_tracking_ = false;
+  }
 }
 
 void Deriver::fill(View& out, uint32_t now_ms, uint32_t poll_ms, WifiLink link,
@@ -342,5 +393,71 @@ void Deriver::fill(View& out, uint32_t now_ms, uint32_t poll_ms, WifiLink link,
     v.state = info_.warming ? ServerState::WARMING : busy ? ServerState::BUSY : ServerState::IDLE;
     snprintf(v.status, sizeof v.status, "poll %us%sok %.1fs ago", (unsigned)(poll_ms / 1000), dot, ago);
   }
+  // Optional GPU & machine health (from nv-monitor /metrics)
+  v.health.enabled = health_enabled_;
+  v.health.thresh = health_thresh_;
+  if (health_enabled_) {
+    const uint32_t stale_ms = poll_ms * 3 > 10000u ? poll_ms * 3 : 10000u;
+    const bool fresh = health_ever_ok_ && health_failures_ < 3 && (now_ms - health_last_ok_ms_) <= stale_ms;
+    v.health.ok = fresh;
+    v.health.stale = health_ever_ok_ && !fresh;
+    if (!fresh && health_error_[0]) {
+      strncpy(v.health.error, health_error_, sizeof v.health.error - 1);
+      v.health.error[sizeof v.health.error - 1] = '\0';
+    }
+    if (health_ever_ok_) {
+      const HealthSample& hs = health_sample_;
+      snprintf(v.health.gpu_name, sizeof v.health.gpu_name, "%s", hs.gpu_name);
+      v.health.gpu_temp_c = hs.gpu_temp_c;
+      v.health.gpu_power_w = hs.gpu_power_w;
+      v.health.gpu_util_pct = hs.gpu_util_pct;
+      v.health.gpu_clock_mhz = hs.gpu_clock_mhz;
+      v.health.gpu_mem_used_b = hs.gpu_mem_used_b;
+      v.health.gpu_mem_total_b = hs.gpu_mem_total_b;
+      if (!isnan(hs.gpu_mem_used_b) && !isnan(hs.gpu_mem_total_b) && hs.gpu_mem_total_b > 0.0f)
+        v.health.gpu_mem_pct = hs.gpu_mem_used_b / hs.gpu_mem_total_b * 100.0f;
+      v.health.gpu_fan_pct = hs.gpu_fan_pct;
+      v.health.gpu_temp_peak_30m = hs.gpu_temp_peak_30m;
+      v.health.gpu_power_peak_30m = hs.gpu_power_peak_30m;
+      v.health.has_throttle = hs.has_throttle;
+      v.health.throttle_mask = hs.gpu_throttle_mask;
+
+      v.health.zone_temp_c = hs.cpu_temp_c;
+      v.health.zone_temp_peak_30m = hs.cpu_temp_peak_30m;
+      v.health.nic_temp_c = hs.nic_temp_c;
+
+      v.health.cpu_util_pct = hs.cpu_util_pct;
+      v.health.cpu_freq_mhz = hs.cpu_freq_mhz;
+      v.health.load_1m = hs.load_1m;
+
+      v.health.mem_used_b = hs.mem_used_b;
+      v.health.mem_total_b = hs.mem_total_b;
+      if (!isnan(hs.mem_used_b) && !isnan(hs.mem_total_b) && hs.mem_total_b > 0.0f)
+        v.health.mem_pct = hs.mem_used_b / hs.mem_total_b * 100.0f;
+      v.health.mem_bufcache_b = hs.mem_bufcache_b;
+      v.health.swap_used_b = hs.swap_used_b;
+      v.health.swap_total_b = hs.swap_total_b;
+
+      v.health.disk_used_b = hs.disk_used_b;
+      v.health.disk_total_b = hs.disk_total_b;
+      if (!isnan(hs.disk_used_b) && !isnan(hs.disk_total_b) && hs.disk_total_b > 0.0f)
+        v.health.disk_pct = hs.disk_used_b / hs.disk_total_b * 100.0f;
+
+      v.health.uptime_s = hs.uptime_s;
+      v.health.age_s = (now_ms - health_last_ok_ms_) / 1000.0f;
+
+      const bool has_gpu = hs.gpu_count > 0 || !isnan(hs.gpu_temp_c) || !isnan(hs.gpu_util_pct);
+      v.health.unified_mem = has_gpu && isnan(hs.gpu_mem_total_b) && !isnan(hs.mem_total_b);
+
+      if (fresh && stuck_tracking_ && health_thresh_.stuck_s > 0 && now_ms >= stuck_since_ms_) {
+        const uint32_t held_ms = now_ms - stuck_since_ms_;
+        if (held_ms >= (uint32_t)health_thresh_.stuck_s * 1000u) {
+          v.health.stuck_hint = true;
+          v.health.stuck_s = held_ms / 1000.0f;
+        }
+      }
+    }
+  }
+
   out = v;
 }

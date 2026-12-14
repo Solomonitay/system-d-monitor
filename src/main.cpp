@@ -96,6 +96,7 @@ void saveIfSettled(uint32_t now) {
   const uint8_t p = auto_jumped ? saved_page
                     : dash == pages::Page::GRAPHS ? 1
                     : dash == pages::Page::AGENTS || dash == pages::Page::KEYS || dash == pages::Page::MODELS ? 2
+                    : dash == pages::Page::HEALTH ? 3
                     : 0;
   if (server != saved_server) {
     prefs.putUChar("server", (uint8_t)server);
@@ -467,6 +468,7 @@ void onSettingsTap(int x, int y) {
 
 void showServer(int index) {
   server = (index + kServerCount) % kServerCount;
+  if (page == pages::Page::HEALTH && !hasHealth(kServers[server])) page = pages::Page::OVERVIEW;
   poller::setActive(server);
   markChanged();
   LOGF("server -> %d (%s)\n", server, kServers[server].host);
@@ -580,8 +582,13 @@ void onTap(int x, int y, uint32_t press_ms) {
   }
   if (kServerCount > 1 && x < SCREEN_W / 3) return showServer(server - 1);
   if (kServerCount > 1 && x >= SCREEN_W * 2 / 3) return showServer(server + 1);
-  page = page == pages::Page::OVERVIEW ? pages::Page::GRAPHS
-         : agents::enabled() ? pages::Page::AGENTS : pages::Page::OVERVIEW;  // graphs -> agents -> overview
+  if (page == pages::Page::OVERVIEW) page = pages::Page::GRAPHS;
+  else if (page == pages::Page::GRAPHS)
+    page = hasHealth(kServers[server]) ? pages::Page::HEALTH
+                                       : agents::enabled() ? pages::Page::AGENTS : pages::Page::OVERVIEW;
+  else if (page == pages::Page::HEALTH)
+    page = agents::enabled() ? pages::Page::AGENTS : pages::Page::OVERVIEW;
+  else page = pages::Page::OVERVIEW;
   agents::setActive(page == pages::Page::AGENTS);
   auto_jumped = false;
   markChanged();
@@ -719,11 +726,15 @@ void setup() {
   saved_poll_ms = constrain(raw_poll, kPollMsMin, kPollMsMax);
   saved_bright_pct = constrain(raw_bright, kBrightnessMin, kBrightnessMax);
   brightness_pct = saved_bright_pct;
-  saved_page = prefs.getUChar("page", 0);
-  if (saved_page > 2 || (saved_page == 2 && !agents::enabled())) saved_page = 0;
-  page = saved_page == 2 ? pages::Page::AGENTS : saved_page ? pages::Page::GRAPHS : pages::Page::OVERVIEW;
   saved_server = prefs.getUChar("server", 0);
   server = saved_server % kServerCount;
+  saved_page = prefs.getUChar("page", 0);
+  if (saved_page > 3 || (saved_page == 2 && !agents::enabled()) ||
+      (saved_page == 3 && !hasHealth(kServers[server])))
+    saved_page = 0;
+  page = saved_page == 3 ? pages::Page::HEALTH
+         : saved_page == 2 ? pages::Page::AGENTS
+         : saved_page ? pages::Page::GRAPHS : pages::Page::OVERVIEW;
 
   // Wi-Fi before the display: its start-up reads and writes flash (PHY
   // calibration, saved config), and a long flash operation while the RGB

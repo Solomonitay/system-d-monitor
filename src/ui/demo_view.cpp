@@ -63,3 +63,42 @@ View demoView() {
   strcpy(v.status, "poll 2s \xC2\xB7 ok 0.4s ago");
   return v;
 }
+
+View demoHealthView() {
+  View v = demoView();
+  strcpy(v.server, "dgx-spark");
+  HealthView& h = v.health;
+  h.enabled = true;
+  h.ok = true;
+  h.unified_mem = true;
+  strcpy(h.gpu_name, "NVIDIA GB10");
+  h.gpu_temp_c = 72.0f;
+  h.gpu_power_w = 48.5f;
+  h.gpu_util_pct = 84.0f;
+  h.gpu_clock_mhz = 2100.0f;
+  h.gpu_temp_peak_30m = 84.0f;
+  h.gpu_power_peak_30m = 92.4f;
+  h.zone_temp_c = 86.0f;  // catches a warm CPU thermal zone past 85°C warn
+  h.zone_temp_peak_30m = 91.0f;
+  h.nic_temp_c = 54.0f;
+
+  h.cpu_util_pct = 34.5f;
+  h.cpu_freq_mhz = 3900.0f;
+  h.load_1m = 4.12f;
+
+  constexpr float GiB = 1024.0f * 1024.0f * 1024.0f;
+  h.mem_total_b = 128.0f * GiB;
+  h.mem_used_b = 94.2f * GiB;
+  h.mem_pct = h.mem_used_b / h.mem_total_b * 100.0f;
+  h.mem_bufcache_b = 18.4f * GiB;
+  h.swap_total_b = 8.0f * GiB;
+  h.swap_used_b = 0.0f;
+
+  h.disk_total_b = 953.0f * GiB;
+  h.disk_used_b = 612.0f * GiB;
+  h.disk_pct = h.disk_used_b / h.disk_total_b * 100.0f;
+
+  h.uptime_s = (4.0f * 24.0f + 12.0f) * 3600.0f;
+  h.age_s = 0.4f;
+  return v;
+}
