@@ -116,4 +116,38 @@ Str count(float v) {
   return r;
 }
 
+Str bytes(float b) {
+  if (missing(b)) return noData();
+  Str r;
+  constexpr float KiB = 1024.0f;
+  constexpr float MiB = KiB * 1024.0f;
+  constexpr float GiB = MiB * 1024.0f;
+  constexpr float TiB = GiB * 1024.0f;
+  if (b < 0.5f) strcpy(r.s, "0");
+  else if (b < MiB) snprintf(r.s, sizeof r.s, "%.0fK", b / KiB);
+  else if (b < GiB) snprintf(r.s, sizeof r.s, "%.0fM", b / MiB);
+  else if (b < 99.95f * GiB) snprintf(r.s, sizeof r.s, "%.1fG", b / GiB);
+  else if (b < 999.5f * GiB) snprintf(r.s, sizeof r.s, "%.0fG", b / GiB);
+  else snprintf(r.s, sizeof r.s, "%.1fT", b / TiB);
+  return r;
+}
+
+Str temp(float c) {
+  if (missing(c)) return noData();
+  Str r;
+  snprintf(r.s, sizeof r.s, "%.0f\xC2\xB0" "C", c);
+  return r;
+}
+
+Str uptime(float s) {
+  if (missing(s) || s < 0.0f) return noData();
+  Str r;
+  unsigned long sec = (unsigned long)s;
+  if (sec < 60) strcpy(r.s, "<1m");
+  else if (sec < 3600) snprintf(r.s, sizeof r.s, "%lum", sec / 60);
+  else if (sec < 86400) snprintf(r.s, sizeof r.s, "%luh%02lum", sec / 3600, (sec % 3600) / 60);
+  else snprintf(r.s, sizeof r.s, "%lud%luh", sec / 86400, (sec % 86400) / 3600);
+  return r;
+}
+
 }  // namespace fmt

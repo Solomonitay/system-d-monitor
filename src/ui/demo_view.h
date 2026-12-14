@@ -6,3 +6,5 @@
 // Static sample data matching the SPEC.md §7 mockups. Used by the M2 build
 // (no networking yet) and the host render tests. Arduino-free.
 View demoView();
+// Demo view with DGX Spark (GB10 unified memory) nv-monitor health populated.
+View demoHealthView();

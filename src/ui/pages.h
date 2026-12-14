@@ -8,10 +8,11 @@
 // page from the View. Arduino-free.
 namespace pages {
 
-enum class Page : uint8_t { OVERVIEW, GRAPHS, SETTINGS, AGENTS, KEYS, MODELS };  // AGENTS, KEYS, MODELS: local additions (agents.h, keys.h, models.h)
+enum class Page : uint8_t { OVERVIEW, GRAPHS, HEALTH, SETTINGS, AGENTS, KEYS, MODELS };  // HEALTH, AGENTS, KEYS, MODELS: local additions (health_prom.h, agents.h, keys.h, models.h)
 
 void overview(Grid& g, const View& v);
 void graphs(Grid& g, const View& v);
+void health(Grid& g, const View& v);
 
 // Settings screen (page_settings.cpp): refresh rate, brightness, theme picker.
 struct Settings {
@@ -48,7 +49,9 @@ SettingsHit settingsHit(int x, int y, const Settings& s);
 inline bool isSettingsCorner(int x, int y) { return y / CELL_PX_H == GRID_ROWS - 1 && x < GRID_PX_W / 4; }
 
 inline void draw(Page p, Grid& g, const View& v) {
-  p == Page::GRAPHS ? graphs(g, v) : overview(g, v);
+  if (p == Page::GRAPHS) graphs(g, v);
+  else if (p == Page::HEALTH) health(g, v);
+  else overview(g, v);
 }
 
 // Shared chrome (chrome.cpp), SPEC.md §7. chrome() draws the header box
