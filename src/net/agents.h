@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "ui/agents.h"
+#include "ui/ask.h"
 #include "ui/keys.h"
 
 namespace agents {
@@ -17,6 +18,13 @@ void setKeys(bool on);  // the KEYS page is visible: poll /keys each second (the
 // False if an earlier tap is still waiting.
 bool keyTap(const char* id, int n);
 void keysSnapshot(KeysView& v);
+// The quick prompts page (ASK): visible; run prompt n of the list with this id (label is shown over the answer; false if
+// an earlier tap is waiting); another page of the answer (dir -1/+1); back to the list; the state as it is now.
+void setAsk(bool on);
+bool askTap(const char* id, int n, const char* label);
+void askPage(int dir);
+void askBack();
+void askSnapshot(AskView& v);
 // Queue one tap; sent by the task. confirmed: a risky approval that got its second tap.
 // False if it was refused: an earlier tap is still waiting (the status line says so).
 // preset 1..8: a launch (a=new) of that preset; 0 = the default.

@@ -21,6 +21,10 @@ SHOTS = [  # (file, page, theme)
     ("overview.png", "overview", "elementarish"),
     ("graphs.png", "graphs", "elementarish"),
     ("settings.png", "settings", "elementarish"),
+    ("ask-list.png", "ask-list", "elementarish"),
+    ("ask-wait.png", "ask-wait", "elementarish"),
+    ("ask-answer.png", "ask-answer", "elementarish"),
+    ("ask-failed.png", "ask-failed", "elementarish"),
 ]
 GALLERY = ("themes.png", "overview", ["SYSTEM-D", "nord", "gruvbox_dark", "tokyo-night", "dracula", "solarized_light"])
 
