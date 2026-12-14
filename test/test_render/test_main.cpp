@@ -1914,7 +1914,14 @@ static void test_keys_page() {
   // Fewer buttons are the same size, not stretched.
   KeysView few;
   TEST_ASSERT_TRUE(parseKeys("#K1|app=Notes|id=89abcdef|info=\n1|Go|\n2|Stop|C\n", few));
+  // A context page: "!" is not drawn and the title takes the wait colour; an app name keeps the title colour.
+  KeysView ctx;
+  TEST_ASSERT_TRUE(parseKeys("#K1|app=!NEEDS YOU|id=89abcdef|info=2 agents waiting\n1|Orca|\n", ctx));
+  pages::keys(g, ctx, "x");
+  TEST_ASSERT_EQUAL('N', g.at(1, 0).ch);
+  TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(1, 0).fg);
   pages::keys(g, few, "x");
+  TEST_ASSERT_EQUAL(theme::TITLE, g.at(1, 0).fg);
   TEST_ASSERT_EQUAL(theme::VALUE, g.at(2, 2).bg);
   TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(20, 3).bg);
   TEST_ASSERT_EQUAL(theme::BG, g.at(33, 3).bg);
