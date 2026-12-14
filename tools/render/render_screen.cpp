@@ -3,7 +3,7 @@
 
 // Host renderer for screenshots: draws a page with the firmware's own grid,
 // font and rasteriser and writes a 480×480 binary PPM.
-//   render_screen <overview|overview-stuck|overview-idle|overview-prefill|overview-queued|overview-noclock|overview-health|graphs|health|health-stuck|settings|models|models-armed|models-p2|agents|agents-detail|keys|keys-agent|keys-model> <theme name> <out.ppm>
+//   render_screen <overview|overview-stuck|overview-idle|overview-prefill|overview-queued|overview-noclock|overview-health|graphs|health|health-stuck|settings|ask-list|ask-wait|ask-answer|ask-failed|models|models-armed|models-p2|agents|agents-detail|keys|keys-agent|keys-model> <theme name> <out.ppm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -12,12 +12,25 @@
 #include "gfx/raster.h"
 #include "gfx/theme.h"
 #include "ui/agents.h"
+#include "ui/ask.h"
 #include "ui/demo_view.h"
 #include "ui/keys.h"
 #include "ui/models.h"
 #include "ui/pages.h"
 
 namespace {
+
+// A /text-format answer of the "Summarize" prompt: the meta line parseAskResult
+// wants (page 0 of 2), then 9 marker lines of plausible summary text.
+const char* ASK_ANSWER_BODY =
+    "#|pages=2|p=0|w=46|h=11\n"
+    " Short note, three key points below.\n"
+    "\n"
+    "- The model read the whole prompt\n"
+    "- It picked out the main idea\n"
+    "- Three bullets, nothing missed\n"
+    "\n"
+    "That is the summary of your prompt.\n";
 
 AgentsView demoAgents() {
   AgentsView v;
@@ -111,12 +124,11 @@ View scenarioView(const char* mode) {
   }
   return v;
 }
-
 }  // namespace
 
 int main(int argc, char** argv) {
   if (argc != 4) {
-    fprintf(stderr, "usage: %s <overview|overview-*|graphs|health|health-stuck|settings|models|models-armed|models-p2|agents|agents-detail|keys|keys-agent|keys-model> <theme> <out.ppm>\n",
+    fprintf(stderr, "usage: %s <overview|overview-*|graphs|health|health-stuck|settings|ask-list|ask-wait|ask-answer|ask-failed|models|models-armed|models-p2|agents|agents-detail|keys|keys-agent|keys-model> <theme> <out.ppm>\n",
             argv[0]);
     return 2;
   }
@@ -124,7 +136,25 @@ int main(int argc, char** argv) {
   Grid g;
   const int t = theme::find(argv[2]);
   if (!strcmp(argv[1], "settings")) pages::settings(g, {2000, 100, t, t / pages::THEMES_PER_PAGE, nullptr});
-  else if (!strcmp(argv[1], "models")) pages::models(g, demoModels(0, false), "12-13-26 3:04:12 PM");
+  else if (!strncmp(argv[1], "ask-", 4)) {
+    static AskView v;
+    parseKeys("#K1|app=QUICK PROMPTS|id=0123abcd|info=\n1|Summarize|\n2|Explain|\n3|Fix text|C\n"
+              "4|Translate|\n5|Shorten|\n",
+              v.list);
+    if (!strcmp(argv[1], "ask-wait")) {
+      v.mode = AskView::WAIT;
+      snprintf(v.label, sizeof v.label, "Summarize");
+    } else if (!strcmp(argv[1], "ask-failed")) {
+      v.mode = AskView::FAILED;
+      snprintf(v.label, sizeof v.label, "Summarize");
+      snprintf(v.err, sizeof v.err, "model loading");
+    } else if (!strcmp(argv[1], "ask-answer")) {
+      v.mode = AskView::ANSWER;
+      snprintf(v.label, sizeof v.label, "Summarize");
+      parseAskResult(ASK_ANSWER_BODY, 0, v.ans);
+    }
+    pages::ask(g, v, "10:42");
+  } else if (!strcmp(argv[1], "models")) pages::models(g, demoModels(0, false), "12-13-26 3:04:12 PM");
   else if (!strcmp(argv[1], "models-armed")) pages::models(g, demoModels(0, true), "12-13-26 3:04:12 PM");
   else if (!strcmp(argv[1], "models-p2")) pages::models(g, demoModels(1, false), "12-13-26 3:04:12 PM");
   else if (!strcmp(argv[1], "agents")) pages::agents(g, demoAgents(), "12-13-26 3:04:12 PM", -1, 0);

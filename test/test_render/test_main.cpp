@@ -18,6 +18,7 @@
 #include "ui/demo_view.h"
 #include "gfx/theme.h"
 #include "ui/agents.h"
+#include "ui/ask.h"
 #include "ui/keys.h"
 #include "ui/models.h"
 #include "ui/ota_ui.h"
@@ -1966,6 +1967,70 @@ static void test_keys_parse() {
   TEST_ASSERT_EQUAL_STRING("laptop unseen", v.msg);
 }
 
+static void test_ask_result_and_hits() {
+  AgentText t;
+  TEST_ASSERT_EQUAL(AskRes::WAIT, parseAskResult("#|wait\n", 0, t));
+  TEST_ASSERT_EQUAL(AskRes::BAD, parseAskResult("", 0, t));
+  TEST_ASSERT_EQUAL(AskRes::BAD, parseAskResult("#|wait\nextra\n", 0, t));
+  TEST_ASSERT_EQUAL(AskRes::BAD, parseAskResult("model down", 0, t));
+  TEST_ASSERT_EQUAL(AskRes::BAD, parseAskResult("#|pages=2|p=1|w=46|h=11\n a\n", 0, t));  // a page that was not asked for
+  TEST_ASSERT_EQUAL(AskRes::TEXT, parseAskResult("#|pages=2|p=1|w=46|h=11\n Hello\n+ world\n", 1, t));
+  TEST_ASSERT_EQUAL(2, t.pages);
+  TEST_ASSERT_EQUAL(2, t.n);
+  TEST_ASSERT_EQUAL_STRING(" Hello", t.line[0]);
+  TEST_ASSERT_FALSE(askTimedOut(1000, 1000 + ASK_WAIT_MS));
+  TEST_ASSERT_TRUE(askTimedOut(1000, 1001 + ASK_WAIT_MS));
+  TEST_ASSERT_FALSE(askTimedOut(0xFFFFFF00u, 100));  // across the millis() wrap
+  // The list is the keypad's: a button, the nav corner, and a gap.
+  AskView v;
+  TEST_ASSERT_TRUE(parseKeys("#K1|app=QUICK PROMPTS|id=0123abcd|info=\n1|Sum|\n2|Fix|C\n", v.list));
+  TEST_ASSERT_EQUAL(AskHit::KEY, askHit(20 * 10, 3 * 24, v).kind);
+  TEST_ASSERT_EQUAL(1, askHit(20 * 10, 3 * 24, v).index);
+  TEST_ASSERT_EQUAL(AskHit::NAV, askHit(5 * 10, 19 * 24, v).kind);
+  TEST_ASSERT_EQUAL(AskHit::NONE, askHit(15 * 10, 3 * 24, v).kind);
+  // While waiting or failed: only BACK (rows 18-19) does anything; an answer with pages has its arrows too.
+  v.mode = AskView::WAIT;
+  TEST_ASSERT_EQUAL(AskHit::BACK, askHit(5 * 10, 19 * 24, v).kind);
+  TEST_ASSERT_EQUAL(AskHit::NONE, askHit(5 * 10, 3 * 24, v).kind);  // no button under the finger from the list
+  v.mode = AskView::ANSWER;
+  v.ans.pages = 1;
+  TEST_ASSERT_EQUAL(AskHit::NONE, askHit(5 * 10, 13 * 24, v).kind);
+  v.ans.pages = 3;
+  TEST_ASSERT_EQUAL(AskHit::PAGE, askHit(5 * 10, 13 * 24, v).kind);
+  TEST_ASSERT_EQUAL(-1, askHit(5 * 10, 13 * 24, v).index);
+  TEST_ASSERT_EQUAL(1, askHit(45 * 10, 14 * 24, v).index);
+  TEST_ASSERT_EQUAL(AskHit::NONE, askHit(24 * 10, 13 * 24, v).kind);  // the middle third
+  v.mode = AskView::FAILED;
+  TEST_ASSERT_EQUAL(AskHit::NONE, askHit(5 * 10, 13 * 24, v).kind);
+}
+
+static void test_ask_page_draws() {
+  Grid g;
+  AskView v;
+  TEST_ASSERT_TRUE(parseKeys("#K1|app=QUICK PROMPTS|id=0123abcd|info=\n1|Sum|\n2|Fix|C\n", v.list));
+  pages::ask(g, v, "10:00");
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "QUICK PROMPTS"));
+  TEST_ASSERT_EQUAL(theme::VALUE, g.at(2, 2).bg);
+  TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(20, 3).bg);  // the copying prompt needs two taps
+  snprintf(v.label, sizeof v.label, "Sum");
+  v.mode = AskView::WAIT;
+  pages::ask(g, v, "10:00");
+  std::string d = g.dump();
+  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "thinking..."));
+  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "< BACK"));
+  TEST_ASSERT_NULL(strstr(d.c_str(), "Fix"));
+  v.mode = AskView::FAILED;
+  snprintf(v.err, sizeof v.err, "model down");
+  pages::ask(g, v, "10:00");
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "model down"));
+  v.mode = AskView::ANSWER;
+  TEST_ASSERT_EQUAL(AskRes::TEXT, parseAskResult("#|pages=3|p=1|w=46|h=11\n Second page\n", 1, v.ans));
+  pages::ask(g, v, "10:00");
+  d = g.dump();
+  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "Second page"));
+  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "page 2/3"));
+}
+
 static void test_keys_hit_confirm_guard() {
   KeysView v;
   TEST_ASSERT_TRUE(parseKeys(KEYS_BODY, v));
@@ -2849,6 +2914,7 @@ int main() {
   RUN_TEST(test_health_page_discrete_vram_and_alerts);
   RUN_TEST(test_health_page_widest_values);
   RUN_TEST(test_overview_health_badge_only_when_enabled);
-  RUN_TEST(test_health_page_widest_values);
+  RUN_TEST(test_ask_result_and_hits);
+  RUN_TEST(test_ask_page_draws);
   return UNITY_END();
 }
