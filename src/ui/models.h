@@ -7,6 +7,7 @@
 #include "agents.h"
 #include "gfx/grid.h"
 #include "keys.h"
+#include "swap.h"
 
 constexpr int MODELS_MAX = 40, MODELS_PER_PAGE = 4;
 constexpr int MODELS_AGENTS_MAX = 8;
@@ -42,6 +43,7 @@ struct ModelsView {
   char status[48] = "";     // the last tap's result
   uint32_t status_ms = 0;
   bool prompt = false;  // set by the caller: status is a confirmation prompt
+  SwapView swap;        // from /swap, polled by the network task while a swap runs (parseModelsPage leaves it alone)
 };
 
 // "#M1|id=8HEX|state=TEXT" (TEXT 0-46 printable characters) then at most 40 lines "n|label|state|flags|note":
@@ -64,11 +66,15 @@ enum class AgentsPoll : uint8_t { AGENTS, KEYS, MODELS };
 AgentsPoll agentsNextPoll(bool keys_on, bool models_on, bool fresh_entry, uint32_t since_agents_ms,
                           uint32_t agents_every_ms);
 
+// A swap runs (the bridge's /swap says so, or /models' state says "switching ..."): a row tap does nothing, as the
+// bridge would refuse it ("switch running") anyway.
+bool modelsSwapBusy(const ModelsView& v);
+
 struct ModelsHit {
   enum Kind : uint8_t { NONE, NAV, ROW, PAGE } kind;  // NAV leaves the page
   int index;                                          // model 0.. (in the whole list) for ROW; -1/+1 for PAGE
 };
-// Only a row with flag C is a ROW; a display-only row is NONE.
+// Only a row with flag C is a ROW, and not while a swap runs; a display-only row is NONE.
 ModelsHit modelsHit(int x, int y, const ModelsView& v);
 // The page after an arrow (dir -1/+1; 0 just clamps to the n rows there are): never wraps.
 int modelsPage(int page, int n, int dir);
