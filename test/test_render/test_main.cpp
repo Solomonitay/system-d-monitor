@@ -2842,5 +2842,6 @@ int main() {
   RUN_TEST(test_health_page_discrete_vram_and_alerts);
   RUN_TEST(test_health_page_widest_values);
   RUN_TEST(test_overview_health_badge_only_when_enabled);
+  RUN_TEST(test_health_page_widest_values);
   return UNITY_END();
 }

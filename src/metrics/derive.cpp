@@ -532,7 +532,10 @@ void Deriver::fill(View& out, uint32_t now_ms, uint32_t poll_ms, WifiLink link,
   v.health.thresh = health_thresh_;
   if (health_enabled_) {
     const uint32_t stale_ms = poll_ms * 3 > 10000u ? poll_ms * 3 : 10000u;
-    const bool fresh = health_ever_ok_ && health_failures_ < 3 && (now_ms - health_last_ok_ms_) <= stale_ms;
+    // now_ms is read before the lock, so the poller may have stored a slightly
+    // later time: a negative age counts as 0, not as ~49 days.
+    const int32_t age_ms = (int32_t)(now_ms - health_last_ok_ms_) > 0 ? (int32_t)(now_ms - health_last_ok_ms_) : 0;
+    const bool fresh = health_ever_ok_ && health_failures_ < 3 && (uint32_t)age_ms <= stale_ms;
     v.health.ok = fresh;
     v.health.stale = health_ever_ok_ && !fresh;
     if (!fresh && health_error_[0]) {
@@ -578,12 +581,12 @@ void Deriver::fill(View& out, uint32_t now_ms, uint32_t poll_ms, WifiLink link,
         v.health.disk_pct = hs.disk_used_b / hs.disk_total_b * 100.0f;
 
       v.health.uptime_s = hs.uptime_s;
-      v.health.age_s = (now_ms - health_last_ok_ms_) / 1000.0f;
+      v.health.age_s = age_ms / 1000.0f;
 
       const bool has_gpu = hs.gpu_count > 0 || !isnan(hs.gpu_temp_c) || !isnan(hs.gpu_util_pct);
       v.health.unified_mem = has_gpu && isnan(hs.gpu_mem_total_b) && !isnan(hs.mem_total_b);
 
-      if (fresh && stuck_tracking_ && health_thresh_.stuck_s > 0 && now_ms >= stuck_since_ms_) {
+      if (fresh && stuck_tracking_ && health_thresh_.stuck_s > 0 && (int32_t)(now_ms - stuck_since_ms_) >= 0) {
         const uint32_t held_ms = now_ms - stuck_since_ms_;
         if (held_ms >= (uint32_t)health_thresh_.stuck_s * 1000u) {
           v.health.stuck_hint = true;
