@@ -66,30 +66,106 @@ static void test_every_row_is_48_columns() {
   }
 }
 
-// Row 10 of the dump (the KV row) as a string.
+// Row 17 of the dump (index 16: the KV row in the Engine box) as a string.
 static std::string kvRow(const View& v) {
   std::istringstream in(render(pages::Page::OVERVIEW, v));
   std::string line;
-  for (int r = 0; r <= 9 && std::getline(in, line); r++) {}
+  for (int r = 0; r <= 16 && std::getline(in, line); r++) {}
   return line;
 }
 
-static void test_kv_peak_over_window() {
+static void test_kv_row_and_graphs_peak() {
   View v = demoView();
   for (int i = 0; i < RING_LEN; i++) v.kv_hist[i] = 0;
   v.kv_hist[20] = 12.6f;  // a request that has since finished
   v.kv_pct = 0;
   v.kv_tokens = 0;
   std::string row = kvRow(v);
-  TEST_ASSERT_TRUE_MESSAGE(row.find("KV 0.0%") != std::string::npos, row.c_str());
-  TEST_ASSERT_TRUE_MESSAGE(row.find("peak 12.6%") != std::string::npos, row.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(row.find("KV  0.0%") != std::string::npos, row.c_str());
+  // KV peak lives on Graphs ("max 12.6%").
+  std::string gp = render(pages::Page::GRAPHS, v);
+  TEST_ASSERT_TRUE_MESSAGE(gp.find("max  12.6%") != std::string::npos, gp.c_str());
   // Worst case still fits in the box: the bar gives way.
   for (int i = 0; i < RING_LEN; i++) v.kv_hist[i] = 100;
   v.kv_pct = 100;
   v.kv_tokens = v.kv_capacity = 1.0e6f;
   row = kvRow(v);
   TEST_ASSERT_EQUAL_INT_MESSAGE(GRID_COLS, displayCols(row), row.c_str());
-  TEST_ASSERT_TRUE_MESSAGE(row.find("peak 100.0% \xC2\xB7 1.0M/1.0M tok \xE2\x94\x82") != std::string::npos, row.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(row.find("1.0M/1.0M tok \xE2\x94\x82") != std::string::npos, row.c_str());
+}
+
+static void test_overview_activity_states_and_stuck_hook() {
+  const struct { Activity act; ServerState st; uint8_t role; } cases[] = {
+      {Activity::IDLE, ServerState::IDLE, theme::DIM},
+      {Activity::GENERATING, ServerState::BUSY, theme::GOOD},
+      {Activity::PREFILLING, ServerState::BUSY, theme::PREFILL},
+      {Activity::QUEUED, ServerState::BUSY, theme::TITLE},
+      {Activity::STUCK, ServerState::STUCK, theme::WARN},
+  };
+  for (const auto& c : cases) {
+    View v = demoView();
+    v.activity = c.act;
+    v.state = c.st;
+    if (c.act == Activity::STUCK) {
+      v.tg_live = 0;
+      v.prefilling_s = NAN;
+      v.stuck_s = 74;
+    }
+    Grid g;
+    pages::overview(g, v);
+    TEST_ASSERT_EQUAL_UINT8(c.role, g.at(2, 5).fg);  // 2× state hero colour
+    std::string dump = g.dump();
+    TEST_ASSERT_TRUE(dump.find("nan") == std::string::npos);
+    std::istringstream in(dump);
+    std::string line;
+    int rows = 0;
+    while (std::getline(in, line)) {
+      TEST_ASSERT_EQUAL_INT_MESSAGE(GRID_COLS, displayCols(line), line.c_str());
+      rows++;
+    }
+    TEST_ASSERT_EQUAL_INT(GRID_ROWS, rows);
+    if (c.act == Activity::STUCK) {
+      TEST_ASSERT_TRUE_MESSAGE(dump.find("no tok 1m14s") != std::string::npos, dump.c_str());
+      TEST_ASSERT_EQUAL_UINT8(theme::WARN, g.at(2, 8).fg);  // stuck timer in warning colour
+      TEST_ASSERT_TRUE(dump.find("W") == std::string::npos || dump.find("22W") == std::string::npos);
+    }
+  }
+  // Optional GPU power hook: when populated while STUCK, annotates the stuck line.
+  View v = demoView();
+  v.activity = Activity::STUCK;
+  v.state = ServerState::STUCK;
+  v.tg_live = 0;
+  v.prefilling_s = NAN;
+  v.stuck_s = 74;
+  v.gpu_power_w = 22.0f;
+  Grid g;
+  pages::overview(g, v);
+  std::string dump = g.dump();
+  TEST_ASSERT_TRUE_MESSAGE(dump.find("no tok 1m14s \xC2\xB7 22W") != std::string::npos, dump.c_str());
+  std::istringstream in(dump);
+  std::string line;
+  while (std::getline(in, line)) TEST_ASSERT_EQUAL_INT_MESSAGE(GRID_COLS, displayCols(line), line.c_str());
+}
+
+static void test_overview_throughput_without_clock() {
+  View v = demoView();
+  v.clock[0] = '\0';
+  v.has_today = false;
+  v.tokens_today = NAN;
+  v.reqs_today = NAN;
+  std::string dump = render(pages::Page::OVERVIEW, v);
+  TEST_ASSERT_TRUE_MESSAGE(dump.find("Today") == std::string::npos, dump.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(dump.find("Since") != std::string::npos, dump.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(dump.find("clock not set") != std::string::npos, dump.c_str());
+  TEST_ASSERT_TRUE(dump.find("nan") == std::string::npos);
+  std::istringstream in(dump);
+  std::string line;
+  int rows = 0;
+  while (std::getline(in, line)) {
+    TEST_ASSERT_EQUAL_INT_MESSAGE(GRID_COLS, displayCols(line), line.c_str());
+    rows++;
+  }
+  TEST_ASSERT_EQUAL_INT(GRID_ROWS, rows);
 }
 
 static void test_empty_view_says_no_data() {
@@ -185,6 +261,7 @@ static void test_state_colours_in_every_theme() {
       {ServerState::IDLE, theme::STATE_OK, theme::STATE_GREEN},
       {ServerState::BUSY, theme::STATE_OK, theme::STATE_GREEN},
       {ServerState::WARMING, theme::STATE_OK, theme::STATE_GREEN},
+      {ServerState::STUCK, theme::STATE_WAIT, theme::STATE_ORANGE},
       {ServerState::RESTART, theme::STATE_WAIT, theme::STATE_ORANGE},
       {ServerState::CONNECTING, theme::STATE_WAIT, theme::STATE_ORANGE},
       {ServerState::STALE, theme::STATE_WAIT, theme::STATE_ORANGE},
@@ -1941,7 +2018,9 @@ int main() {
   RUN_TEST(test_graphs_matches_golden);
   RUN_TEST(test_every_row_is_48_columns);
   RUN_TEST(test_empty_view_says_no_data);
-  RUN_TEST(test_kv_peak_over_window);
+  RUN_TEST(test_kv_row_and_graphs_peak);
+  RUN_TEST(test_overview_activity_states_and_stuck_hook);
+  RUN_TEST(test_overview_throughput_without_clock);
   RUN_TEST(test_settings_screen);
   RUN_TEST(test_brightness_duty);
   RUN_TEST(test_pixel_sparkline);

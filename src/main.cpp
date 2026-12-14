@@ -629,7 +629,7 @@ void setup() {
   screen::begin(gfx);
   logMemory("after panel");
 
-  poller::begin(kServers, kServerCount, server, poll_ms, CONNECT_MS, READ_MS);
+  poller::begin(kServers, kServerCount, server, poll_ms, CONNECT_MS, READ_MS, STUCK_AFTER_S);
   agents::begin(CONNECT_MS, READ_MS);
   agents::setActive(page == pages::Page::AGENTS);
 

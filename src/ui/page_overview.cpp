@@ -4,9 +4,9 @@
 // Overview page, SPEC.md §7.1.
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 #include <initializer_list>
-#include <string.h>
 
 #include "fmt.h"
 #include "pages.h"
@@ -44,174 +44,244 @@ bool noDataRow(Grid& g, int row, std::initializer_list<float> vs, const char* la
   return true;
 }
 
-// Rows 4–5: "TG <hero> tok/s <2-row sparkline>" / "live".
-void throughputHero(Grid& g, int row, const View& v) {
-  boxRow(g, row, theme::BOX2);
-  boxRow(g, row + 1, theme::BOX2);
-  g.text(CONTENT_COL, row, "TG", theme::DECODE, ATTR_BOLD);
-  if (isnan(v.tg_live)) {
-    g.text(5, row, fmt::NO_DATA, theme::DIM);
-  } else {
-    char hero[sizeof(fmt::Str)];
-    snprintf(hero, sizeof hero, "%5s", fmt::speed(v.tg_live).s);
-    g.big(5, row, hero, theme::DECODE);
-  }
-  g.text(16, row, "tok/s", theme::DIM);
-  g.text(17, row + 1, "live", theme::DIM);
-  static_assert(20 * PIXBARS_PER_CELL == RING_LEN, "one bar per sample");
-  sparkline(g, 22, row, 2, 20, v.tg_hist, theme::DECODE);
+void spanLabel(char* out, size_t n, unsigned s) {
+  if (s <= 120 || s % 60) snprintf(out, n, "%us", s);
+  else snprintf(out, n, "%um", s / 60);
 }
 
-void streamRow(Grid& g, int row, const StreamView& s) {
-  // Columns (absolute): id 3 · state 6 · ctx ends 22 · tokens ends 29 ·
-  // TTFT ends 36 · TG ends 44.
-  boxRow(g, row, theme::BOX3);
-  char id[4];
-  snprintf(id, sizeof id, "%u", s.id);
-  g.text(3, row, id, theme::VALUE);
+struct ActivityLabel {
+  const char* text;  // nullptr for NO_DATA
+  uint8_t role;
+};
 
-  const char* state = nullptr;
-  uint8_t role = theme::DIM;
-  switch (s.state) {
-    case StreamState::DECODING: state = "decoding"; role = theme::GOOD; break;
-    case StreamState::PREFILL: state = "prefill"; role = theme::WARN; break;
-    case StreamState::IDLE: state = "idle"; role = theme::DIM; break;
-    case StreamState::DONE: state = "done"; role = theme::LABEL; break;
-    case StreamState::NO_DATA: break;
+ActivityLabel activityLabel(Activity a) {
+  switch (a) {
+    case Activity::GENERATING: return {"GENERATING", theme::GOOD};
+    case Activity::PREFILLING: return {"PREFILLING", theme::PREFILL};
+    case Activity::QUEUED: return {"QUEUED", theme::TITLE};
+    case Activity::STUCK: return {"STUCK", theme::WARN};
+    case Activity::IDLE: return {"IDLE", theme::DIM};
+    default: return {nullptr, theme::DIM};
   }
-  if (state) g.text(6, row, state, role);
+}
 
-  g.textRight(22, row, fmt::pct(s.ctx_pct), valueRole(s.ctx_pct, fillRole(s.ctx_pct)));
-  g.textRight(29, row, fmt::tokens(s.tokens), valueRole(s.tokens, theme::VALUE));
-
-  if (s.state == StreamState::IDLE) return;  // nothing to measure
-  const bool ttft = !isnan(s.ttft_s), tg = !isnan(s.tg);
-  if (!ttft && !tg) {
-    g.text(31, row, fmt::NO_DATA, theme::DIM);  // one "no data" spans both
+// Rows 5–6: 2× activity state on the left, 2× live decode tok/s on the right.
+void activityHero(Grid& g, int row, const View& v) {
+  boxRow(g, row, theme::BOX2);
+  boxRow(g, row + 1, theme::BOX2);
+  const ActivityLabel act = activityLabel(v.activity);
+  if (!act.text && isnan(v.tg_live)) {
+    g.text(CONTENT_COL, row, fmt::NO_DATA, theme::DIM);
     return;
   }
-  g.textRight(36, row, fmt::durShort(s.ttft_s), valueRole(s.ttft_s, theme::VALUE));
-  g.textRight(44, row, fmt::rate(s.tg), valueRole(s.tg, theme::DECODE));
+  if (act.text) g.big(CONTENT_COL, row, act.text, act.role);
+  else g.text(CONTENT_COL, row, fmt::NO_DATA, theme::DIM);
+
+  g.text(41, row, "tok/s", theme::DIM);
+  g.text(42, row + 1, "live", theme::DIM);
+  if (isnan(v.tg_live)) {
+    g.textRight(40, row, fmt::NO_DATA, theme::DIM);
+  } else {
+    const fmt::Str sp = fmt::speed(v.tg_live);
+    const int len = (int)strlen(sp.s);
+    const uint8_t role = v.activity == Activity::STUCK ? (uint8_t)theme::WARN
+                         : v.tg_live > 0               ? (uint8_t)theme::DECODE
+                                                       : (uint8_t)theme::DIM;
+    g.big(40 - len * 2, row, sp.s, role);
+  }
+}
+
+// Rows 7–8: running/waiting queue + contextual sub-status on the left (cols
+// 2..24), 2-row 60-sample pixel-bar speed trend on the right (cols 26..45).
+void activityDetail(Grid& g, int row, const View& v) {
+  boxRow(g, row, theme::BOX2);
+  boxRow(g, row + 1, theme::BOX2);
+  constexpr int LEFT_END = 25;
+
+  {
+    Writer w(g, row, CONTENT_COL, LEFT_END);
+    if (isnan(v.running) && isnan(v.waiting)) {
+      w.put("run ", theme::LABEL).put(fmt::NO_DATA, theme::DIM);
+    } else {
+      w.put("run ", theme::LABEL);
+      if (isnan(v.running)) {
+        w.put(fmt::NO_DATA, theme::DIM);
+      } else {
+        char run[20];
+        if (isnan(v.max_batch)) snprintf(run, sizeof run, "%.0f", v.running);
+        else snprintf(run, sizeof run, "%.0f/%.0f", v.running, v.max_batch);
+        w.put(run, v.running > 0 ? theme::VALUE : theme::DIM, v.running > 0 ? ATTR_BOLD : ATTR_NONE);
+      }
+      w.put(SEP, theme::DIM).put("wait ", theme::LABEL);
+      if (isnan(v.waiting)) {
+        w.put(fmt::NO_DATA, theme::DIM);
+      } else {
+        w.put(fmt::count(v.waiting), v.waiting > 0 ? theme::WARN : theme::DIM,
+              v.waiting > 0 ? ATTR_BOLD : ATTR_NONE);
+      }
+    }
+  }
+
+  {
+    Writer w(g, row + 1, CONTENT_COL, LEFT_END);
+    if (v.activity == Activity::STUCK) {
+      w.put("no tok ", theme::WARN, ATTR_BOLD).put(fmt::durWhole(v.stuck_s), theme::WARN, ATTR_BOLD);
+      if (!isnan(v.gpu_power_w)) {
+        char pw[16];
+        snprintf(pw, sizeof pw, "%ldW", lroundf(fmaxf(v.gpu_power_w, 0.0f)));
+        w.put(SEP, theme::WARN, ATTR_BOLD).put(pw, theme::WARN, ATTR_BOLD);
+      }
+    } else if (!isnan(v.prefilling_s)) {
+      w.put("prefilling ", theme::PREFILL).put(fmt::durWhole(v.prefilling_s), theme::PREFILL);
+    } else if (v.activity == Activity::QUEUED) {
+      w.put("waiting in queue", theme::LABEL);
+    }
+  }
+
+  static_assert(20 * PIXBARS_PER_CELL == RING_LEN, "one bar per sample");
+  sparkline(g, 26, row, 2, 20, v.tg_hist, theme::DECODE);
+}
+
+// Rows 11–13: 2× primary totals (Today when NTP clock is set, else Since boot),
+// followed by Since boot secondary row (or clock-not-set note).
+void throughputTotals(Grid& g, int row, const View& v) {
+  boxRow(g, row, theme::BOX3);
+  boxRow(g, row + 1, theme::BOX3);
+  boxRow(g, row + 2, theme::BOX3);
+
+  const float tok_hi = v.has_today ? v.tokens_today : v.tokens_boot;
+  const float req_hi = v.has_today ? v.reqs_today : v.reqs_boot;
+
+  if (v.has_today) {
+    g.text(CONTENT_COL, row, "Today", theme::LABEL);
+  } else {
+    g.text(CONTENT_COL, row, "Since", theme::LABEL);
+    g.text(CONTENT_COL, row + 1, "boot", theme::LABEL);
+  }
+
+  if (isnan(tok_hi) && isnan(req_hi)) {
+    g.text(10, row, fmt::NO_DATA, theme::DIM);
+  } else {
+    g.text(20, row, "tok", theme::DIM);
+    g.text(20, row + 1, "gen", theme::DIM);
+    if (isnan(tok_hi)) {
+      g.textRight(19, row, fmt::NO_DATA, theme::DIM);
+    } else {
+      const fmt::Str ts = fmt::total(tok_hi);
+      g.big(19 - (int)strlen(ts.s) * 2, row, ts.s, tok_hi > 0 ? theme::DECODE : theme::DIM);
+    }
+
+    g.text(42, row, "req", theme::DIM);
+    g.text(42, row + 1, "done", theme::DIM);
+    if (isnan(req_hi)) {
+      g.textRight(41, row, fmt::NO_DATA, theme::DIM);
+    } else {
+      const fmt::Str rs = fmt::total(req_hi);
+      g.big(41 - (int)strlen(rs.s) * 2, row, rs.s, req_hi > 0 ? theme::VALUE : theme::DIM);
+    }
+  }
+
+  if (v.has_today) {
+    Writer w(g, row + 2, CONTENT_COL);
+    w.put("Since boot  ", theme::LABEL);
+    if (isnan(v.tokens_boot) && isnan(v.reqs_boot)) {
+      w.put(fmt::NO_DATA, theme::DIM);
+    } else {
+      if (isnan(v.tokens_boot)) {
+        w.put(fmt::NO_DATA, theme::DIM);
+      } else {
+        w.put(fmt::total(v.tokens_boot), v.tokens_boot > 0 ? theme::DECODE : theme::DIM,
+              v.tokens_boot > 0 ? ATTR_BOLD : ATTR_NONE)
+            .put(" tok", theme::DIM);
+      }
+      w.put(SEP, theme::DIM);
+      if (isnan(v.reqs_boot)) {
+        w.put(fmt::NO_DATA, theme::DIM);
+      } else {
+        w.put(fmt::total(v.reqs_boot), v.reqs_boot > 0 ? theme::VALUE : theme::DIM,
+              v.reqs_boot > 0 ? ATTR_BOLD : ATTR_NONE)
+            .put(" req", theme::DIM);
+      }
+    }
+  } else {
+    g.text(CONTENT_COL, row + 2, "clock not set \xC2\xB7 counting since boot", theme::DIM);
+  }
 }
 
 }  // namespace
 
 // Layout (SPEC.md §7.1), four btop boxes in 20 rows:
-//   0–3   header box (chrome)
-//   4–10  Throughput: hero ×2, PP, run/wait + TG avg/max, KV
-//   11–16 Streams: column labels in the top edge, 4 stream rows
-//   17–19 Averages: one row; its bottom edge is the footer
+//   0–3   Header box (chrome)
+//   4–9   Activity: 2× state + 2× live tok/s, run/wait + sub-status + 2-row sparkline
+//   10–14 Throughput: 2× today (or since boot) tokens & requests + since-boot line
+//   15–19 Engine: KV bar, PP + TTFT, MTP + cache-hit; bottom edge is the footer
 void overview(Grid& g, const View& v) {
   g.clear();
   chrome(g, v);
 
-  // Throughput (box 2)
-  const uint8_t thr_box = theme::BOX2;
-  boxTop(g, 4, thr_box, "Throughput");
-  throughputHero(g, 5, v);
+  // Activity (box 2)
+  char span[12];
+  spanLabel(span, sizeof span, v.ring_span_s);
+  boxTop(g, 4, theme::BOX2, "Activity", span);
+  activityHero(g, 5, v);
+  activityDetail(g, 7, v);
+  boxBottom(g, 9, theme::BOX2);
 
-  boxRow(g, 7, thr_box);
-  if (v.pp_per_request) {
-    // "PP last 3,354/s · prefilling 12s"
-    Writer w(g, 7, CONTENT_COL);
-    w.put("PP ", theme::PREFILL, ATTR_BOLD).put("last ", theme::LABEL);
-    w.put(fmt::rate(v.pp_last), valueRole(v.pp_last, theme::PREFILL));
-    if (!isnan(v.prefilling_s)) {
-      char s[24];
-      snprintf(s, sizeof s, "prefilling %.0fs", v.prefilling_s);
-      w.put(SEP, theme::DIM).put(s, theme::WARN);
-    }
-  } else if (!noDataRow(g, 7, {v.pp_live, v.pp_avg, v.pp_eng}, "PP ", theme::PREFILL, ATTR_BOLD)) {
-    Writer(g, 7, CONTENT_COL)
-        .put("PP ", theme::PREFILL, ATTR_BOLD)
-        .put(fmt::rate(v.pp_live), valueRole(v.pp_live, theme::PREFILL))
-        .put("  avg ", theme::LABEL)
-        .put(fmt::speed(v.pp_avg), valueRole(v.pp_avg, theme::PREFILL));
-  }
+  // Throughput (box 3)
+  boxTop(g, 10, theme::BOX3, "Throughput");
+  throughputTotals(g, 11, v);
+  boxBottom(g, 14, theme::BOX3);
 
-  // "run 2/4 · wait 1 · TG avg 95.1 · max 104.2": queue, then live TG since
-  // the monitor started / the server restarted (average over generating
-  // polls, and peak). Each pair is all-or-nothing, so each collapses to one
-  // "no data".
-  boxRow(g, 8, thr_box);
-  {
-    Writer w(g, 8, CONTENT_COL);
-    if (isnan(v.running)) {
-      w.put("run ", theme::LABEL).put(fmt::NO_DATA, theme::DIM);
-    } else {
-      char run[24];
-      if (isnan(v.max_batch)) snprintf(run, sizeof run, "%.0f", v.running);
-      else snprintf(run, sizeof run, "%.0f/%.0f", v.running, v.max_batch);
-      w.put("run ", theme::LABEL).put(run, theme::VALUE).put(SEP, theme::DIM);
-      w.put("wait ", theme::LABEL).put(fmt::count(v.waiting), valueRole(v.waiting, theme::VALUE));
-    }
-    w.put(SEP, theme::DIM).put("TG ", theme::DECODE, ATTR_BOLD);
-    if (isnan(v.tg_avg)) {
-      w.put(fmt::NO_DATA, theme::DIM);
-    } else {
-      w.put("avg ", theme::LABEL).put(fmt::speed(v.tg_avg), theme::DECODE).put(SEP, theme::DIM);
-      w.put("max ", theme::LABEL).put(fmt::speed(v.tg_max), valueRole(v.tg_max, theme::DECODE));
-    }
-  }
+  // Engine (box 4); its bottom edge is the footer.
+  const uint8_t eng_box = theme::BOX4;
+  boxTop(g, 15, eng_box, "Engine");
 
-  // KV cache (was its own "Cache" box; folded in to fit btop boxes in 20 rows):
-  // "KV 0.0% ░░░░░░ · peak 12.6% · 0/1.0M tok". KV is freed when a request
-  // ends, so the live value is usually 0; the peak is the highest reading in
-  // the history window (the KV graph's, RING_LEN polls), so a request that
-  // just finished still shows how full it got (user request).
-  boxRow(g, 9, thr_box);
-  {
-    float peak = NAN;
-    for (int i = 0; i < RING_LEN; i++)
-      if (!isnan(v.kv_hist[i]) && (isnan(peak) || v.kv_hist[i] > peak)) peak = v.kv_hist[i];
-    const fmt::Str now = fmt::pct(v.kv_pct), pk = fmt::pct(peak);
+  // Row 16: KV cache (peak lives on Graphs, giving the bar room to breathe).
+  boxRow(g, 16, eng_box);
+  if (!noDataRow(g, 16, {v.kv_pct, v.kv_tokens}, "KV  ")) {
+    const fmt::Str now = fmt::pct(v.kv_pct);
     char tok[2 * sizeof(fmt::Str)] = "";
     if (!isnan(v.kv_tokens) && !isnan(v.kv_capacity))
       snprintf(tok, sizeof tok, "%s/%s", fmt::tokens(v.kv_tokens).s, fmt::tokens(v.kv_capacity).s);
-    // The bar takes whatever is left, so worst-case values (100.0%, 1.0M/1.0M) fit.
-    const int text = 3 + utf8Columns(now.s) + 1 + (isnan(peak) ? 0 : 3 + 5 + utf8Columns(pk.s)) + 3 +
+    const int text = 4 + utf8Columns(now.s) + 1 + 2 +
                      (tok[0] ? utf8Columns(tok) + 4 : utf8Columns(fmt::NO_DATA));
     int bar_w = CONTENT_END - CONTENT_COL - text;
-    bar_w = bar_w < 3 ? 3 : bar_w > 16 ? 16 : bar_w;
+    bar_w = bar_w < 3 ? 3 : bar_w > 22 ? 22 : bar_w;
 
-    Writer w(g, 9, CONTENT_COL);
-    w.put("KV ", theme::LABEL).put(now, fillRole(v.kv_pct)).put(" ", theme::BG);
-    bar(g, w.col(), 9, bar_w, v.kv_pct, fillRole(v.kv_pct));
-    w.to(w.col() + bar_w);
-    if (!isnan(peak)) w.put(SEP, theme::DIM).put("peak ", theme::LABEL).put(pk, fillRole(peak));
-    w.put(SEP, theme::DIM);
+    Writer w(g, 16, CONTENT_COL);
+    w.put("KV  ", theme::LABEL).put(now, fillRole(v.kv_pct)).put(" ", theme::BG);
+    bar(g, w.col(), 16, bar_w, v.kv_pct, fillRole(v.kv_pct));
+    w.to(w.col() + bar_w).put("  ", theme::BG);
     if (tok[0]) w.put(tok, theme::VALUE).put(" tok", theme::DIM);
     else w.put(fmt::NO_DATA, theme::DIM);
   }
-  boxBottom(g, 10, thr_box);
 
-  // Streams (box 3): column labels sit in the top edge, over their columns.
-  const uint8_t str_box = theme::BOX3;
-  boxTop(g, 11, str_box, "Streams");
-  g.textRight(22, 11, "ctx", theme::DIM);
-  g.textRight(29, 11, "tokens", theme::DIM);
-  g.textRight(36, 11, "TTFT", theme::DIM);
-  g.textRight(44, 11, "TG", theme::DIM);
-  for (int r = 12; r <= 15; r++) boxRow(g, r, str_box);
-  if (v.n_streams == 0) g.text(3, 12, fmt::NO_DATA, theme::DIM);
-  for (int i = 0; i < v.n_streams && i < 4; i++) streamRow(g, 12 + i, v.streams[i]);
-  boxBottom(g, 16, str_box);
+  // Row 17: Prefill speed and cumulative TTFT.
+  boxRow(g, 17, eng_box);
+  {
+    const float pp_v = v.pp_per_request ? v.pp_last : v.pp_live;
+    if (!noDataRow(g, 17, {pp_v, v.ttft_cum})) {
+      Writer w(g, 17, CONTENT_COL);
+      w.put("PP ", theme::PREFILL, ATTR_BOLD);
+      if (v.pp_per_request) w.put("last ", theme::LABEL);
+      w.put(fmt::rate(pp_v), valueRole(pp_v, theme::PREFILL));
+      w.put(SEP, theme::DIM);
+      w.put("TTFT ", theme::LABEL).put(fmt::dur(v.ttft_cum), valueRole(v.ttft_cum, theme::VALUE));
+    }
+  }
 
-  // Averages (box 4); its bottom edge is the footer.
-  const uint8_t avg_box = theme::BOX4;
-  boxTop(g, 17, avg_box, "Averages");
-  boxRow(g, 18, avg_box);
-  if (!noDataRow(g, 18, {v.ttft_cum, v.mtp_pct, v.cache_hit_pct}))
+  // Row 18: MTP acceptance and prefix cache-hit.
+  boxRow(g, 18, eng_box);
+  if (!noDataRow(g, 18, {v.mtp_pct, v.cache_hit_pct})) {
     Writer(g, 18, CONTENT_COL)
-        .put("TTFT ", theme::LABEL)
-        .put(fmt::dur(v.ttft_cum), valueRole(v.ttft_cum, theme::VALUE))
-        .put(SEP, theme::DIM)
         .put("MTP ", theme::LABEL)
         .put(fmt::pct(v.mtp_pct), mtpRole(v.mtp_pct))
         .put(SEP, theme::DIM)
         .put("cache-hit ", theme::LABEL)
         .put(fmt::pct(v.cache_hit_pct), valueRole(v.cache_hit_pct, theme::VALUE));
-  footer(g, v, "tap: graphs", avg_box);
+  }
+
+  footer(g, v, "tap: graphs", eng_box);
 }
 
 }  // namespace pages

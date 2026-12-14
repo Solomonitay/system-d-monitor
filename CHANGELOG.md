@@ -1,5 +1,12 @@
 # Changelog
 
+**Unreleased - 2026-12-13**
+
+- Prominent 2× live activity state (`IDLE`, `GENERATING`, `PREFILLING`, `QUEUED`, `STUCK`) alongside live tok/s, running/waiting counts, and the 120 s speed trend on the overview
+- Stuck detection from token progress (`STUCK_AFTER_S` in `config.h`, default 60 s, `0` = off; shown in the theme warning colour and orange `STUCK` in the header, with an optional `View::gpu_power_w` hook for future GPU power telemetry)
+- Cumulative work throughput totals (tokens generated and requests finished) for **Today** (reset at local midnight via NTP) and **Since boot** (promoting **Since boot** when the clock is not set)
+- Overview readability pass: 2× hero state, live speed, and throughput totals; wider KV bar; uncramped `Engine` section; session `boot` avg and `peak` moved to the `TG live` graph
+
 **v0.1.8 - 2026-11-15**
 
 - Clock sync never overlaps a metrics request: the NTP query is sent in the gap after a poll

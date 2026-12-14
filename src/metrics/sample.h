@@ -40,6 +40,7 @@ enum Field : uint8_t {
   F_GEN_LIVE,          // completion_tokens_total: running replies included
   F_HEALTH_PREFILL_S,  // prefill_seconds_total, finished requests; fills F_PREFILL_S
   F_HEALTH_CACHED,     // cached_tokens_total, finished requests; fills F_CACHED_TOKENS
+  F_REQ_FINISHED,      // fallback finished-request counter (vLLM request_success_total / TF requests_total)
   F_COUNT
 };
 

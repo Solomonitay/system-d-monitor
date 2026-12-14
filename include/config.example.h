@@ -24,6 +24,7 @@
 #define POLL_MS     2000          // /metrics every 2 s
 #define CONNECT_MS  800           // max wait for a server to accept the connection; longer = "refused"
 #define READ_MS     1500          // max silence from the server while reading a reply; longer = "timeout"
+#define STUCK_AFTER_S 60          // seconds with running requests and no token progress -> STUCK (0 = off)
 #define BRIGHTNESS_PCT 100        // first-boot backlight, % (then set in Settings)
 #define SERIAL_LOG  0             // 1 = log to USB serial (115200) for troubleshooting; 0 = silent
 

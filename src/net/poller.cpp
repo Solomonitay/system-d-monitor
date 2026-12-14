@@ -95,12 +95,14 @@ bool fetchJson(Slot& s, const char* path, bool (*parse)(const char*, size_t, Ser
 void logValues(Slot& s) {
   if (!SERIAL_LOG) return;  // the fill() below is only for the log line
   View& v = s.log_view;
+  const int32_t day = net::localDay();
   xSemaphoreTake(s.lock, portMAX_DELAY);
-  s.deriver.fill(v, millis(), g_timing.poll_ms, WifiLink::UP, 0);
+  s.deriver.fill(v, millis(), g_timing.poll_ms, WifiLink::UP, 0, day);
   xSemaphoreGive(s.lock);
-  LOGF("[%s]   tg %.1f (eng %.1f) pp last %.1f%s run %.0f wait %.0f kv %.1f%% "
+  LOGF("[%s]   tg %.1f (eng %.1f) pp last %.1f%s%s run %.0f wait %.0f kv %.1f%% "
        "ttft %.2fs mtp %.1f%% rssi %d dBm\n",
        s.label, v.tg_live, v.tg_eng, v.pp_last, isnan(v.prefilling_s) ? "" : " PREFILLING",
+       v.activity == Activity::STUCK ? " STUCK" : "",
        v.running, v.waiting, v.kv_pct, v.ttft_cum, v.mtp_pct, net::rssi());
 }
 
@@ -160,8 +162,9 @@ void task(void* arg) {
         engine = id.engine;  // re-read the engine's own info endpoint
         need_info = true;
       }
+      const int32_t day = net::localDay();
       xSemaphoreTake(s.lock, portMAX_DELAY);
-      bool restart = s.deriver.onSample(s.sample, id, s.info);
+      bool restart = s.deriver.onSample(s.sample, id, s.info, day);
       xSemaphoreGive(s.lock);
       if (restart) need_models = need_info = true;
       LOGF("[%s] /metrics    ok, %u B, %u ms, %s%s, %u lines (%u used)%s\n", s.label,
@@ -198,7 +201,7 @@ void task(void* arg) {
 }  // namespace
 
 void begin(const ServerCfg* servers, int count, int active, uint32_t poll_ms, uint32_t connect_ms,
-           uint32_t read_ms) {
+           uint32_t read_ms, uint32_t stuck_after_s) {
   g_active = active;
   g_timing.poll_ms = poll_ms;
   g_timing.connect_ms = connect_ms;
@@ -208,6 +211,7 @@ void begin(const ServerCfg* servers, int count, int active, uint32_t poll_ms, ui
     Slot* s = new Slot();
     s->index = i;
     s->cfg = servers[i];
+    s->deriver.setStuckAfterS(stuck_after_s);
     if (s->cfg.name) {
       snprintf(s->label, sizeof s->label, "%s", s->cfg.name);
     } else {
@@ -245,9 +249,10 @@ void snapshot(int index, View& v, WifiLink link) {
   if (index < 0 || index >= g_count) return;
   Slot& s = *g_slots[index];
   const uint32_t now = millis();
+  const int32_t day = net::localDay();
   xSemaphoreTake(s.lock, portMAX_DELAY);
   const uint32_t retry = (int32_t)(s.retry_at - now) > 0 ? s.retry_at - now : 0;
-  s.deriver.fill(v, now, g_timing.poll_ms, link, retry);
+  s.deriver.fill(v, now, g_timing.poll_ms, link, retry, day);
   memcpy(v.server_ip, s.ip, sizeof v.server_ip);
   xSemaphoreGive(s.lock);
 }

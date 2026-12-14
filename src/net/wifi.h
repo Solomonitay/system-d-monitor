@@ -48,4 +48,8 @@ void clock(char* out, size_t len);
 uint32_t unixTime();  // seconds since 1970, or 0 until the first time sync (a request cannot be signed then)
 int hour();  // local hour 0-23, or -1 until the first time sync
 
+// Local calendar day as YYYYMMDD (using the configured POSIX TZ), or -1 until
+// the first NTP time sync.
+int32_t localDay();
+
 }  // namespace net
