@@ -62,7 +62,7 @@ All releases: [`CHANGELOG.md`](CHANGELOG.md)
 | **Dock** (optional) | 3D-printed desk stand that holds the board tilted back, on [MakerWorld](https://makerworld.com/en/models/3580337-dock-for-esp32-4-inch-touch-screen-guition-esp32#profileId-4099538) |
 | **Computer** | macOS, Linux or Windows, with Python 3.9+ for PlatformIO |
 | **Wi-Fi** | a **2.4 GHz** network (the ESP32-S3 has no 5 GHz radio) on the same LAN as your servers |
-| **Servers** | vLLM (V1 metrics; tested with 0.33) or TensorFold (tested with 1.1.8 and a later build that exports `tensorfold_health:*`), reachable over plain HTTP with no auth on `/metrics` |
+| **Servers** | vLLM (V1 metrics; tested with 0.33) or TensorFold (tested with 1.1.8 and a later build that exports `tensorfold_health:*`), reachable over plain HTTP (no auth, or a bearer token via `API_TOKEN`) |
 
 ![The board running SYSTEM-D Monitor, powered through a USB meter reading 5.1 V, 0.21 A, 1.07 W](docs/images/photo.jpg)
 
@@ -113,8 +113,9 @@ Then edit `include/config.h`:
 ```
 
 - Optional settings further down `config.h`: `ROTATE_S`, `POLL_MS`,
-  `BRIGHTNESS_PCT` and `SERIAL_LOG` (0 = silent, the default; 1 = serial log
-  for troubleshooting).
+  `CONNECT_MS`, `READ_MS`, `HTTP_MAX_MS`, `JSON_BUF_BYTES`, `API_TOKEN`
+  (optional bearer token), `BRIGHTNESS_PCT` and `SERIAL_LOG` (0 = silent,
+  the default; 1 = serial log for troubleshooting).
 - The header clock is set over NTP: `NTP_SERVERS` (default `pool.ntp.org`,
   then `time.cloudflare.com`) every `NTP_SYNC_H` hours (default 12). On a
   network without internet, put a local NTP server there.
@@ -168,8 +169,9 @@ with Wi-Fi off) and shows `NO WIFI` with `no include/config.h`.
 | **hold 3 s** anywhere | screen off (the board keeps polling in the background) |
 | tap while off | screen back on |
 
-Theme, refresh rate, brightness, page and server survive a reboot (page and
-server are saved 9 s after you stop switching). `ROTATE_S` in
+Theme, refresh rate, brightness, page and server survive a reboot (all are
+saved 9 s after the last change). Hold a finger on the screen at power-on or
+reset to clear saved settings and return to `config.h`. `ROTATE_S` in
 `config.h` auto-advances between servers.
 
 Only the server on screen is polled; the others wait, so more servers don't
@@ -201,7 +203,8 @@ the time it was on screen. A server that's down is retried every 9 s at most.
 ## Supported servers
 
 The board polls these endpoints. Nothing needs enabling on the server; they
-just have to be reachable on the LAN without auth.
+just have to be reachable on the LAN over plain HTTP (set `API_TOKEN` in
+`config.h` if they expect a bearer token).
 
 | | vLLM | TensorFold |
 |---|---|---|
@@ -228,6 +231,224 @@ responses as a test fixture.
 | `refused` / `timeout` | Wrong port, a firewall, or the server only listens on localhost (check its `--host`) |
 | `UNKNOWN · not TensorFold or vLLM` | Something answers on that port, but it isn't an inference server's `/metrics` |
 | Inverted colours, shifted image, flicker | See [`docs/hardware-bringup.md`](docs/hardware-bringup.md): every board quirk we hit, and its fix |
+
+## Setup and configuration reference
+
+This section fills in the details behind Quick start and Using it, taken
+from the code on this branch (firmware v0.1.8). The MODELS page, the agent
+grid, OTA and the bridge-time fallback are on other branches
+(`models-page`, `agent-grid`, `hardening-2`), so they are not covered here.
+
+### Hardware and pins
+
+- Board: Guition ESP32-S3-4848S040, ESP32-S3 N16R8 (16 MB QIO flash, 8 MB
+  OPI PSRAM). PlatformIO builds it as `esp32-s3-devkitc-1` with
+  `qio_opi` memory and the `default_16MB.csv` partition table. The
+  480×480 framebuffer (about 450 KB) lives in PSRAM, so a board without OPI
+  PSRAM won't work.
+- Display: ST7701 panel. It is set up over 3-wire SPI, then fed over a
+  16-bit RGB parallel bus. Touch: GT911 over I²C. Its INT and RST pins are
+  not wired, so the firmware polls it about every 33 ms.
+- USB-C goes through a CH340 serial bridge, not native USB
+  (`ARDUINO_USB_CDC_ON_BOOT=0`).
+
+| Signal | GPIO (`include/board_pins.h`) |
+|---|---|
+| ST7701 SPI CS / SCK / MOSI | 39 / 48 / 47 |
+| RGB DE / VSYNC / HSYNC / PCLK | 18 / 17 / 16 / 21 |
+| R0–R4 | 11, 12, 13, 14, 0 |
+| G0–G5 | 8, 20, 3, 46, 9, 10 |
+| B0–B4 | 4, 5, 6, 7, 15 |
+| Backlight (1 kHz PWM) | 38 |
+| GT911 SDA / SCL | 19 / 45 |
+
+### Toolchain and build
+
+Everything is pinned in `platformio.ini`: platform `espressif32@8.0.0`,
+the Arduino framework, `GFX Library for Arduino@1.6.9` and
+`ArduinoJson@7.4.3`. PlatformIO downloads all of them on the first build.
+
+| Command | What it does |
+|---|---|
+| `pio run` | build the firmware (env `board`, the default) |
+| `pio run -t upload [--upload-port <port>]` | build and flash at 460800 baud |
+| `pio device monitor [-p <port>]` | serial log at 115200, with the exception decoder (needs `SERIAL_LOG 1`) |
+| `pio test -e native` | host tests (parser, rate maths, layouts, touch); no board needed |
+| `pio run -t erase` | wipe the flash, including saved settings (see below); flash again afterwards |
+| `tools/display-diag/run.sh <round> [upload]` | archived display diagnostics; don't build env `diag` directly |
+
+CI (`.github/workflows/ci.yml`) runs the host tests, then builds once
+without `config.h` and once with `SERIAL_LOG 1`, then checks that the
+generated font and theme headers are up to date.
+
+### Configuration (`include/config.h`)
+
+Copy `include/config.example.h` to `include/config.h`. The copy is
+gitignored. Every setting is a `#define` that is compiled in, so you
+rebuild and flash after any change. There is no on-device setup screen
+and no captive portal. Without a `config.h` the build prints a warning,
+uses the template and leaves Wi-Fi off.
+
+| Setting | Default | Checked at build time | Notes |
+|---|---|---|---|
+| `WIFI_SSID` | `""` | no | 2.4 GHz only. Empty means Wi-Fi stays off (`NO WIFI`) |
+| `WIFI_PASS` | `""` | no | Empty works for an open network |
+| `TZ_POSIX` | `PST8PDT,M3.2.0,M11.1.0` | no | POSIX TZ string for the header clock. A malformed string gives the wrong time, not an error |
+| `HOSTNAME` | `system-d-monitor` | yes: 1–31 letters, digits or `-`, no `-` at either end | Sent to the router over DHCP |
+| `SERVERS` | one entry, `gpu-box.lan:8000` | yes: 1–4 entries | `{label or nullptr, host, port}`. Older configs with `SERVER_HOST` / `SERVER_PORT` / `SERVER_NAME` still build |
+| `ROTATE_S` | `0` (off) | yes: `0` or 5–3600 | Auto-advance to the next server every N s. Any touch pauses it for 60 s |
+| `POLL_MS` | `2000` | yes: 1000–30000 | Default poll interval; clamped to 1000–30000 when loaded from NVS. Changing it in `config.h` and reflashing drops any previously saved Settings choice |
+| `CONNECT_MS` | `800` | yes: 100–`HTTP_MAX_MS` | Longest wait for the TCP connection; beyond it the footer says `refused` |
+| `READ_MS` | `1500` | yes: 100–`HTTP_MAX_MS` | Longest silence while reading a reply; beyond it the footer says `timeout` |
+| `HTTP_MAX_MS` | `5000` | yes: 1000–30000 | Hard cap on one HTTP request, start to finish; beyond it the footer says `timeout` |
+| `JSON_BUF_BYTES` | `8192` | yes: 1024–32768 | Per-server buffer for `/health`, `/version` and `/v1/models`. Oversized or invalid replies show in the footer and serial log |
+| `API_TOKEN` | `""` | yes: up to 200 printable ASCII chars, no spaces | Optional bearer token sent as `Authorization: Bearer <token>` on every HTTP request. Keep it in gitignored `config.h`; never commit a real token |
+| `BRIGHTNESS_PCT` | `100` | yes: 60–100 | Default backlight %; clamped to 60–100 when loaded from NVS (never boots dark). Changing it in `config.h` and reflashing drops any previously saved Settings choice |
+| `SERIAL_LOG` | `0` | yes: 0 or 1 | 1 turns on the serial log. 0 also silences ESP-IDF and driver logs |
+| `NTP_SERVERS` | `pool.ntp.org`, `time.cloudflare.com` | yes: 1–4 entries | Tried in turn; after a failure the next one is used |
+| `NTP_SYNC_H` | `12` | yes: 1–168 | Re-sync interval after a good answer. A failure retries after 1 min, doubling up to 1 h |
+
+There are no MQTT or TLS settings. The board speaks plain HTTP/1.0 and sends
+`Authorization: Bearer <token>` only when `API_TOKEN` is non-empty.
+
+**Saved on the board vs `config.h`.** The Settings screen and the dashboard
+store these in NVS (namespace `sysd`): `theme` (by name), `poll_ms`,
+`bright_pct`, `page` and `server`. All five use the same 9 s delayed-write
+path after the last change, keeping flash writes away from screen updates.
+`poll_ms` and `bright_pct` are clamped on load (`1000–30000` ms, `60–100` %).
+The firmware also records the compiled `POLL_MS` and `BRIGHTNESS_PCT`
+(`cfg_poll_ms`, `cfg_bright`): if you change either in `config.h` and
+reflash, the saved Settings choice for that setting is dropped so the new
+`config.h` value takes effect without erasing flash; leaving it unchanged
+keeps the Settings choice. To clear all saved settings on the device, hold a
+finger on the screen at power-on or reset (during the first ~250 ms after
+boot). `pio run -t erase` also wipes NVS.
+
+### The server side
+
+Nothing is installed on the monitored machines: no agent, no script, no
+service. The board finds each server only through the `host:port` in
+`SERVERS` and polls the one on screen:
+
+1. `GET /health` (TensorFold) or `GET /version` (vLLM), until the engine is
+   known, then every 30 s.
+2. `GET /v1/models` for the model name, once, and again after a restart or
+   an outage.
+3. `GET /metrics` every poll interval. The engine is identified from the
+   metric prefix (`vllm:` or `tensorfold:`).
+
+What each server needs:
+
+- It listens on an address the LAN can reach (for example `--host 0.0.0.0`),
+  not only on localhost.
+- `/metrics`, `/health` or `/version`, and `/v1/models` answer `200` over
+  plain HTTP (without auth, or accepting the `Authorization: Bearer` header
+  from `API_TOKEN`). If `/v1/models` returns 401/403, metrics still show
+  when `/metrics` is open, and the model name falls back to a metric label
+  or stays blank.
+- The host name resolves through the router's DNS (`name.lan`), or you use
+  the IP address.
+
+To check a server from your computer:
+
+```sh
+curl -s --max-time 5 http://HOST:PORT/metrics | grep -m3 -E '^(vllm|tensorfold):'
+```
+
+### The touchscreen in detail
+
+The screen is a grid of 48×20 cells, each 10×24 px.
+
+| Where | Dashboard (overview or graphs) | Settings |
+|---|---|---|
+| bottom row, left quarter (`≡`) | open Settings | |
+| left third (x < 160) | previous server (only with 2 or more servers) | |
+| right third (x ≥ 320) | next server (only with 2 or more servers) | |
+| anywhere else (or anywhere with one server) | overview ↔ graphs | |
+| Refresh row, left / right half | | refresh rate down / up: 1, 2, 3, 5, 10 or 30 s |
+| Brightness row, left / right half | | brightness down / up: 60–100 % in 5 % steps |
+| a theme name | | apply it at once (42 themes, 24 per page) |
+| `‹ prev` / `next ›` / `done` | | theme list page / back to the page you came from |
+| hold still about 2.2 s, anywhere | screen off | screen off |
+| any touch while off | screen on; that touch does nothing else | same |
+| finger on screen at power-on / reset | clear saved settings (back to `config.h`) | same |
+
+A tap is a press under 500 ms that moves less than 24 px. A press held
+longer than 700 ms is never a tap. While the screen is off, the server on
+screen keeps polling, so graphs and averages stay current.
+
+- **Overview:** header (clock, Wi-Fi bars, server · IP · state, engine ·
+  model), live TG / PP, run / wait, KV, streams (TensorFold), TTFT, MTP and
+  cache hit, TG avg / max. The footer reads `tap: graphs`.
+- **Graphs:** TG, PP and KV history for the last 60 polls. The footer reads
+  `tap: overview`.
+- **Settings:** the firmware version at the top right, a live preview line
+  in the current theme, and the theme list.
+
+### Troubleshooting from the code
+
+The footer shows the active server's state, in this order of priority:
+
+| Footer | Header state | Cause in the code |
+|---|---|---|
+| `wifi connecting…` | `CONNECTING` | first 20 s after boot, not joined yet |
+| `check SSID / password` | `NO WIFI` | never joined within 20 s, or `WIFI_SSID` is empty |
+| `no include/config.h` | `NO WIFI` | built without `config.h` |
+| `wifi lost · retry` | `NO WIFI` | was connected, now dropped; it reconnects on its own |
+| `connecting…` | `CONNECTING` | first poll after boot or a switch, fewer than 3 failures |
+| `dns <host> · retry Ns` | `DOWN` | 3 or more failed polls; the host doesn't resolve |
+| `refused · retry Ns` | `DOWN` | TCP connect failed within `CONNECT_MS` |
+| `timeout · retry Ns` | `DOWN` | no data within `READ_MS`, or over `HTTP_MAX_MS` in total |
+| `http <code> · retry Ns` | `DOWN` | `/metrics` answered with a status other than 200 (e.g. 401 if `API_TOKEN` is missing or wrong) |
+| `bad response · retry Ns` | `DOWN` | the reply wasn't HTTP |
+| `not TensorFold or vLLM` | `UNKNOWN` | `/metrics` answered, but with neither prefix |
+| `stale Ns · <reason>` | `STALE` | no good poll for more than 3 poll intervals |
+| `restarted Ns ago` | `OK RESTART` | a counter went down: the server restarted |
+| `/<path> too large` / `/<path> bad JSON` | `OK IDLE` / `OK BUSY` / `OK WARM` | `/health`, `/version` or `/v1/models` exceeded `JSON_BUF_BYTES` or failed JSON parsing |
+| `poll Ns · ok N.Ns ago` | `OK IDLE` / `OK BUSY` / `OK WARM` | healthy |
+
+After 3 failures in a row the retry wait grows to 2 s, 4 s, then 9 s, and
+stays at 9 s.
+
+With `SERIAL_LOG 1`, the serial log at 115200 shows:
+
+- at boot: the server list, `touch ok` or `touch not found`, `wifi:
+  connecting to "<ssid>" as <hostname>`, `wifi: started after N ms`, and
+  `mem` lines;
+- `FATAL panel begin failed (psram / RGB bus)`: the screen stays dark and
+  the loop does nothing. Check that the board is the N16R8 (OPI PSRAM)
+  variant;
+- every poll: `[name] /metrics ok, …` with a line of values, or `[name]
+  /metrics FAILED: <reason> (N ms), retry in N ms`;
+- `[name] /health failed` and similar for the info endpoints, with
+  `truncated (over JSON_BUF_BYTES)` or `invalid JSON` if a reply can't be
+  used;
+- `ntp: <host> ok|failed, N ms, next in N s, clock …`;
+- taps, Settings changes, `server -> N`, `saved server/page/theme/poll/brightness`,
+  `touched at boot: saved settings cleared`, `config.h changed: dropped saved …`,
+  `screen -> off/on`, and a `mem` line every 10 s.
+
+Gotchas you can see in the code:
+
+- If you shrink `SERVERS`, the saved server index wraps (`saved % count`),
+  so the board may start on a different server than before.
+- The header clock stays blank until the first good NTP answer (and while
+  the time reads earlier than 2024). Without internet, set `NTP_SERVERS` to a
+  local server.
+- Firewall rules must allow the board's IP to reach the server port. Only
+  the server on screen is polled, so a firewall problem shows up only when
+  you switch to it.
+
+### Gaps and inconsistencies
+
+Remaining open items in the code:
+
+1. Plain HTTP only (no HTTPS/TLS); when `API_TOKEN` is set, it is sent in
+   the clear on the LAN.
+2. `TZ_POSIX` and `NTP_SERVERS` names aren't validated; a typo shows up
+   only as a wrong or blank clock.
+3. The time zone default is US Pacific, so the clock is wrong for anyone
+   who leaves it.
 
 ## How it works
 
@@ -307,8 +528,8 @@ Board quirks to know before you change anything (details in
   work must be over before the display stream runs), and never block
   waiting for the connection.
 - **Flash writes:** keep them away from screen updates. A flash write
-  holds off the display's interrupts; page and server are saved 9 s after
-  the last switch.
+  holds off the display's interrupts; Settings, page and server are saved
+  9 s after the last change.
 - **Memory:** about 101 KB of the 285 KB internal RAM stays free (lowest
   95 KB), and 7.5 MB of the 8 MB PSRAM. With `SERIAL_LOG 1` the serial log
   prints a `mem` line every 10 s; reference table in `docs/hardware-bringup.md` §1.

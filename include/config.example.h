@@ -19,12 +19,15 @@
 #define SERVERS {                                            \
     {nullptr, "gpu-box.lan", 8000},     /* e.g. vLLM (default port 8000) */ \
 }
-#define ROTATE_S    0             // auto-advance to the next server every N s (0 = off)
+#define ROTATE_S    0             // auto-advance to the next server every N s (0 = off, or 5–3600)
 
-#define POLL_MS     2000          // /metrics every 2 s
-#define CONNECT_MS  800           // max wait for a server to accept the connection; longer = "refused"
-#define READ_MS     1500          // max silence from the server while reading a reply; longer = "timeout"
-#define BRIGHTNESS_PCT 100        // first-boot backlight, % (then set in Settings)
+#define POLL_MS     2000          // /metrics every N ms (1000–30000); Settings can override until changed here
+#define CONNECT_MS  800           // max wait for a server to accept the connection (100–HTTP_MAX_MS); longer = "refused"
+#define READ_MS     1500          // max silence from the server while reading a reply (100–HTTP_MAX_MS); longer = "timeout"
+#define HTTP_MAX_MS 5000          // hard cap on one HTTP request, start to finish (1000–30000)
+#define JSON_BUF_BYTES 8192       // per-server buffer for /health, /version and /v1/models (1024–32768)
+#define API_TOKEN   ""            // optional bearer token ("Authorization: Bearer <token>"); keep in gitignored config.h
+#define BRIGHTNESS_PCT 100        // default backlight, % (60–100); Settings can override until changed here
 #define SERIAL_LOG  0             // 1 = log to USB serial (115200) for troubleshooting; 0 = silent
 
 // Time sync for the header clock. Servers are tried in turn (1–4, names or

@@ -10,8 +10,6 @@ namespace http {
 
 namespace {
 
-constexpr uint32_t MAX_TOTAL_MS = 5000;  // hard cap per request
-
 // Reads one header line (without CRLF) into buf. Returns false on timeout,
 // disconnect or an over-long line.
 bool readLine(WiFiClient& c, char* buf, size_t len, uint32_t deadline) {
@@ -37,7 +35,7 @@ bool readLine(WiFiClient& c, char* buf, size_t len, uint32_t deadline) {
 }  // namespace
 
 Result get(const char* host, uint16_t port, const char* path, Sink sink, void* ctx,
-           uint32_t connect_ms, uint32_t read_ms, bool error_body) {
+           uint32_t connect_ms, uint32_t read_ms, bool error_body, uint32_t max_ms, const char* token) {
   Result r;
   const uint32_t t0 = millis();
   IPAddress ip;
@@ -55,10 +53,12 @@ Result get(const char* host, uint16_t port, const char* path, Sink sink, void* c
   }
   c.setNoDelay(true);
   c.printf("GET %s HTTP/1.0\r\nHost: %s:%u\r\nUser-Agent: system-d-monitor\r\n"
-           "Accept: */*\r\nConnection: close\r\n\r\n",
+           "Accept: */*\r\nConnection: close\r\n",
            path, host, (unsigned)port);
+  if (token && token[0]) c.printf("Authorization: Bearer %s\r\n", token);
+  c.print("\r\n");
 
-  const uint32_t hard = t0 + MAX_TOTAL_MS;
+  const uint32_t hard = t0 + max_ms;
   char line[256];
   // Status line: "HTTP/1.x 200 OK"
   if (!readLine(c, line, sizeof line, min(hard, millis() + read_ms))) {

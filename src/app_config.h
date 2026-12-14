@@ -40,6 +40,39 @@ static_assert(kServerCount >= 1 && kServerCount <= 4, "SERVERS: 1 to 4 entries")
 #define ROTATE_S 0  // auto-advance to the next server every N s (0 = off)
 #endif
 
+#ifndef HTTP_MAX_MS
+#define HTTP_MAX_MS 5000  // hard cap on one request, start to finish
+#endif
+#ifndef JSON_BUF_BYTES
+#define JSON_BUF_BYTES 8192  // per server, for /health, /version and /v1/models
+#endif
+#ifndef API_TOKEN
+#define API_TOKEN ""  // sent as "Authorization: Bearer <token>" when not empty
+#endif
+
+// Ranges. Poll and brightness match what Settings offers (1-30 s, 60-100 %;
+// below 60 % the panel is too dark to read), and the same limits clamp the
+// values saved in NVS (main.cpp).
+constexpr uint32_t kPollMsMin = 1000, kPollMsMax = 30000;
+constexpr uint8_t kBrightnessMin = 60, kBrightnessMax = 100;
+static_assert(POLL_MS >= kPollMsMin && POLL_MS <= kPollMsMax, "POLL_MS: 1000 to 30000");
+static_assert(BRIGHTNESS_PCT >= kBrightnessMin && BRIGHTNESS_PCT <= kBrightnessMax,
+              "BRIGHTNESS_PCT: 60 to 100");
+static_assert(ROTATE_S == 0 || (ROTATE_S >= 5 && ROTATE_S <= 3600), "ROTATE_S: 0 (off) or 5 to 3600");
+static_assert(HTTP_MAX_MS >= 1000 && HTTP_MAX_MS <= 30000, "HTTP_MAX_MS: 1000 to 30000");
+static_assert(CONNECT_MS >= 100 && CONNECT_MS <= HTTP_MAX_MS, "CONNECT_MS: 100 to HTTP_MAX_MS");
+static_assert(READ_MS >= 100 && READ_MS <= HTTP_MAX_MS, "READ_MS: 100 to HTTP_MAX_MS");
+static_assert(JSON_BUF_BYTES >= 1024 && JSON_BUF_BYTES <= 32768, "JSON_BUF_BYTES: 1024 to 32768");
+
+// Printable ASCII, no spaces: anything else could break the request header.
+constexpr bool validToken(const char* s, int n) {
+  for (int i = 0; i < n; i++)
+    if (s[i] <= ' ' || s[i] > '~') return false;
+  return n <= 200;
+}
+static_assert(validToken(API_TOKEN, sizeof(API_TOKEN) - 1),
+              "API_TOKEN: up to 200 printable characters, no spaces");
+
 #ifndef SERIAL_LOG
 #define SERIAL_LOG 0  // 1 = log to USB serial for troubleshooting; 0 = silent (release)
 #endif
