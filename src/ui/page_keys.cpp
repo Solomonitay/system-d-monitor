@@ -148,7 +148,9 @@ void keysArmStatus(const KeysView& v, const KeysArm& arm, char* out, size_t len)
 
 void pages::keys(Grid& g, const KeysView& v, const char* clock) {
   g.clear();
-  g.text(1, 0, v.app, theme::TITLE, ATTR_BOLD, GRID_COLS - 22);
+  // A context page (the bridge's "!NEEDS YOU", "!MODEL LOADING") wears the wait colour and drops the "!".
+  const bool ctx = v.app[0] == '!';
+  g.text(1, 0, v.app + ctx, ctx ? theme::STATE_WAIT : theme::TITLE, ATTR_BOLD, GRID_COLS - 22);
   g.textRight(GRID_COLS - 1, 0, clock, theme::DIM);
   g.text(1, INFO_ROW, v.info, theme::VALUE, ATTR_NONE, GRID_COLS - 1);
   if (v.n == 0) {

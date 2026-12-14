@@ -3,7 +3,7 @@
 
 // Host renderer for screenshots: draws a page with the firmware's own grid,
 // font and rasteriser and writes a 480×480 binary PPM.
-//   render_screen <overview|overview-stuck|overview-idle|overview-prefill|overview-queued|overview-noclock|overview-health|graphs|health|health-stuck|settings|models|models-armed|models-p2|agents|agents-detail> <theme name> <out.ppm>
+//   render_screen <overview|overview-stuck|overview-idle|overview-prefill|overview-queued|overview-noclock|overview-health|graphs|health|health-stuck|settings|models|models-armed|models-p2|agents|agents-detail|keys|keys-agent|keys-model> <theme name> <out.ppm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -13,6 +13,7 @@
 #include "gfx/theme.h"
 #include "ui/agents.h"
 #include "ui/demo_view.h"
+#include "ui/keys.h"
 #include "ui/models.h"
 #include "ui/pages.h"
 
@@ -115,7 +116,7 @@ View scenarioView(const char* mode) {
 
 int main(int argc, char** argv) {
   if (argc != 4) {
-    fprintf(stderr, "usage: %s <overview|overview-*|graphs|health|health-stuck|settings|models|models-armed|models-p2|agents|agents-detail> <theme> <out.ppm>\n",
+    fprintf(stderr, "usage: %s <overview|overview-*|graphs|health|health-stuck|settings|models|models-armed|models-p2|agents|agents-detail|keys|keys-agent|keys-model> <theme> <out.ppm>\n",
             argv[0]);
     return 2;
   }
@@ -142,6 +143,15 @@ int main(int argc, char** argv) {
     View v = demoHealthView();
     v.health.zone_temp_c = 70.0f;
     pages::overview(g, v);
+  } else if (!strncmp(argv[1], "keys", 4)) {
+    static const char* const BODY[] = {
+        "#K1|app=Visual Studio Code|id=00000001|info=\n1|Palette|\n2|Open File|\n3|Terminal|\n4|Sidebar|\n5|Find All|\n6|Git|\n"
+        "7|Go Def|\n8|Rename|\n9|Comment|\n10|Format|\n11|Save All|C\n12|Close Tab|C\n",
+        "#K1|app=!NEEDS YOU|id=00000002|info=2 agents waiting\n1|Orca|\n2|Terminal|\n3|Mute|\n",
+        "#K1|app=!MODEL LOADING|id=00000003|info=qwen4\n1|Orca|\n2|Terminal|\n3|Mute|\n"};
+    KeysView v;
+    parseKeys(BODY[!strcmp(argv[1], "keys-agent") ? 1 : !strcmp(argv[1], "keys-model") ? 2 : 0], v);
+    pages::keys(g, v, "3:04 PM");
   } else pages::draw(!strcmp(argv[1], "graphs") ? pages::Page::GRAPHS : pages::Page::OVERVIEW, g, scenarioView(argv[1]));
   for (int r = 0; r < GRID_ROWS; r++)
     for (int c = 0; c < GRID_COLS; c++)
