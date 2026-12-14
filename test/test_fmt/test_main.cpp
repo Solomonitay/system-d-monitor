@@ -63,6 +63,10 @@ static void test_total_and_dur_whole() {
   TEST_ASSERT_EQUAL_STRING("150M", fmt::total(150000000));
   TEST_ASSERT_EQUAL_STRING("1.5B", fmt::total(1.5e9f));
   TEST_ASSERT_EQUAL_STRING("no data", fmt::total(NAN));
+  TEST_ASSERT_EQUAL_STRING("no data", fmt::total(INFINITY));
+  TEST_ASSERT_EQUAL_STRING("150B", fmt::total(1.5e11f));
+  TEST_ASSERT_EQUAL_STRING(">999B", fmt::total(1e30f));
+  for (float x = 1; x < 1e15f; x *= 1.7f) TEST_ASSERT_TRUE(strlen(fmt::total(x)) <= 5);
 
   TEST_ASSERT_EQUAL_STRING("0s", fmt::durWhole(0));
   TEST_ASSERT_EQUAL_STRING("12s", fmt::durWhole(12.4f));

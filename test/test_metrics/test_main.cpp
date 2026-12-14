@@ -768,6 +768,21 @@ static void test_stuck_detection_and_recovery() {
   TEST_ASSERT_NOT_EQUAL(Activity::STUCK, v.activity);
 }
 
+// millis() wraps after ~49.7 days: stuck timing must use unsigned differences.
+static void test_stuck_across_millis_wrap() {
+  Rig r;
+  r.d.setStuckAfterS(30);
+  const uint32_t t0 = 0xFFFFFFFFu - 9000u;  // wraps between the 5th and 6th poll
+  r.d.onSample(r.at(t0, 0, 0, 0, 0, 0, 0), r.id, r.info);
+  for (uint32_t k = 1; k <= 15; k++) r.d.onSample(r.at(t0 + k * 2000u, 0, 0, 0, 0, 0, 1), r.id, r.info);
+  View v = r.view(t0 + 30000u);
+  TEST_ASSERT_EQUAL(Activity::PREFILLING, v.activity);  // 28 s since the first running poll
+  r.d.onSample(r.at(t0 + 32000u, 0, 0, 0, 0, 0, 1), r.id, r.info);
+  v = r.view(t0 + 32000u);
+  TEST_ASSERT_EQUAL(Activity::STUCK, v.activity);
+  TEST_ASSERT_FLOAT_WITHIN(0.1f, 30.0f, v.stuck_s);
+}
+
 static void test_throughput_totals_and_midnight_reset() {
   Rig r;
   auto withReqs = [&](uint32_t t, float gen, float gen_run, float reqs_delta) {
@@ -919,6 +934,7 @@ int main() {
   RUN_TEST(test_wifi_connecting_at_boot);
   RUN_TEST(test_live_activity_states);
   RUN_TEST(test_stuck_detection_and_recovery);
+  RUN_TEST(test_stuck_across_millis_wrap);
   RUN_TEST(test_throughput_totals_and_midnight_reset);
   RUN_TEST(test_finished_requests_fallback);
   return UNITY_END();

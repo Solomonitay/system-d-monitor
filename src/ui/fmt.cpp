@@ -68,7 +68,7 @@ Str tokens(float v) {
 }
 
 Str total(float v) {
-  if (missing(v)) return noData();
+  if (missing(v) || isinf(v)) return noData();
   Str r;
   float a = fabsf(v);
   if (a < 999.5f) snprintf(r.s, sizeof r.s, "%.0f", v);
@@ -76,7 +76,9 @@ Str total(float v) {
   else if (a < 999500.0f) snprintf(r.s, sizeof r.s, "%.0fK", v / 1e3f);
   else if (a < 99950000.0f) snprintf(r.s, sizeof r.s, "%.1fM", v / 1e6f);
   else if (a < 999500000.0f) snprintf(r.s, sizeof r.s, "%.0fM", v / 1e6f);
-  else snprintf(r.s, sizeof r.s, "%.1fB", v / 1e9f);
+  else if (a < 99950000000.0f) snprintf(r.s, sizeof r.s, "%.1fB", v / 1e9f);
+  else if (a < 999500000000.0f) snprintf(r.s, sizeof r.s, "%.0fB", v / 1e9f);
+  else snprintf(r.s, sizeof r.s, ">999B");  // a bogus counter jump must not overflow the 2x hero
   return r;
 }
 
