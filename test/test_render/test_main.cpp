@@ -104,6 +104,33 @@ static void test_empty_view_says_no_data() {
   TEST_ASSERT_TRUE(gp.find("nan") == std::string::npos);
 }
 
+// Stream rows with partial NaN: the four right-aligned cells (ctx/tokens/TTFT/
+// TG) must show "-" per cell, never a bare 7-wide "no data" (adjacent cells
+// would touch and read "no datano data"). The combined "no data" at col 31
+// when BOTH TTFT and TG are missing stays.
+static void test_stream_rows_dash_missing_cells() {
+  View v = demoView();
+  v.streams[0] = {0, StreamState::DECODING, NAN, NAN, NAN, 62.7f};
+  v.streams[1] = {1, StreamState::DECODING, 31.4f, 329000.0f, NAN, 62.7f};
+  std::istringstream in(render(pages::Page::OVERVIEW, v));
+  std::string line;
+  int rows = 0;
+  while (std::getline(in, line)) {
+    if (rows >= 12 && rows <= 15) {  // stream rows
+      TEST_ASSERT_TRUE_MESSAGE(line.find("no datano") == std::string::npos, line.c_str());
+      size_t at = 0;
+      while ((at = line.find("no data", at)) != std::string::npos) {
+        const char next = line[at + 7];
+        TEST_ASSERT_TRUE_MESSAGE(!isalnum((unsigned char)next), line.c_str());
+        at += 7;
+      }
+    }
+    TEST_ASSERT_EQUAL_INT_MESSAGE(GRID_COLS, displayCols(line), line.c_str());
+    rows++;
+  }
+  TEST_ASSERT_EQUAL_INT(GRID_ROWS, rows);
+}
+
 static void test_settings_screen() {
   Grid g;
   const int nord = theme::find("nord");
@@ -2575,6 +2602,7 @@ int main() {
   RUN_TEST(test_graphs_matches_golden);
   RUN_TEST(test_every_row_is_48_columns);
   RUN_TEST(test_empty_view_says_no_data);
+  RUN_TEST(test_stream_rows_dash_missing_cells);
   RUN_TEST(test_kv_peak_over_window);
   RUN_TEST(test_settings_screen);
   RUN_TEST(test_brightness_duty);
