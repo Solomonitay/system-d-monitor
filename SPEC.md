@@ -114,7 +114,7 @@ Unused: SD (41/42), I²S (1/2/40).
 | Touch | Minimal GT911 polling driver (or TAMC_GT911), ~30 Hz |
 | Network | `WiFi` + `WiFiClient`, hand-written HTTP/1.0 GET with a streaming line parser |
 | JSON | ArduinoJson with a filter document (`/health`, `/v1/models`, both < 1 KB) |
-| Time | Own SNTP query + POSIX TZ string (header clock only). The poller sends it in the gap after a poll, so it never overlaps a metrics request: right after the first poll, then every `NTP_SYNC_H` hours (default 12; after a failure: 1 min, doubling up to 1 h, moving on to the next of `NTP_SERVERS`, default `pool.ntp.org`, `time.cloudflare.com`) |
+| Time | Own SNTP query + POSIX TZ string (header clock only). The poller sends it in the gap after a poll, so it never overlaps a metrics request: right after the first poll, then every `NTP_SYNC_H` hours (default 1; after a failure: 1 min, doubling up to 1 h, moving on to the next of `NTP_SERVERS`, default `pool.ntp.org`, `time.cloudflare.com`) |
 | Persistence | `Preferences` (NVS): theme, last page |
 
 Versions: pin the exact Arduino_GFX release, the matching ESP32 Arduino core,
@@ -584,6 +584,24 @@ Then the overview opens. A failure stays on screen with its reason; an
 unrecognised server shows `srv … not TensorFold or vLLM`. The overview
 opens anyway after 10 s, in the matching state (§8).
 
+### 7.5 Agents, Keys & Models (local additions)
+
+When `AGENTS_HOST` is configured in `include/config.h`, tapping through pages cycles:
+`OVERVIEW → GRAPHS → AGENTS → KEYS → MODELS → OVERVIEW`. All three pages talk to the LAN hub bridge (`AGENTS_HOST:AGENTS_PORT`) via a single `agents` task on core 0 (`src/net/agents.cpp`).
+
+- **Signing & reply authentication (`src/ui/sign.cpp`):** Requests carry `&ts=<unix>&s=<32-hex HMAC-SHA256>` and replies carry `X-Mac` over `sig\nstatus\nbody`. Every non-403 status (including 409/503) requires a valid MAC. An unsigned `403` (missing `X-Mac`, e.g. wrong token) is allowed through `sign::replyTrusted()` **only** to distinguish a bad token from a corrupted reply: `fetch()` discards its body immediately, and `agentsTapStatus()`, `keysError()`, and `/text` errors map unsigned `403` replies to the fixed string `"bridge: wrong token"` so an unauthenticated LAN peer can never inject text onto the screen.
+- **Clock-off recovery:** A MAC-verified `403` `"clock off <unix>"` shows the signed offset (`clock off +42s`), asks the poller for an immediate NTP sync (rate-limited to once a minute), and falls back to the bridge's monotonic signed time if that NTP query fails.
+- **AGENTS page (`src/ui/page_agents.cpp`):**
+  - **Grid:** 4 × 4 tiles (12 × 4 cells each) with per-type animated creatures, state pills (`APPROVE?` red, `WAITING` orange, `WORKING` green, `DONE` dim), bold red `!` top-left on risky blocked tiles, `L` top-right on remote laptop agents, calmer `LABEL` names on `DONE` tiles so active agents stand out, and bulk buttons (`+ NEW`, filter, `STOP ALL`, `CLR DONE`). Empty filter states are centred; armed bulk confirmation prompts render in bold `STATE_WAIT`.
+  - **Detail:** Header draws the state pill and age first and clips long agent names/types before them; the usage line inside the divider uses `LABEL`; empty task+text shows honest `no data`; risky approvals, cut button labels, and reply tiles require two taps (`AGENTS_CONFIRM_MIN_MS`..`AGENTS_CONFIRM_MS`); confirmation prompts render bold.
+- **MODELS page (`src/ui/page_models.cpp`):** Polls `/models` (`#M1`) every 2 s (immediate on page entry and wake via `agentsNextPoll()`, yielding every ~5–6 s to `/agents` so alerts and active agents stay current). While off `AGENTS`, `/agents` polls `o=0&f=all` so `MODELS` always has an unfiltered active-agents snapshot.
+  - **Row 0:** `MODELS` title + right-aligned clock.
+  - **Row 1 (Serving banner):** Colour-coded pill from `v.state`: `SERVING` (`STATE_OK` green + bold `TITLE` model), `SWITCH`/`LOADING` (`STATE_WAIT` orange), `IDLE` (`DIM`), `DOWN` (`STATE_BAD` red).
+  - **Row 2 (Active agents strip):** Active agents sorted working (`W`, green `●`), approve (`B`, red `!`), waiting (`Q`, orange `?`), with `+N` overflow. Shows honest `Agents  no data` until `/agents` answers (or while unreachable), and `Agents  none active` when zero agents are active.
+  - **Row 3 (Divider):** `BORDER` rule with right-aligned loaded-model count (`STATE_OK`) and working-agent count (`DECODE`).
+  - **Rows 4–14 (4 model cards per page, 2 rows each + 1-row gap):** Status glyph (`●`/`▶`/`○`), bold model name, right-aligned status pill (`STATE_OK` for `serving` and `loaded`, `STATE_WAIT` for `loading`/`switching` and `CF` force-load rows, `VALUE` for plain `C` rows, plain `DIM` text with no pill for display-only rows), and clipped note below. Every tappable row (`C`/`CF`) requires two taps; the armed card highlights full-width (`STATE_WAIT` for `CF`, `VALUE` for `C`) with a bold prompt on row 17.
+  - **Rows 18–19:** `N need you` alert reminder (bold red) or model count, `≡` settings corner, and `< 1/N >` pager (cols 27–47) when `n > 4` (else `tap: next`). Armed states clear on settings, alert jump, page leave, and display sleep; `models_page` clamps when the list shrinks.
+
 ---
 
 ## 8. States and errors
@@ -680,7 +698,7 @@ Settings action) for checking touch targets.
 // Time sync for the header clock. Servers are tried in turn (1–4, names or
 // IPs); on a network without internet, point this at a local NTP server.
 #define NTP_SERVERS { "pool.ntp.org", "time.cloudflare.com" }
-#define NTP_SYNC_H  12            // re-sync every N hours (1–168)
+#define NTP_SYNC_H  1             // re-sync every N hours (1–168)
 ```
 
 `src/app_config.h` turns `SERVERS` into `kServers[]` (1–4 entries,
@@ -772,10 +790,11 @@ src/hw/       panel.cpp (ST7701 + RGB bus)  backlight.cpp  touch_gt911.cpp
               screen.cpp (diff + band blit to the PSRAM framebuffer)
 src/gfx/      grid.cpp  raster.cpp  font.cpp  font_ter10x20.h (generated)
               theme.cpp  platform.h (FAST_DATA / FAST_CODE)
-src/net/      (M3) wifi.cpp  http_get.cpp  poller.cpp
+src/net/      (M3) wifi.cpp  http_get.cpp  poller.cpp  agents.cpp
 src/metrics/  (M3–M4) prom.cpp  tf_health.cpp  sample.h  derive.cpp  ring.h
 src/ui/       view.h  fmt.cpp  widgets.cpp  chrome.cpp  page_overview.cpp
-              page_graphs.cpp  demo_view.cpp
+              page_graphs.cpp  page_agents.cpp  page_keys.cpp  page_models.cpp
+              sign.cpp  demo_view.cpp
 test/fixtures/tensorfold-1.1.8-idle/  metrics.txt health.json v1_models.json
 test/fixtures/tensorfold-2026-11-03-idle/  (same files, later build, §4.1)
 test/fixtures/tensorfold-2026-11-08-idle/  health.json (2.7 KB /health, §4.1)

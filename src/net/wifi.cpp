@@ -14,6 +14,8 @@
 #include <sys/time.h>
 #include <time.h>
 
+#include <atomic>
+
 namespace net {
 
 namespace {
@@ -36,6 +38,13 @@ bool g_sync_tried = false;                // guarded by g_sync_lock, as are the 
 uint32_t g_sync_at = 0;                   // millis() of the next query
 uint8_t g_sync_fails = 0;
 uint8_t g_sync_host = 0;
+// requestTimeSync(): asked by the agents task, served by the poller's task in syncTimeIfDue().
+constexpr uint32_t NTP_REQUEST_MIN_MS = 60u * 1000;  // a request counts once in this long
+std::atomic<bool> g_req{false};         // asked for, not sent yet
+std::atomic<bool> g_req_failed{false};  // the query sent for the last request got no answer, nor has one since
+std::atomic<bool> g_req_ever{false};
+std::atomic<uint32_t> g_req_ms{0};      // millis() of the last request that counted
+constexpr time_t TIME_SET_S = 1704067200;  // 2024-01-01: a clock before this was never set
 
 uint32_t be32(const uint8_t* p) {
   return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
@@ -129,7 +138,8 @@ int rssi() { return up() ? WiFi.RSSI() : 0; }
 void syncTimeIfDue() {
   if (!g_sync_lock || !up()) return;
   xSemaphoreTake(g_sync_lock, portMAX_DELAY);
-  if (!g_sync_tried || (int32_t)(millis() - g_sync_at) >= 0) {
+  const bool asked = g_req.exchange(false);  // here, not above: a request made while Wi-Fi is down is kept
+  if (!g_sync_tried || asked || (int32_t)(millis() - g_sync_at) >= 0) {
     const char* host = kNtpServers[g_sync_host];
     [[maybe_unused]] const uint32_t t0 = millis();  // only the log line uses it
     const bool ok = queryNtp(host);
@@ -141,11 +151,13 @@ void syncTimeIfDue() {
       if (wait >= NTP_RETRY_MAX_MS) wait = NTP_RETRY_MAX_MS; else g_sync_fails++;
       g_sync_host = (g_sync_host + 1) % kNtpServerCount;  // try the next one
     }
+    if (ok) g_req_failed = false;
+    else if (asked) g_req_failed = true;
     g_sync_tried = true;
     g_sync_at = millis() + wait;  // wait < 2^31 ms: NTP_SYNC_H is capped at 168
     [[maybe_unused]] char now[24];
     if (SERIAL_LOG) clock(now, sizeof now);
-    LOGF("ntp: %s %s, %u ms, next in %u s, clock %s\n", host, ok ? "ok" : "failed",
+    LOGF("ntp: %s %s%s, %u ms, next in %u s, clock %s\n", host, ok ? "ok" : "failed", asked ? " (asked for)" : "",
          (unsigned)(millis() - t0), (unsigned)(wait / 1000), now);
   }
   xSemaphoreGive(g_sync_lock);
@@ -155,6 +167,31 @@ void waitTimeSync() {
   if (!g_sync_lock) return;
   xSemaphoreTake(g_sync_lock, portMAX_DELAY);
   xSemaphoreGive(g_sync_lock);
+}
+
+void requestTimeSync() {  // one task calls this (the agents one)
+  const uint32_t now = millis();
+  if (g_req_ever && now - g_req_ms < NTP_REQUEST_MIN_MS) return;
+  g_req_ever = true;
+  g_req_ms = now;
+  g_req_failed = false;  // not known until the query has been sent
+  g_req = true;
+  LOGLN("ntp: sync asked for (the bridge refused our clock)");
+}
+
+bool timeSyncFailed() { return g_req_failed; }
+
+bool setTimeFromBridge(uint32_t unix_s) {  // one task calls this (the agents one)
+  static uint32_t accepted = 0;  // the latest bridge time taken since boot
+  if ((time_t)unix_s < TIME_SET_S || unix_s <= accepted) {  // not a time, or not after one already taken
+    LOGF("ntp: bridge time %lu refused (last taken %lu)\n", (unsigned long)unix_s, (unsigned long)accepted);
+    return false;
+  }
+  const struct timeval now = {(time_t)unix_s, 0};
+  const bool ok = settimeofday(&now, nullptr) == 0;
+  if (ok) accepted = unix_s;
+  LOGF("ntp: no answer, clock %s the bridge's time %lu\n", ok ? "set to" : "NOT set to", (unsigned long)unix_s);
+  return ok;
 }
 
 namespace {
@@ -167,7 +204,7 @@ bool localTime(struct tm& t) {
 
 uint32_t unixTime() {
   const time_t now = time(nullptr);
-  return g_enabled && now >= 1704067200 ? (uint32_t)now : 0;  // 2024-01-01: the same "was set" test as the clock
+  return g_enabled && now >= TIME_SET_S ? (uint32_t)now : 0;  // the same "was set" test as the clock
 }
 
 int hour() {

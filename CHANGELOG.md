@@ -1,5 +1,15 @@
 # Changelog
 
+**Unreleased (local additions) - 2026-12-13**
+
+- **MODELS page** (after `KEYS` in the page cycle): shows the DGX Spark's serving/switching status banner, an active-agents strip (working/blocked/waiting agents with honest `no data` when unreachable), loaded/working counts in the divider, 4 readable model cards per page with distinct status pills (`serving`/`loaded` green, `loading`/`switching` and `CF` force-load orange, `C` load value, display-only dim), full-card highlight while armed for two-tap load/unload, and `N need you` reminder in the footer
+- **AGENTS page readability pass:** bold red `!` badge on risky blocked tiles, calmer `LABEL` names on `DONE` tiles so active agents stand out, centred empty-filter messages, bold confirmation prompts on grid and detail, clipped detail header (no overlap with long names/ages), higher-contrast `LABEL` usage line, and honest `no data` on empty detail bodies
+- **Polling & reliability fixes:** immediate fetch on entering `MODELS`, `KEYS`, or `AGENTS` and on waking from sleep (`agentsNextPoll`), unfiltered background `/agents?o=0&f=all` polling off `AGENTS` so `MODELS` always sees active agents, armed states cleared on display sleep, and `models_page` clamped when the model list shrinks
+- **Security:** never display unauthenticated `403` bodies from the bridge; unsigned `403` replies (missing `X-Mac`) discard their body and always map to `"bridge: wrong token"` across `agentsTapStatus`, `keysError`, and `/text`
+- Clock sync every hour by default (`NTP_SYNC_H 1`, was 12)
+- When the agents bridge refuses a request as "clock off", the screen asks for an NTP sync at once (at most once a minute, still sent in the gap after a poll) and shows how far its clock is from the bridge's (`bridge: clock off +42s`)
+- If that NTP query gets no answer, the clock is set from the bridge's own time, taken only from a reply whose MAC verifies
+
 **v0.1.8 - 2026-11-15**
 
 - Clock sync never overlaps a metrics request: the NTP query is sent in the gap after a poll

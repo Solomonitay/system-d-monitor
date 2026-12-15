@@ -19,6 +19,7 @@
 #include "gfx/theme.h"
 #include "ui/agents.h"
 #include "ui/keys.h"
+#include "ui/models.h"
 #include "ui/ota_ui.h"
 #include "ui/pages.h"
 #include "ui/widgets.h"
@@ -702,6 +703,8 @@ void test_agents_alert() {
   TEST_ASSERT_FALSE(agentsJump(P::AGENTS, 3600000));    // already there
   TEST_ASSERT_TRUE(agentsJump(P::KEYS, AGENTS_ALERT_QUIET_MS));  // the keypad gives way to an alert like a metrics page
   TEST_ASSERT_FALSE(agentsJump(P::KEYS, AGENTS_ALERT_QUIET_MS - 1));
+  TEST_ASSERT_TRUE(agentsJump(P::MODELS, AGENTS_ALERT_QUIET_MS));  // and so does the models page
+  TEST_ASSERT_FALSE(agentsJump(P::MODELS, AGENTS_ALERT_QUIET_MS - 1));
 
   // A queued tap is sent for 5 s, then dropped; the age survives millis() wrapping.
   TEST_ASSERT_TRUE(agentsTapFresh(1000, 1000));
@@ -1732,6 +1735,86 @@ void test_agents_cut_label_and_retry() {
   TEST_ASSERT_EQUAL(AgentsHit::NONE, hitAt(t, 20, 7).kind);
 }
 
+// A "clock off" refusal: the bridge (when its reply is MAC-verified) says its own time, and the screen shows
+// how far its clock is from it.
+static void test_agents_clock_off() {
+  const uint32_t bridge = 1796955596u;
+  char out[24] = "untouched";
+  int32_t off = 7;
+  TEST_ASSERT_TRUE(agentsClockOff("clock off 1796955596", true, bridge + 42, out, sizeof out, &off));  // the screen is ahead
+  TEST_ASSERT_EQUAL_STRING("clock off +42s", out);
+  TEST_ASSERT_EQUAL(42, off);
+  TEST_ASSERT_TRUE(agentsClockOff("clock off 1796955596\n", true, bridge - 42, out, sizeof out, &off));  // behind; a newline is fine
+  TEST_ASSERT_EQUAL_STRING("clock off -42s", out);
+  TEST_ASSERT_EQUAL(-42, off);
+  TEST_ASSERT_TRUE(agentsClockOff("clock off 1796955596\r\n", true, bridge + 99999, out, sizeof out, &off));
+  TEST_ASSERT_EQUAL_STRING("clock off +99999s", out);
+  TEST_ASSERT_EQUAL(99999, off);
+  TEST_ASSERT_TRUE(agentsClockOff("clock off 1796955596", true, bridge - 99999, out, sizeof out, &off));
+  TEST_ASSERT_EQUAL_STRING("clock off -99999s", out);
+  TEST_ASSERT_EQUAL(-99999, off);
+  // No offset (0): an older bridge that says no time, a reply without a valid MAC whatever number follows,
+  // a number that is not ten digits, or an offset too far to be a drifting clock.
+  struct { const char* body; bool verified; uint32_t my_ts; } plain[] = {
+      {"clock off", true, bridge + 42},
+      {"clock off\n", true, bridge + 42},
+      {"clock off 1796955596", false, bridge + 42},
+      {"clock off 12x", true, bridge + 42},
+      {"clock off 179695559", true, bridge + 42},          // 9 digits
+      {"clock off 1796955596123", true, bridge + 42},      // 13 digits
+      {"clock off 1796955596 x", true, bridge + 42},
+      {"clock off  1796955596", true, bridge + 42},
+      {"clock off -796955596", true, bridge + 42},
+      {"clock off 9999999999", true, UINT32_MAX},          // past 32 bits: not wrapped into a small offset
+      {"clock off 1796955596", true, bridge + 100000},
+      {"clock off 1796955596", true, bridge - 100000},
+      {"clock off 1796955596", true, 0},
+  };
+  for (const auto& c : plain) {
+    off = 7;
+    TEST_ASSERT_TRUE_MESSAGE(agentsClockOff(c.body, c.verified, c.my_ts, out, sizeof out, &off), c.body);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("clock off", out, c.body);
+    TEST_ASSERT_EQUAL_MESSAGE(0, off, c.body);
+  }
+  // Any other refusal is not this one: nothing is written.
+  snprintf(out, sizeof out, "untouched");
+  off = 7;
+  for (const char* b : {"forbidden", "replayed", "", "clock", "clock offset", "the clock off 1796955596"}) {
+    TEST_ASSERT_FALSE_MESSAGE(agentsClockOff(b, true, bridge + 42, out, sizeof out, &off), b);
+    TEST_ASSERT_EQUAL_STRING("untouched", out);
+    TEST_ASSERT_EQUAL(7, off);
+  }
+  // Every page shows the rewritten text as it is: a tap result, the keypad and the models page.
+  char shown[48];
+  agentsTapStatus(403, true, "clock off +42s", shown, sizeof shown);
+  TEST_ASSERT_EQUAL_STRING("clock off +42s", shown);
+  // Unsigned 403 replies (no verified MAC) never display their body on screen.
+  agentsTapStatus(403, true, "spoofed body", shown, sizeof shown, false);
+  TEST_ASSERT_EQUAL_STRING("bridge: wrong token", shown);
+  agentsTapStatus(403, true, "replayed", shown, sizeof shown, false);
+  TEST_ASSERT_EQUAL_STRING("bridge: wrong token", shown);
+  agentsTapStatus(403, true, "clock off", shown, sizeof shown, false);
+  TEST_ASSERT_EQUAL_STRING("bridge: wrong token", shown);
+  keysError(403, "spoofed body", shown, 40, "keys unavailable", false);
+  TEST_ASSERT_EQUAL_STRING("bridge: wrong token", shown);
+  keysError(403, "spoofed body", shown, 40, "models unavailable", false);
+  TEST_ASSERT_EQUAL_STRING("bridge: wrong token", shown);
+  keysError(403, "clock off -99999s", shown, 40, "models unavailable", true);
+  TEST_ASSERT_EQUAL_STRING("clock off -99999s", shown);
+  // The bridge's time is used only when the NTP query asked for since the refusal failed, the reply was
+  // verified, and the clock really is outside the bridge's 30 s window.
+  TEST_ASSERT_TRUE(clockFallback(true, true, 42));
+  TEST_ASSERT_TRUE(clockFallback(true, true, -42));
+  TEST_ASSERT_TRUE(clockFallback(true, true, 31));
+  TEST_ASSERT_TRUE(clockFallback(true, true, -31));
+  TEST_ASSERT_FALSE(clockFallback(false, true, 42));  // NTP not tried yet, or it answered
+  TEST_ASSERT_FALSE(clockFallback(true, false, 42));
+  TEST_ASSERT_FALSE(clockFallback(true, true, 30));
+  TEST_ASSERT_FALSE(clockFallback(true, true, -30));
+  TEST_ASSERT_FALSE(clockFallback(true, true, 0));    // no offset known
+  TEST_ASSERT_TRUE(clockFallback(true, true, INT32_MIN));  // no overflow taking its size (agentsClockOff never gives one past 99999)
+}
+
 static const char* KEYS_BODY =
     "#K1|app=Spotify|id=0123abcd|info=Artist - Song [playing]\n1|Prev|\n2|Play/Pause|\n3|Next|\n4|Vol -|\n5|Vol +|\n6|Quit|C\n";
 
@@ -1935,6 +2018,557 @@ static void test_keys_page() {
   TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "Play/Pause"));
 }
 
+// Seven rows, two pages: a serving lane, two lanes whose load stops agents (CF), one not downloaded, two Ollama
+// models (C) and a beside lane that is display only.
+static const char* MODELS_BODY =
+    "#M1|id=0123abcd|state=serving Qwen4-35B-A3B\n"
+    "1|Qwen4-35B-A3B|serving||chat\n"
+    "2|Qwen3.8-27B|ready|CF|chat - stops Qwen4-35B-A3B\n"
+    "3|Nemotron 3.5 Bolt|ready|CF|chat - stops Qwen4-35B-A3B\n"
+    "4|Qwen3.8-Flash-Next 176B|absent||chat - not downloaded\n"
+    "5|gpt-oss:20b|idle|C|ollama 13 GB\n"
+    "6|gemma4:27b|loaded|C|ollama 17 GB - tap: unload\n"
+    "7|bge-m3|off||embed\n";
+
+static std::string modelsBody(int rows) {  // every field at its cap
+  std::string b = "#M1|id=89abcdef|state=" + std::string(46, 's') + "\n";
+  for (int i = 1; i <= rows; i++) {
+    std::string label = "L" + std::to_string(i);
+    label += std::string(30 - label.size(), 'x');
+    b += std::to_string(i) + "|" + label + "|loading  x||" + std::string(46, 'n') + "\n";
+  }
+  return b;
+}
+
+static std::string dumpRow(const Grid& g, int row) {
+  std::istringstream in(g.dump());
+  std::string line;
+  for (int r = 0; r <= row; r++) std::getline(in, line);
+  return line;
+}
+
+// Cheap fuzz: mutations of a valid /models body either parse to bounded,
+// printable fields or leave the view untouched, and every result draws.
+static void test_models_parse_fuzz() {
+  uint32_t seed = 4242;
+  auto rnd = [&]() { return seed = seed * 1103515245u + 12345u, (seed >> 16) & 0x7FFF; };
+  const char junk[] = "|\n\r#CF0aZ ~\x7F\x80\xC3\x01";
+  static ModelsView v;
+  Grid g;
+  int parsed = 0;
+  for (int iter = 0; iter < 3000; iter++) {
+    std::string b = MODELS_BODY;
+    for (int m = 0, n = 1 + rnd() % 4; m < n; m++) {
+      const size_t at = rnd() % b.size();
+      switch (rnd() % 3) {
+        case 0: b[at] = junk[rnd() % (sizeof junk - 1)]; break;
+        case 1: b.erase(at, 1 + rnd() % 4); break;
+        default: b.insert(at, std::string(1 + rnd() % 50, junk[rnd() % (sizeof junk - 1)]));
+      }
+      if (b.empty()) b = "#";
+    }
+    modelsClear(v, "before");
+    if (!parseModelsPage(b.c_str(), v)) {
+      TEST_ASSERT_EQUAL_STRING("before", v.msg);  // untouched
+      continue;
+    }
+    parsed++;
+    TEST_ASSERT_TRUE(v.n <= MODELS_MAX);
+    TEST_ASSERT_EQUAL(8, (int)strlen(v.id));
+    for (int i = 0; i < v.n; i++) {
+      TEST_ASSERT_TRUE(v.label[i][0] && strlen(v.label[i]) < sizeof v.label[0]);
+      for (const char* c = v.label[i]; *c; c++) TEST_ASSERT_TRUE(*c >= ' ' && *c <= '~' && *c != '|');
+      for (const char* c = v.note[i]; *c; c++) TEST_ASSERT_TRUE(*c >= ' ' && *c <= '~' && *c != '|');
+      for (const char* c = v.st[i]; *c; c++) TEST_ASSERT_TRUE(*c == ' ' || (*c >= 'a' && *c <= 'z'));
+    }
+    v.page = rnd() % 12;
+    v.armed = v.n ? (int)(rnd() % v.n) : -1;
+    pages::models(g, v, "12-13-26 9:41:07 PM");
+  }
+  TEST_ASSERT_TRUE(parsed > 100);  // the mutations do reach the row checks
+}
+
+// The widest fields the parser allows keep each row's label and state pill apart.
+static void test_models_widest_row() {
+  std::string body = "#M1|id=0123abcd|state=serving " + std::string(38, 'S') + "\n";
+  for (int i = 1; i <= 4; i++)
+    body += std::to_string(i) + "|" + std::string(30, 'A' + i) + "|abcdefghij|" + (i % 2 ? "CF" : "C") + "|" +
+            std::string(46, 'n') + "\n";
+  static ModelsView v;
+  TEST_ASSERT_TRUE(parseModelsPage(body.c_str(), v));
+  for (int armed = -1; armed < 4; armed++) {
+    v.armed = armed;
+    Grid g;
+    pages::models(g, v, "12-13-26 12:41:07 PM");
+    const std::string d = g.dump();
+    for (int i = 1; i <= 4; i++) {
+      TEST_ASSERT_TRUE(d.find(std::string(30, 'A' + i)) != std::string::npos);
+      TEST_ASSERT_TRUE(d.find(std::string(30, 'A' + i) + "   abcdefghij") != std::string::npos);  // pill keeps its pad
+    }
+    TEST_ASSERT_TRUE(d.find("nnn\xE2\x80\xA6") != std::string::npos);  // 46-char notes are cut with an ellipsis
+  }
+}
+
+static void test_models_parse() {
+  ModelsView v;
+  v.page = 1;
+  snprintf(v.status, sizeof v.status, "switching");
+  TEST_ASSERT_TRUE(parseModelsPage(MODELS_BODY, v));
+  TEST_ASSERT_EQUAL_STRING("0123abcd", v.id);
+  TEST_ASSERT_EQUAL_STRING("serving Qwen4-35B-A3B", v.state);
+  TEST_ASSERT_EQUAL(7, v.n);
+  TEST_ASSERT_EQUAL_STRING("Qwen3.8-27B", v.label[1]);
+  TEST_ASSERT_EQUAL_STRING("ready", v.st[1]);
+  TEST_ASSERT_EQUAL_STRING("chat - stops Qwen4-35B-A3B", v.note[1]);
+  TEST_ASSERT_FALSE(v.act[0]);
+  TEST_ASSERT_TRUE(v.act[1]);
+  TEST_ASSERT_TRUE(v.force[1]);
+  TEST_ASSERT_TRUE(v.act[4]);
+  TEST_ASSERT_FALSE(v.force[4]);
+  TEST_ASSERT_FALSE(v.force[6]);
+  TEST_ASSERT_EQUAL_STRING("embed", v.note[6]);
+  TEST_ASSERT_EQUAL_STRING("", v.msg);
+  TEST_ASSERT_EQUAL(1, v.page);  // the caller's part is left alone
+  TEST_ASSERT_EQUAL_STRING("switching", v.status);
+  // CRLF line ends and a missing final newline parse the same.
+  TEST_ASSERT_TRUE(parseModelsPage("#M1|id=89abcdef|state=no model serving\r\n1|A b|idle|C|\r\n2|B|off||embed", v));
+  TEST_ASSERT_EQUAL(2, v.n);
+  TEST_ASSERT_EQUAL_STRING("no model serving", v.state);
+  TEST_ASSERT_EQUAL_STRING("A b", v.label[0]);
+  TEST_ASSERT_EQUAL_STRING("", v.note[0]);
+  TEST_ASSERT_TRUE(v.act[0]);
+  TEST_ASSERT_FALSE(v.act[1]);  // nothing left over from the page before
+  TEST_ASSERT_EQUAL_STRING("embed", v.note[1]);
+  // An empty list says so; the meta state may be empty too.
+  TEST_ASSERT_TRUE(parseModelsPage("#M1|id=89abcdef|state=cockpit down\n", v));
+  TEST_ASSERT_EQUAL(0, v.n);
+  TEST_ASSERT_EQUAL_STRING("no models", v.msg);
+  TEST_ASSERT_EQUAL_STRING("cockpit down", v.state);
+  TEST_ASSERT_TRUE(parseModelsPage("#M1|id=89abcdef|state=", v));
+  TEST_ASSERT_EQUAL_STRING("", v.state);
+  // Forty rows with every field at its cap are the most; a bad body leaves the page as it was.
+  const std::string forty = modelsBody(40);
+  TEST_ASSERT_TRUE(parseModelsPage(forty.c_str(), v));
+  TEST_ASSERT_EQUAL(40, v.n);
+  TEST_ASSERT_EQUAL(46, strlen(v.state));
+  TEST_ASSERT_EQUAL(30, strlen(v.label[39]));
+  TEST_ASSERT_EQUAL(0, strncmp(v.label[39], "L40x", 4));
+  TEST_ASSERT_EQUAL_STRING("loading  x", v.st[39]);
+  TEST_ASSERT_EQUAL(46, strlen(v.note[39]));
+  TEST_ASSERT_EQUAL_STRING("", v.msg);
+#define H "#M1|id=0123abcd|state=x\n"
+  const char* bad[] = {
+      "",
+      "no header\n1|A|idle|C|\n",
+      "1|A|idle|C|\n" H,                                      // the header must come first
+      "#K1|app=X|id=0123abcd|info=\n",                         // another page's body
+      "#M2|id=0123abcd|state=x\n",                             // another version
+      "#M1|id=0123ABCD|state=x\n",                             // lower-case hex only
+      "#M1|id=0123abc|state=x\n",                              // 7 digits
+      "#M1|id=0123abcd0|state=x\n",                            // 9 digits
+      "#M1|id=0123abcd\n",                                     // no state field
+      "#M1|id=0123abcd|state=a|b\n",                           // a bar in the state
+      "#M1|id=0123abcd|state=12345678901234567890123456789012345678901234567\n",  // state over 46
+      "#M1|id=0123abcd|state=\x01\n",
+      H "2|A|idle|C|\n",                                       // numbers count from 1
+      H "1|A|idle|C|\n3|B|idle|C|\n",                          // and in order
+      H "1|A|idle|C|\n1|B|idle|C|\n",
+      H "01|A|idle|C|\n",
+      H "1|A|idle|C\n",                                        // no note field
+      H "1||idle|C|\n",                                        // empty label
+      H "1|A|B|idle|C|\n",                                     // a bar in the label
+      H "1|1234567890123456789012345678901|idle|C|\n",         // label over 30
+      H "1|A\x7f|idle||\n",                                    // DEL
+      H "1|caf\xc3\xa9|idle||\n",                               // ASCII only
+      H "1|A\x1b[31m|idle||\n",                                // not printable
+      H "1|A||C|\n",                                           // empty state
+      H "1|A|loading   x||\n",                                 // state over 10
+      H "1|A|Idle||\n",                                        // state is a-z and spaces
+      H "1|A|idle2||\n",
+      H "1|A|idle|F|\n",                                       // flags are "", C or CF
+      H "1|A|idle|X|\n",
+      H "1|A|idle|CC|\n",
+      H "1|A|idle|FC|\n",
+      H "1|A|idle|CFC|\n",
+      H "1|A|idle|c|\n",
+      H "1|A|idle|C|12345678901234567890123456789012345678901234567\n",  // note over 46
+      H "1|A|idle|C|a|b\n",                                    // a bar in the note
+      H "1|A|idle|C|\x01\n",
+      H "1|A|idle|C|\njunk\n",
+  };
+#undef H
+  for (const char* b : bad) {
+    TEST_ASSERT_FALSE_MESSAGE(parseModelsPage(b, v), b);
+    TEST_ASSERT_EQUAL_STRING("89abcdef", v.id);
+    TEST_ASSERT_EQUAL(40, v.n);
+    TEST_ASSERT_EQUAL_STRING("loading  x", v.st[0]);
+  }
+  TEST_ASSERT_FALSE(parseModelsPage((forty + "41|B|idle|C|\n").c_str(), v));  // a 41st row
+  TEST_ASSERT_EQUAL_STRING("89abcdef", v.id);
+  TEST_ASSERT_EQUAL(40, v.n);
+  // A failed /models shows the bridge's own short reason, else this page's words.
+  char out[40];
+  keysError(503, "cockpit down\n", out, sizeof out, "models unavailable");
+  TEST_ASSERT_EQUAL_STRING("cockpit down", out);
+  keysError(403, "", out, sizeof out, "models unavailable");
+  TEST_ASSERT_EQUAL_STRING("models unavailable", out);
+  keysError(0, "a very long reason that would not fit the message line", out, sizeof out, "models unavailable");
+  TEST_ASSERT_EQUAL_STRING("models unavailable", out);
+  modelsClear(v, "loading...");
+  TEST_ASSERT_EQUAL(0, v.n);
+  TEST_ASSERT_EQUAL_STRING("", v.id);
+  TEST_ASSERT_EQUAL_STRING("", v.state);
+  TEST_ASSERT_EQUAL_STRING("loading...", v.msg);
+}
+
+static void test_models_hit_confirm() {
+  ModelsView v;
+  TEST_ASSERT_TRUE(parseModelsPage(MODELS_BODY, v));
+  // Four rows a page, each two grid rows over columns 1-46: rows 4-5, 7-8, 10-11, 13-14.
+  ModelsHit h = modelsHit(5 * 10, 7 * 24, v);
+  TEST_ASSERT_EQUAL(ModelsHit::ROW, h.kind);
+  TEST_ASSERT_EQUAL(1, h.index);
+  TEST_ASSERT_EQUAL(1, modelsHit(1 * 10, 8 * 24 + 23, v).index);            // the corners of the row
+  TEST_ASSERT_EQUAL(1, modelsHit(47 * 10 - 1, 7 * 24, v).index);
+  TEST_ASSERT_EQUAL(2, modelsHit(20 * 10, 10 * 24, v).index);
+  TEST_ASSERT_EQUAL(2, modelsHit(20 * 10, 11 * 24 + 23, v).index);
+  TEST_ASSERT_EQUAL(ModelsHit::NONE, modelsHit(20 * 10, 4 * 24, v).kind);   // serving: display only
+  TEST_ASSERT_EQUAL(ModelsHit::NONE, modelsHit(20 * 10, 13 * 24, v).kind);  // not downloaded: display only
+  for (int row : {0, 1, 2, 3, 6, 9, 12, 15, 16, 17})                        // header, banner, agents, rule, gaps, status
+    TEST_ASSERT_EQUAL_MESSAGE(ModelsHit::NONE, modelsHit(20 * 10, row * 24, v).kind, std::to_string(row).c_str());
+  TEST_ASSERT_EQUAL(ModelsHit::NONE, modelsHit(0, 7 * 24, v).kind);         // left margin
+  TEST_ASSERT_EQUAL(ModelsHit::NONE, modelsHit(47 * 10, 7 * 24, v).kind);   // right margin
+  // The footer leaves the page, except the pager arrows (the agents grid's: columns 27-33 and 41-47).
+  TEST_ASSERT_EQUAL(ModelsHit::NAV, modelsHit(100, 18 * 24, v).kind);
+  TEST_ASSERT_EQUAL(ModelsHit::NAV, modelsHit(26 * 10 + 9, 19 * 24 + 23, v).kind);
+  h = modelsHit(27 * 10, 18 * 24, v);
+  TEST_ASSERT_EQUAL(ModelsHit::PAGE, h.kind);
+  TEST_ASSERT_EQUAL(-1, h.index);
+  TEST_ASSERT_EQUAL(-1, modelsHit(33 * 10 + 9, 19 * 24, v).index);
+  TEST_ASSERT_EQUAL(ModelsHit::NONE, modelsHit(34 * 10, 18 * 24, v).kind);  // the page number does nothing
+  TEST_ASSERT_EQUAL(ModelsHit::NONE, modelsHit(40 * 10 + 9, 18 * 24, v).kind);
+  h = modelsHit(41 * 10, 19 * 24, v);
+  TEST_ASSERT_EQUAL(ModelsHit::PAGE, h.kind);
+  TEST_ASSERT_EQUAL(1, h.index);
+  TEST_ASSERT_EQUAL(1, modelsHit(479, 18 * 24, v).index);
+  // Page 2: slots are rows 5 (idx 4), 6 (idx 5), 7 (idx 6); a page past the end shows the last one.
+  v.page = 1;
+  h = modelsHit(20 * 10, 4 * 24, v);
+  TEST_ASSERT_EQUAL(ModelsHit::ROW, h.kind);
+  TEST_ASSERT_EQUAL(4, h.index);
+  h = modelsHit(20 * 10, 7 * 24, v);
+  TEST_ASSERT_EQUAL(ModelsHit::ROW, h.kind);
+  TEST_ASSERT_EQUAL(5, h.index);
+  TEST_ASSERT_EQUAL(ModelsHit::NONE, modelsHit(20 * 10, 10 * 24, v).kind);  // row 7: display only
+  TEST_ASSERT_EQUAL(ModelsHit::NONE, modelsHit(20 * 10, 13 * 24, v).kind);  // no eighth row
+  v.page = 9;
+  TEST_ASSERT_EQUAL(4, modelsHit(20 * 10, 4 * 24, v).index);
+  v.page = -1;
+  TEST_ASSERT_EQUAL(1, modelsHit(20 * 10, 7 * 24, v).index);
+  v.page = 0;
+  // Four rows or fewer: no pager, the whole footer leaves the page.
+  ModelsView few;
+  TEST_ASSERT_TRUE(parseModelsPage("#M1|id=89abcdef|state=\n1|A|idle|C|\n2|B|idle|C|\n3|C|idle|C|\n4|D|idle|C|\n", few));
+  TEST_ASSERT_EQUAL(ModelsHit::NAV, modelsHit(28 * 10, 18 * 24, few).kind);
+  TEST_ASSERT_EQUAL(ModelsHit::NAV, modelsHit(45 * 10, 19 * 24, few).kind);
+  TEST_ASSERT_EQUAL(3, modelsHit(20 * 10, 13 * 24, few).index);
+  modelsClear(few, "cockpit down");
+  TEST_ASSERT_EQUAL(ModelsHit::NONE, modelsHit(20 * 10, 4 * 24, few).kind);
+  // The page after an arrow: never wraps, and clamps when the list got shorter.
+  TEST_ASSERT_EQUAL(1, modelsPage(0, 7, 1));
+  TEST_ASSERT_EQUAL(1, modelsPage(1, 7, 1));
+  TEST_ASSERT_EQUAL(0, modelsPage(1, 7, -1));
+  TEST_ASSERT_EQUAL(0, modelsPage(0, 7, -1));
+  TEST_ASSERT_EQUAL(1, modelsPage(3, 7, 0));
+  TEST_ASSERT_EQUAL(0, modelsPage(0, 4, 1));
+  TEST_ASSERT_EQUAL(1, modelsPage(0, 5, 1));
+  TEST_ASSERT_EQUAL(9, modelsPage(9, 40, 1));
+  TEST_ASSERT_EQUAL(0, modelsPage(2, 0, 1));
+
+  // Two taps, always: the first arms, the second sends, with the keypad's timings.
+  KeysArm arm;
+  const ModelsHit ask{ModelsHit::ROW, 4}, forced{ModelsHit::ROW, 1};
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, modelsConfirm(v, ask, 2000, arm));
+  TEST_ASSERT_TRUE(keysArmed(arm, 2100));
+  TEST_ASSERT_EQUAL(4, arm.index);
+  char s[48];
+  modelsArmStatus(v, arm, s, sizeof s);
+  TEST_ASSERT_EQUAL_STRING("tap again: gpt-oss:20b", s);
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, modelsConfirm(v, ask, 2000 + AGENTS_CONFIRM_MIN_MS - 1, arm));  // bounce: still armed
+  TEST_ASSERT_TRUE(keysArmed(arm, 2100));
+  TEST_ASSERT_EQUAL(AgentsTap::SEND, modelsConfirm(v, ask, 2000 + AGENTS_CONFIRM_MIN_MS, arm));
+  TEST_ASSERT_FALSE(keysArmed(arm, 2500));                                                           // a send disarms
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, modelsConfirm(v, ask, 5000, arm));
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, modelsConfirm(v, ask, 5000 + AGENTS_CONFIRM_MS + 1, arm));        // too late: arms again
+  TEST_ASSERT_EQUAL(AgentsTap::SEND, modelsConfirm(v, ask, 5000 + AGENTS_CONFIRM_MS + 1 + 500, arm));
+  // A tap on another row never sends: it drops the first arm and arms that row.
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, modelsConfirm(v, ask, 9000, arm));
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, modelsConfirm(v, forced, 9600, arm));
+  TEST_ASSERT_EQUAL(1, arm.index);
+  modelsArmStatus(v, arm, s, sizeof s);
+  TEST_ASSERT_EQUAL_STRING("FORCE: agents working - tap again", s);  // an F row: the second tap is a force
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, modelsConfirm(v, ask, 10200, arm));                              // so this one starts over
+  TEST_ASSERT_EQUAL(AgentsTap::SEND, modelsConfirm(v, ask, 10800, arm));
+  // Anything that is not a tappable row disarms: a stray tap, an arrow, a display-only row, a row that is not there.
+  for (const ModelsHit other : {ModelsHit{ModelsHit::NONE, -1}, ModelsHit{ModelsHit::PAGE, 1}, ModelsHit{ModelsHit::NAV, -1},
+                                ModelsHit{ModelsHit::ROW, 0}, ModelsHit{ModelsHit::ROW, 7}, ModelsHit{ModelsHit::ROW, -1}}) {
+    TEST_ASSERT_EQUAL(AgentsTap::HOLD, modelsConfirm(v, ask, 20000, arm));
+    TEST_ASSERT_EQUAL(AgentsTap::HOLD, modelsConfirm(v, other, 20600, arm));
+    TEST_ASSERT_FALSE(keysArmed(arm, 20700));
+    TEST_ASSERT_EQUAL(AgentsTap::HOLD, modelsConfirm(v, ask, 20800, arm));
+    arm = {};
+  }
+  modelsArmStatus(v, KeysArm{}, s, sizeof s);
+  TEST_ASSERT_EQUAL_STRING("tap again to confirm", s);
+  // The page changed while armed: the prompt is dropped, not shown with another page's label.
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, modelsConfirm(v, ask, 30000, arm));
+  TEST_ASSERT_TRUE(modelsArmLive(v, arm, 30100));
+  ModelsView moved = v;
+  snprintf(moved.id, sizeof moved.id, "eeeeeeee");
+  TEST_ASSERT_FALSE(modelsArmLive(moved, arm, 30100));
+  ModelsView shorter = v;
+  shorter.n = 2;
+  TEST_ASSERT_FALSE(modelsArmLive(shorter, arm, 30100));
+  TEST_ASSERT_FALSE(modelsArmLive(v, arm, 30000 + AGENTS_CONFIRM_MS + 1));
+  // The page changed under the finger: the second tap does not count.
+  snprintf(v.id, sizeof v.id, "ffffffff");
+  TEST_ASSERT_EQUAL(AgentsTap::HOLD, modelsConfirm(v, ask, 30600, arm));
+  TEST_ASSERT_EQUAL(AgentsTap::SEND, modelsConfirm(v, ask, 31200, arm));
+  // A tap result goes after the agents page's time.
+  snprintf(v.status, sizeof v.status, "switching");
+  v.status_ms = 1000;
+  modelsExpireResult(v, 1000 + AGENTS_RESULT_MS);
+  TEST_ASSERT_EQUAL_STRING("switching", v.status);
+  modelsExpireResult(v, 1001 + AGENTS_RESULT_MS);
+  TEST_ASSERT_EQUAL_STRING("", v.status);
+}
+
+static void test_models_page() {
+  ModelsView v;
+  TEST_ASSERT_TRUE(parseModelsPage(MODELS_BODY, v));
+  Grid g;
+  snprintf(v.status, sizeof v.status, "switching");
+  pages::models(g, v, "3:04 PM");
+  TEST_ASSERT_EQUAL_STRING(" MODELS", dumpRow(g, 0).substr(0, 7).c_str());
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 0).c_str(), "3:04 PM"));
+  // Row 1: serving pill (green) + bold model name.
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 1).c_str(), "SERVING"));
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 1).c_str(), "Qwen4-35B-A3B"));
+  TEST_ASSERT_EQUAL(theme::STATE_OK, g.at(1, 1).bg);
+  TEST_ASSERT_EQUAL(theme::TITLE, g.at(11, 1).fg);
+  // Row 2: agents unknown -> honest "no data".
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 2).c_str(), "Agents"));
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 2).c_str(), "no data"));
+  // Row 3: divider rule with loaded count (Qwen4-35B-A3B serving + gemma4:27b loaded = 2 loaded).
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 3).c_str(), "2 loaded"));
+  // Four cards per page at rows 4-5, 7-8, 10-11, 13-14: clean dark cards with status pills.
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 4).c_str(), "Qwen4-35B-A3B"));
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 4).c_str(), "serving"));
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 5).c_str(), "chat"));
+  TEST_ASSERT_EQUAL(theme::BG, g.at(5, 4).bg);           // clean dark card background
+  TEST_ASSERT_EQUAL(theme::STATE_OK, g.at(1, 4).fg);     // green serving dot
+  TEST_ASSERT_EQUAL(theme::STATE_OK, g.at(45, 4).bg);    // green serving pill
+  TEST_ASSERT_EQUAL(theme::BG, g.at(45, 4).fg);
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 7).c_str(), "Qwen3.8-27B"));
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 8).c_str(), "chat - stops Qwen4-35B-A3B"));
+  TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(1, 7).fg);   // orange force-load arrow
+  TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(45, 7).bg);  // orange force-load pill
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 13).c_str(), "Qwen3.8-Flash-Next 176B"));
+  TEST_ASSERT_EQUAL(theme::DIM, g.at(1, 13).fg);         // display-only: dim, no pill
+  TEST_ASSERT_EQUAL(theme::DIM, g.at(45, 13).fg);
+  TEST_ASSERT_EQUAL(theme::BG, g.at(45, 13).bg);
+  TEST_ASSERT_NULL(strstr(g.dump().c_str(), "gpt-oss:20b"));  // row 5 is on page 2
+  // Armed row highlights its whole 2-row card; confirmation prompt on row 17 is bold.
+  v.armed = 1;
+  v.prompt = true;
+  snprintf(v.status, sizeof v.status, "FORCE: agents working - tap again");
+  pages::models(g, v, "3:04 PM");
+  TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(1, 7).bg);
+  TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(46, 8).bg);
+  TEST_ASSERT_EQUAL(theme::BG, g.at(3, 7).fg);
+  TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(1, 17).fg);
+  TEST_ASSERT_TRUE(g.at(1, 17).attr & ATTR_BOLD);
+  // Plain confirmation prompt: TITLE bold.
+  v.armed = -1;
+  snprintf(v.status, sizeof v.status, "tap again: gpt-oss:20b");
+  pages::models(g, v, "3:04 PM");
+  TEST_ASSERT_EQUAL(theme::TITLE, g.at(1, 17).fg);
+  TEST_ASSERT_TRUE(g.at(1, 17).attr & ATTR_BOLD);
+  // Normal tap status: LABEL.
+  v.prompt = false;
+  snprintf(v.status, sizeof v.status, "switching");
+  pages::models(g, v, "3:04 PM");
+  TEST_ASSERT_EQUAL(theme::LABEL, g.at(1, 17).fg);
+  // More than four rows: pager on row 18, no "tap: next".
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 18).c_str(), "1/2"));
+  TEST_ASSERT_EQUAL('<', g.at(30, 18).ch);
+  TEST_ASSERT_EQUAL('>', g.at(44, 18).ch);
+  TEST_ASSERT_NULL(strstr(g.dump().c_str(), "tap: next"));
+  TEST_ASSERT_TRUE(g.at(1, 19).ch != ' ');               // settings corner
+  // Page 2: gpt-oss:20b (idle, VALUE pill), gemma4:27b (loaded, STATE_OK green pill!), bge-m3 (off, dim).
+  v.page = 1;
+  pages::models(g, v, "x");
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 18).c_str(), "2/2"));
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 4).c_str(), "gpt-oss:20b"));
+  TEST_ASSERT_EQUAL(theme::VALUE, g.at(45, 4).bg);       // idle C row: value pill
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 7).c_str(), "gemma4:27b"));
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 8).c_str(), "ollama 17 GB - tap: unload"));
+  TEST_ASSERT_EQUAL(theme::STATE_OK, g.at(45, 7).bg);    // loaded C row: green pill (distinct from idle!)
+  TEST_ASSERT_EQUAL(theme::STATE_OK, g.at(1, 7).fg);
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 10).c_str(), "bge-m3"));
+  TEST_ASSERT_EQUAL(theme::BG, g.at(45, 10).bg);         // display-only off: no pill
+  TEST_ASSERT_EQUAL(theme::BG, g.at(20, 13).bg);         // no eighth row
+  // Eleven rows with every field at its cap: page 2 of 3, loading pill is orange, every row 48 columns.
+  ModelsView full;
+  TEST_ASSERT_TRUE(parseModelsPage(modelsBody(11).c_str(), full));
+  full.page = 1;
+  pages::models(g, full, "3:04 PM");
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 18).c_str(), "2/3"));
+  TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(45, 4).bg);  // "loading  x": orange transitioning pill
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 4).c_str(), "L5x"));
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 13).c_str(), "L8x"));
+  full.page = 9;  // past the end: the last page (page 3 of 3)
+  pages::models(g, full, "x");
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 18).c_str(), "3/3"));
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 4).c_str(), "L9x"));
+  std::istringstream in(g.dump());
+  std::string line;
+  int rows = 0;
+  while (std::getline(in, line)) {
+    TEST_ASSERT_EQUAL_INT_MESSAGE(GRID_COLS, displayCols(line), line.c_str());
+    rows++;
+  }
+  TEST_ASSERT_EQUAL_INT(GRID_ROWS, rows);
+  // Four rows or fewer: "tap: next" and the clock, no pager; "no model serving" gets IDLE pill.
+  ModelsView few;
+  TEST_ASSERT_TRUE(parseModelsPage("#M1|id=89abcdef|state=no model serving\n1|A|idle|C|ollama 1 GB\n", few));
+  pages::models(g, few, "x");
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 1).c_str(), "IDLE"));
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 19).c_str(), "tap: next"));
+  TEST_ASSERT_NULL(strstr(dumpRow(g, 18).c_str(), "/"));
+  // Switching banner gets orange SWITCH pill; down banner gets red DOWN pill.
+  TEST_ASSERT_TRUE(parseModelsPage("#M1|id=89abcdef|state=switching Qwen3.8-27B 2m\n1|A|switching||\n", few));
+  pages::models(g, few, "x");
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 1).c_str(), "SWITCH"));
+  TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(1, 1).bg);
+  TEST_ASSERT_TRUE(parseModelsPage("#M1|id=89abcdef|state=cockpit down\n", few));
+  pages::models(g, few, "x");
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 1).c_str(), "DOWN"));
+  TEST_ASSERT_EQUAL(theme::STATE_BAD, g.at(1, 1).bg);
+  // No rows: the message alone, nothing shaded in the card area.
+  modelsClear(few, "cockpit down");
+  pages::models(g, few, "x");
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "cockpit down"));
+  TEST_ASSERT_EQUAL_STRING(std::string(48, ' ').c_str(), dumpRow(g, 1).c_str());
+  for (int row = 4; row < 17; row++) TEST_ASSERT_EQUAL(theme::BG, g.at(20, row).bg);
+  TEST_ASSERT_TRUE(parseModelsPage("#M1|id=89abcdef|state=\n", few));
+  pages::models(g, few, "x");
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "no models"));
+}
+
+static void test_models_agents_and_poll() {
+  ModelsView v;
+  TEST_ASSERT_TRUE(parseModelsPage(MODELS_BODY, v));
+  // Unknown -> "no data"; known with only done agents -> "none active".
+  AgentsView av;
+  pa("#3|total=2|need=0|health=\nk1|D|claude|done1||10||||\nk2|D|codex|done2||20||||\n", av);
+  modelsSetAgents(v, av, true);
+  TEST_ASSERT_TRUE(v.agents_known);
+  TEST_ASSERT_EQUAL(0, v.agents_active);
+  Grid g;
+  pages::models(g, v, "3:04 PM");
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 2).c_str(), "none active"));
+  // Working first, then blocked (approve), then waiting; done excluded.
+  pa("#3|total=5|need=2|health=\n"
+     "k1|D|omp|old||90||||\n"
+     "k2|Q|pi|helper||15||||\n"
+     "k3|B|claude|reviewer|X|30||||\n"
+     "k4|W|codex|builder||5||||\n"
+     "k5|W|hermes|spark||8||||\n", av);
+  modelsSetAgents(v, av, true);
+  TEST_ASSERT_EQUAL(4, v.agents_active);
+  TEST_ASSERT_EQUAL(2, v.agents_working);
+  TEST_ASSERT_EQUAL(2, v.agents_need);
+  TEST_ASSERT_EQUAL(4, v.agents_shown);
+  TEST_ASSERT_EQUAL_STRING("builder", v.active[0].name);
+  TEST_ASSERT_EQUAL('W', v.active[0].state);
+  TEST_ASSERT_EQUAL_STRING("spark", v.active[1].name);
+  TEST_ASSERT_EQUAL_STRING("reviewer", v.active[2].name);
+  TEST_ASSERT_EQUAL('B', v.active[2].state);
+  TEST_ASSERT_EQUAL_STRING("helper", v.active[3].name);
+  TEST_ASSERT_EQUAL('Q', v.active[3].state);
+  pages::models(g, v, "3:04 PM");
+  const std::string row2 = dumpRow(g, 2);
+  TEST_ASSERT_NOT_NULL(strstr(row2.c_str(), "builder"));
+  TEST_ASSERT_NOT_NULL(strstr(row2.c_str(), "spark"));
+  TEST_ASSERT_NOT_NULL(strstr(row2.c_str(), "!reviewer"));
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 3).c_str(), "2 working"));
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 18).c_str(), "2 need you"));
+  // Many active agents: overflows cleanly with "+N" and stays 48 columns wide.
+  std::string many = "#3|total=12|need=4|health=\n";
+  for (int i = 0; i < 10; i++) many += "k" + std::to_string(i) + "|W|codex|worker" + std::to_string(i) + "||5||||\n";
+  pa(many.c_str(), av);
+  modelsSetAgents(v, av, true);
+  TEST_ASSERT_EQUAL(14, v.agents_active);  // 10 working + 4 meta need beyond page 0
+  TEST_ASSERT_EQUAL(MODELS_AGENTS_MAX, v.agents_shown);
+  pages::models(g, v, "3:04 PM");
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 2).c_str(), "+"));
+  TEST_ASSERT_EQUAL(GRID_COLS, displayCols(dumpRow(g, 2)));
+  // parseModelsPage preserves the active-agents snapshot.
+  TEST_ASSERT_TRUE(parseModelsPage(MODELS_BODY, v));
+  TEST_ASSERT_TRUE(v.agents_known);
+  TEST_ASSERT_EQUAL(14, v.agents_active);
+  // Bridge unreachable resets agents_known -> "no data".
+  modelsSetAgents(v, av, false);
+  TEST_ASSERT_FALSE(v.agents_known);
+  pages::models(g, v, "3:04 PM");
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 2).c_str(), "no data"));
+  // agentsNextPoll: fresh entry polls MODELS/KEYS immediately even if /agents is overdue; afterwards /agents gets its turn.
+  TEST_ASSERT_TRUE(AgentsPoll::MODELS == agentsNextPoll(false, true, true, 99999, 5000));
+  TEST_ASSERT_TRUE(AgentsPoll::MODELS == agentsNextPoll(false, true, false, 4999, 5000));
+  TEST_ASSERT_TRUE(AgentsPoll::AGENTS == agentsNextPoll(false, true, false, 5000, 5000));
+  TEST_ASSERT_TRUE(AgentsPoll::KEYS == agentsNextPoll(true, false, true, 99999, 5000));
+  TEST_ASSERT_TRUE(AgentsPoll::KEYS == agentsNextPoll(true, false, false, 1000, 5000));
+  TEST_ASSERT_TRUE(AgentsPoll::AGENTS == agentsNextPoll(true, false, false, 5000, 5000));
+  TEST_ASSERT_TRUE(AgentsPoll::AGENTS == agentsNextPoll(false, false, true, 0, 5000));
+}
+
+static void test_agents_readability() {
+  AgentsView v;
+  pa("#3|total=3|need=1|health=\n"
+     "a1|B|claude|danger|X|120|||rm build|rm -rf build\n"
+     "a2|W|codex|active||30||ctx 42% 12 turns|run tests|running\n"
+     "a3|D|pi|finished||300||||\n", v);
+  Grid g;
+  pages::agents(g, v, "3:04 PM");
+  // Risky blocked tile shows bold red '!' top-left; done tile name is dimmer than active tiles.
+  TEST_ASSERT_EQUAL('!', g.at(1, 0).ch);
+  TEST_ASSERT_EQUAL(theme::STATE_BAD, g.at(1, 0).fg);
+  TEST_ASSERT_TRUE(g.at(1, 0).attr & ATTR_BOLD);
+  TEST_ASSERT_EQUAL(theme::TITLE, g.at(16, 2).fg);      // active tile name: bright bold
+  TEST_ASSERT_TRUE(g.at(16, 2).attr & ATTR_BOLD);
+  TEST_ASSERT_EQUAL(theme::LABEL, g.at(27, 2).fg);      // done tile name: calmer label colour
+  TEST_ASSERT_FALSE(g.at(27, 2).attr & ATTR_BOLD);
+  // Grid confirmation prompt is bold orange, not dim.
+  v.prompt = true;
+  snprintf(v.status, sizeof v.status, "tap again to confirm");
+  pages::agents(g, v, "3:04 PM");
+  TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(4, 19).fg);
+  TEST_ASSERT_TRUE(g.at(4, 19).attr & ATTR_BOLD);
+  // Detail: usage line uses LABEL, empty task+text shows honest "no data", long name clips before age/pill.
+  v.prompt = false;
+  pages::agents(g, v, "3:04 PM", 1);
+  TEST_ASSERT_EQUAL(theme::LABEL, g.at(35, 1).fg);
+  pages::agents(g, v, "3:04 PM", 2);
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 2).c_str(), "no data"));
+  AgentsView long_hdr;
+  pa("k1|B|opencode|very-long-agent-nam||4294967295|||t|x\n", long_hdr);
+  pages::agents(g, long_hdr, "3:04 PM", 0);
+  TEST_ASSERT_EQUAL(GRID_COLS, displayCols(dumpRow(g, 0)));
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 0).c_str(), "49710d"));
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 0).c_str(), "APPROVE?"));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_overview_matches_golden);
@@ -1969,8 +2603,16 @@ int main() {
   RUN_TEST(test_agents_cut_label_and_retry);
   RUN_TEST(test_agents_long_labels);
   RUN_TEST(test_agents_reply_flag_and_two_taps);
+  RUN_TEST(test_agents_clock_off);
   RUN_TEST(test_keys_parse);
   RUN_TEST(test_keys_hit_confirm_guard);
   RUN_TEST(test_keys_page);
+  RUN_TEST(test_models_parse);
+  RUN_TEST(test_models_parse_fuzz);
+  RUN_TEST(test_models_widest_row);
+  RUN_TEST(test_models_hit_confirm);
+  RUN_TEST(test_models_page);
+  RUN_TEST(test_models_agents_and_poll);
+  RUN_TEST(test_agents_readability);
   return UNITY_END();
 }

@@ -41,6 +41,15 @@ int rssi();
 // task's query is still in progress.
 void syncTimeIfDue();
 void waitTimeSync();
+// The agents bridge refused a request for its timestamp: sync at the poller's next gap instead of at the next
+// NTP_SYNC_H. Counts at most once a minute. timeSyncFailed(): the query sent for the last request that counted
+// got no answer, and none has been answered since (false until that query was sent).
+void requestTimeSync();
+bool timeSyncFailed();
+// The last resort when NTP does not answer: the bridge's own time, taken from a MAC-verified refusal. Only ever
+// forward: a time at or before one already taken this way is refused, so a replayed refusal cannot pull the clock
+// back. True if the clock was set.
+bool setTimeFromBridge(uint32_t unix_s);
 
 // Date and 12-hour time, "11-02-26 2:47:33 PM" (MM-DD-YY, user request), or
 // "" until the first time sync.

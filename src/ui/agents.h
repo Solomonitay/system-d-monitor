@@ -110,8 +110,20 @@ AgentsQueue agentsQueue(const AgentsView& v, const char* answered);
 enum class AgentsSlot : uint8_t { STORE, REJECT, DROP };
 AgentsSlot agentsSlot(bool pending, bool pending_show, bool show);
 // Status text for a tap's reply: the bridge's short printable body if it sent one, else fixed words.
-// status 0 = no reply; complete = the 200 body was read to the end.
-void agentsTapStatus(int status, bool complete, const char* body, char* out, size_t len);
+// status 0 = no reply; complete = the 200 body was read to the end; verified = reply carried a valid MAC
+// (an unsigned 403 never shows its body and always maps to "bridge: wrong token").
+void agentsTapStatus(int status, bool complete, const char* body, char* out, size_t len, bool verified = true);
+// A "clock off" refusal (a 403): the bridge tells a caller whose signature verified its own time ("clock off
+// 1796955596"; an older bridge says only "clock off"). True for one: out is "clock off +42s" and *offset is my_ts
+// (the time the request was signed with) minus the bridge's, in seconds, when that is known: the reply carried a
+// valid MAC (verified), the time is ten digits, and the two are within 99999 s of each other. Otherwise out is
+// "clock off" and *offset is 0. False, with out and *offset untouched, for any other body.
+bool agentsClockOff(const char* body, bool verified, uint32_t my_ts, char* out, size_t len, int32_t* offset);
+// The bridge refuses a timestamp further than this from its own clock.
+constexpr int32_t AGENTS_CLOCK_WINDOW_S = 30;
+// Set the clock from the bridge's time? Only as a last resort: the NTP query asked for after an earlier refusal got
+// no answer, this refusal was verified, and its offset is known and outside the window.
+bool clockFallback(bool ntp_failed_since_request, bool verified, int32_t offset);
 // A tap result older than this gives way to the health line (only while there is one).
 constexpr uint32_t AGENTS_RESULT_MS = 5000;
 void agentsExpireResult(AgentsView& v, uint32_t now_ms);
@@ -129,7 +141,7 @@ int agentsNeed(const AgentsView& v);  // how many are B or Q (all pages): waitin
 // Should this poll alert? prev_need is the count at the previous successful
 // poll, or -1 before the first one (which only sets the baseline).
 bool agentsAlert(int prev_need, int need);
-// An alert shows the grid only from a metrics page or the keypad the user is not busy with
+// An alert shows the grid only from a metrics page, the keypad or the models page the user is not busy with
 // (no touch for QUIET); otherwise, and always from settings, it only pulses.
 constexpr uint32_t AGENTS_ALERT_QUIET_MS = 10000;
 bool agentsJump(pages::Page page, uint32_t since_touch_ms);

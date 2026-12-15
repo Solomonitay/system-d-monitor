@@ -21,8 +21,13 @@ constexpr uint32_t POLL_EVERY_MS = 2000, BACKGROUND_EVERY_MS = 5000;  // page sh
 // The KEYS page polls /keys once a second; /agents still gets its turn every KEYS_AGENTS_EVERY_MS, so an agent
 // that needs the user is noticed (agentsAlert) as it is on any page that is not the agents one.
 constexpr uint32_t KEYS_EVERY_MS = 1000, KEYS_AGENTS_EVERY_MS = 5000;
+// The MODELS page polls in the keypad's place, a turn every 2 s (a switch takes minutes). /agents takes a turn once
+// KEYS_AGENTS_EVERY_MS has passed, which is every third one: /models at 2 s and 4 s, /agents at 6 s, so the list is
+// up to 4 s old then and /agents is asked about every 6 s.
+constexpr uint32_t MODELS_EVERY_MS = 2000;
 
-// Longest request path before signing: /act with x=1 and p=N is 32 bytes; /text is 29 bytes; /key is 24. Signing adds
+// Longest request path before signing: /act with x=1 and p=N is 32 bytes; /text is 29 bytes; /model with x=1 is 27;
+// /key is 24. Signing adds
 // "&ts=" 4 + 10 digits and "&s=" 3 + 32 hex.
 constexpr size_t PATH_LEN = 128;
 
@@ -52,7 +57,9 @@ bool g_want_new = false;  // not fetched yet
 std::atomic<bool> g_want_presets{false};
 uint32_t g_pending_ms = 0;  // guarded by g_lock: when it was queued
 KeysView g_keys;            // guarded by g_lock
-std::atomic<bool> g_active{false}, g_paused{false}, g_kick{false}, g_keys_on{false};
+ModelsView g_models;        // guarded by g_lock
+std::atomic<bool> g_active{false}, g_paused{false}, g_kick{false}, g_keys_on{false}, g_models_on{false},
+    g_page_fresh{false};
 std::atomic<uint8_t> g_filter{0};
 std::atomic<int> g_offset{0};
 std::atomic<uint32_t> g_gen{0}, g_alerts{0};
@@ -67,15 +74,18 @@ void setStatus(const char* s, bool result = false) {  // result: a tap's outcome
   g_gen++;
 }
 bool isKeyPath(const char* path) { return strncmp(path, "/key?", 5) == 0; }
+bool isModelPath(const char* path) { return strncmp(path, "/model?", 7) == 0; }
 // A tap's outcome goes to the page the tap came from.
 void setTapStatus(const char* path, const char* s) {
-  if (!isKeyPath(path)) return setStatus(s, true);
+  const bool model = isModelPath(path);
+  if (!model && !isKeyPath(path)) return setStatus(s, true);
   xSemaphoreTake(g_lock, portMAX_DELAY);
-  snprintf(g_keys.status, sizeof g_keys.status, "%s", s);
-  g_keys.status_ms = millis();
+  snprintf(model ? g_models.status : g_keys.status, sizeof g_keys.status, "%s", s);
+  (model ? g_models.status_ms : g_keys.status_ms) = millis();
   xSemaphoreGive(g_lock);
   g_gen++;
 }
+static_assert(sizeof g_models.status == sizeof g_keys.status, "one size for both pages' tap results");
 
 // The token never goes on the wire: the bridge gets a timestamp and an HMAC of the path (sign.h). With no
 // clock yet (before the first NTP answer) nothing can be signed, so nothing is sent and the body says why.
@@ -106,6 +116,25 @@ http::Result fetch(const char* path, Body& body, bool error_body = false, uint32
   } else if ((r.err == http::Err::OK || r.err == http::Err::STATUS) && r.mac[0]) {
     // Any verified status proves Wi-Fi, clock and key; replyTrusted lets a 403 through only with no MAC (anyone could send it).
     g_proven = true;
+  } else if ((r.err == http::Err::OK || r.err == http::Err::STATUS) && r.status == 403 && !r.mac[0]) {
+    // Unsigned 403: never display or parse its body (anyone on the LAN could send it).
+    body.data[0] = '\0';
+    body.len = 0;
+  }
+  // A MAC-verified "clock off" refusal: the status lines show how far this clock is from the bridge's, asks for an
+  // NTP sync now (wifi.cpp, at most once a minute; the poller sends it in its next gap), and if the query asked for
+  // after an earlier refusal got no answer, the bridge's own time becomes the clock. Its MAC covers this request's
+  // signature, so an old refusal cannot be replayed to set the clock.
+  char text[24];
+  int32_t offset = 0;
+  if (r.err == http::Err::STATUS && r.status == 403 && r.mac[0] &&
+      agentsClockOff(body.data, true, ts, text, sizeof text, &offset)) {
+    snprintf(body.data, sizeof body.data, "%s", text);
+    body.len = strlen(body.data);
+    [[maybe_unused]] bool set = false;  // only the log line reads it
+    net::requestTimeSync();
+    set = clockFallback(net::timeSyncFailed(), true, offset) && net::setTimeFromBridge(ts - (uint32_t)offset);
+    LOGF("[agents] %s%s\n", body.data, set ? ": clock set from the bridge" : "");
   }
   return r;
 }
@@ -124,7 +153,8 @@ void fetchText(const char* key, int page, Body& body) {
       g_view.text = t;
     } else {
       g_view.text.state = AgentText::FAILED;
-      agentsTextError(r.status == 200 ? "" : body.data, g_view.text.err, sizeof g_view.text.err);
+      if (r.status == 403 && !r.mac[0]) snprintf(g_view.text.err, sizeof g_view.text.err, "bridge: wrong token");
+      else agentsTextError(r.status == 200 ? "" : body.data, g_view.text.err, sizeof g_view.text.err);
     }
   }
   xSemaphoreGive(g_lock);
@@ -155,7 +185,7 @@ void fetchKeys(Body& body) {
   memcpy(was, g_keys.id, sizeof was);
   if (!(r.err == http::Err::OK && r.status == 200 && parseKeys(body.data, g_keys))) {
     char msg[sizeof g_keys.msg];
-    keysError(r.status, body.data, msg, sizeof msg);
+    keysError(r.status, body.data, msg, sizeof msg, "keys unavailable", r.mac[0] != '\0');
     keysClear(g_keys, msg);
   }
   if (strcmp(was, g_keys.id) != 0) g_keys.changed_ms = millis();
@@ -163,16 +193,39 @@ void fetchKeys(Body& body) {
   g_gen++;
 }
 
-// One /agents poll: the tiles, and the alert when more agents need the user than at the last one.
+// /models: what the Spark can serve. Any failure clears the rows, so a tap never goes out for a list that may
+// have changed, and says why in the bridge's own words: a 403, 404, 409 or 503 here is about the models
+// ("cockpit down"), not about Orca, so the agents poll's fixed words would be wrong. A 200 that is not a list has
+// no reason to show. Parsed straight into g_models: nothing of its size goes on this task's stack.
+void fetchModels(Body& body) {
+  const http::Result r = fetch("/models", body, true, 2000);
+  xSemaphoreTake(g_lock, portMAX_DELAY);
+  char was[sizeof g_models.id];
+  memcpy(was, g_models.id, sizeof was);
+  if (!(r.err == http::Err::OK && r.status == 200 && parseModelsPage(body.data, g_models))) {
+    char msg[sizeof g_models.msg];
+    keysError(r.status, r.status == 200 ? "" : body.data, msg, sizeof msg, "models unavailable", r.mac[0] != '\0');
+    modelsClear(g_models, msg);
+  }
+  if (strcmp(was, g_models.id) != 0) g_models.changed_ms = millis();
+  xSemaphoreGive(g_lock);
+  g_gen++;
+}
+
+// One /agents poll: the tiles, active-agent summary for MODELS, and the alert when more agents need the user.
 void pollAgents(Body& body, AgentsView& parsed, int& need) {
   char path[PATH_LEN];
-  const uint8_t filter = g_filter;
-  const int offset = g_offset;
+  // While AGENTS is not visible, poll o=0&f=all so MODELS always sees all active agents even if the user left
+  // AGENTS on a narrower filter; g_view is only overwritten when the answer matches g_filter/g_offset.
+  const bool on_grid = g_active;
+  const uint8_t filter = on_grid ? g_filter.load() : (uint8_t)AGENTS_ALL;
+  const int offset = on_grid ? g_offset.load() : 0;
   snprintf(path, sizeof path, "/agents?o=%d&f=%s", offset, agentsFilterName(filter));
   const http::Result r = fetch(path, body, true);  // a refusal's word says which
   if (r.err == http::Err::OK && r.status == 200) {
     parseAgents(body.data, parsed);
     xSemaphoreTake(g_lock, portMAX_DELAY);
+    if (filter == AGENTS_ALL && offset == 0) modelsSetAgents(g_models, parsed, true);
     if (filter == g_filter && offset == g_offset) {  // else the answer is for a page no longer asked for
       memcpy(g_view.a, parsed.a, sizeof g_view.a);
       g_view.n = parsed.n;
@@ -190,9 +243,14 @@ void pollAgents(Body& body, AgentsView& parsed, int& need) {
     need = now;
   } else {
     LOGF("[agents] poll failed: err %d status %d\n", (int)r.err, r.status);
+    xSemaphoreTake(g_lock, portMAX_DELAY);
+    g_models.agents_known = false;  // honest "no data" on MODELS while the bridge is unreachable
+    xSemaphoreGive(g_lock);
+    char clock_off[sizeof "bridge: clock off +99999s"];  // the refusal as fetch() worded it, offset included
+    snprintf(clock_off, sizeof clock_off, "bridge: %.17s", body.data);  // 17: "clock off +99999s"
     setStatus(strcmp(body.data, "no clock") == 0 ? "waiting for clock"
               : strcmp(body.data, "bad reply") == 0 ? "bad reply"
-              : r.status == 403 ? (strncmp(body.data, "clock", 5) == 0 ? "bridge: clock off" : "bridge: wrong token")
+              : r.status == 403 ? (strncmp(body.data, "clock", 5) == 0 ? clock_off : "bridge: wrong token")
               : r.status == 503 ? "bridge: orca down" : "bridge unreachable");
   }
 }
@@ -221,14 +279,14 @@ void task(void*) {
     if (agentsNextReq(path[0], want_text) == AgentsReq::TEXT) g_want_new = false;  // an answer first: text waits
     xSemaphoreGive(g_lock);
     if (path[0] && !fresh) {
-      LOGF("[agents] %s expired unsent\n", strchr(path, 'k'));
+      LOGF("[agents] %s expired unsent\n", path + 1);
       setTapStatus(path, "tap expired");
     } else if (path[0]) {
       const http::Result r = fetch(path, body, true);
-      LOGF("[agents] %s -> %d %s\n", strchr(path, 'k'), r.status, body.data);
+      LOGF("[agents] %s -> %d %s\n", path + 1, r.status, body.data);
       // A short reply says what happened ("stopped 3", or why a tap failed); show it instead of a bare "sent".
       char msg[sizeof g_view.status];
-      agentsTapStatus(r.status, r.err == http::Err::OK, body.data, msg, sizeof msg);
+      agentsTapStatus(r.status, r.err == http::Err::OK, body.data, msg, sizeof msg, r.mac[0] != '\0');
       // A show that worked stays off the status line, which would hide the risky warning; a failure is shown.
       if (!agentsShowQuiet(strstr(path, "&a=show"), r.err == http::Err::OK && r.status == 200)) setTapStatus(path, msg);
     }
@@ -244,17 +302,31 @@ void task(void*) {
         }
         xSemaphoreGive(g_lock);
       }
+      if (g_models_on) {  // asleep: no stale rows on wake
+        xSemaphoreTake(g_lock, portMAX_DELAY);
+        if (g_models.id[0]) {
+          modelsClear(g_models, "loading...");
+          g_models.changed_ms = millis();
+        }
+        xSemaphoreGive(g_lock);
+      }
       vTaskDelay(pdMS_TO_TICKS(200));
       continue;
     }
-    if (g_keys_on && millis() - last_agents < KEYS_AGENTS_EVERY_MS) {
-      fetchKeys(body);
-    } else {
-      last_agents = millis();
-      pollAgents(body, parsed, need);
+    const bool keys = g_keys_on, models = g_models_on;  // main.cpp shows one of the two at a time
+    const bool page_fresh = (keys || models) && g_page_fresh.exchange(false);
+    switch (agentsNextPoll(keys, models, page_fresh, millis() - last_agents, KEYS_AGENTS_EVERY_MS)) {
+      case AgentsPoll::MODELS: fetchModels(body); break;
+      case AgentsPoll::KEYS: fetchKeys(body); break;
+      case AgentsPoll::AGENTS:
+        last_agents = millis();
+        pollAgents(body, parsed, need);
+        break;
     }
-    // Wake early for a tap, or for the page being opened, so neither waits out the interval.
-    for (uint32_t waited = 0; waited < (g_keys_on ? KEYS_EVERY_MS : g_active ? POLL_EVERY_MS : BACKGROUND_EVERY_MS) && (g_active || !g_paused);
+    // Wake early for a tap, or for the page being opened, so neither waits out the interval. g_active is read
+    // each time round: the grid opened during a background wait refreshes within POLL_EVERY_MS, not 5 s later.
+    for (uint32_t waited = 0;
+         waited < (keys ? KEYS_EVERY_MS : models ? MODELS_EVERY_MS : g_active ? POLL_EVERY_MS : BACKGROUND_EVERY_MS) && (g_active || !g_paused);
          waited += 50) {
       xSemaphoreTake(g_lock, portMAX_DELAY);
       const bool tap = g_pending[0] || g_want_new;
@@ -278,10 +350,19 @@ void begin(uint32_t connect_ms, uint32_t read_ms) {
 }
 
 void setActive(bool on) {
-  if (on && enabled() && !g_active) g_want_presets = true;  // each time the page is entered
+  if (on && enabled() && !g_active) {
+    g_want_presets = true;  // each time the page is entered
+    g_kick = true;          // refresh immediately instead of waiting out the interval
+  }
   g_active = on && enabled();
 }
-void setPaused(bool on) { g_paused = on; }
+void setPaused(bool on) {
+  const bool was = g_paused.exchange(on);
+  if (was && !on && enabled()) {
+    if (g_keys_on || g_models_on) g_page_fresh = true;  // fetch the cleared page first on wake
+    g_kick = true;
+  }
+}
 void setKeys(bool on) {
   if (on && enabled() && !g_keys_on) {  // each time the page is entered: no buttons until the first answer
     xSemaphoreTake(g_lock, portMAX_DELAY);
@@ -289,9 +370,23 @@ void setKeys(bool on) {
     keysClear(g_keys, "loading...");
     g_keys.changed_ms = millis();
     xSemaphoreGive(g_lock);
+    g_page_fresh = true;
     g_kick = true;
   }
   g_keys_on = on && enabled();
+}
+void setModels(bool on) {
+  if (on && enabled() && !g_models_on) {  // each time the page is entered: no rows until the first answer
+    xSemaphoreTake(g_lock, portMAX_DELAY);
+    modelsClear(g_models, "loading...");  // field by field: a whole ModelsView{} would be 4 KB on the caller's stack
+    g_models.status[0] = '\0';
+    g_models.status_ms = 0;
+    g_models.changed_ms = millis();
+    xSemaphoreGive(g_lock);
+    g_page_fresh = true;
+    g_kick = true;
+  }
+  g_models_on = on && enabled();
 }
 void setQuery(uint8_t filter, int offset) {
   g_filter = filter;
@@ -383,6 +478,35 @@ void keysSnapshot(KeysView& v) {
   if (!enabled()) return;
   xSemaphoreTake(g_lock, portMAX_DELAY);
   v = g_keys;
+  xSemaphoreGive(g_lock);
+}
+
+bool modelTap(const char* id, int n, bool force) {  // keyTap, for the MODELS page
+  if (!enabled()) return false;
+  xSemaphoreTake(g_lock, portMAX_DELAY);
+  const AgentsSlot slot = agentsSlot(g_pending[0], g_pending_show, false);
+  if (slot != AgentsSlot::STORE) {  // never overwrite a tap that has not gone out yet
+    snprintf(g_models.status, sizeof g_models.status, "busy: tap again");
+    g_models.status_ms = millis();
+    xSemaphoreGive(g_lock);
+    g_gen++;
+    return false;
+  }
+  // 27 bytes at most: "/model?id=" 10 + 8, "&i=" 3 + 2 digits, "&x=1" 4. Without x=1 the bridge refuses a forced load.
+  snprintf(g_pending, sizeof g_pending, "/model?id=%s&i=%d%s", id, n, force ? "&x=1" : "");
+  g_pending_show = false;
+  g_pending_ms = millis();
+  snprintf(g_models.status, sizeof g_models.status, "sending...");
+  g_models.status_ms = g_pending_ms;
+  xSemaphoreGive(g_lock);
+  g_gen++;
+  return true;
+}
+
+void modelsSnapshot(ModelsView& v) {
+  if (!enabled()) return;
+  xSemaphoreTake(g_lock, portMAX_DELAY);
+  v = g_models;
   xSemaphoreGive(g_lock);
 }
 

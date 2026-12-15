@@ -41,6 +41,15 @@ are btop's. See [Credits](#credits).
 
 ## Changelog
 
+**Unreleased (local additions) - 2026-12-13**
+
+- **MODELS page** (after `KEYS`): serving/switching status banner, active-agents strip (with honest `no data`), loaded/working counts, 4 readable model cards per page with status pills and armed-card highlight for two-tap load/unload
+- **AGENTS page readability pass:** risky `!` tile badge, calmer `DONE` tile names, bold confirmation prompts, clipped detail header, and honest `no data` on empty detail
+- **Polling & security fixes:** immediate fetch on page entry/wake, unfiltered background `/agents` snapshot for `MODELS`, clear arms on sleep, and unsigned `403` bridge replies never show their body (`bridge: wrong token`)
+- Clock sync every hour by default (`NTP_SYNC_H 1`, was 12)
+- When the agents bridge refuses a request as "clock off", the screen asks for an NTP sync at once (at most once a minute, still sent in the gap after a poll) and shows how far its clock is from the bridge's (`bridge: clock off +42s`)
+- If that NTP query gets no answer, the clock is set from the bridge's own time, taken only from a reply whose MAC verifies
+
 **v0.1.8 - 2026-11-15**
 
 - Clock sync never overlaps a metrics request: the NTP query is sent in the gap after a poll
@@ -117,8 +126,10 @@ Then edit `include/config.h`:
   (optional bearer token), `BRIGHTNESS_PCT` and `SERIAL_LOG` (0 = silent,
   the default; 1 = serial log for troubleshooting).
 - The header clock is set over NTP: `NTP_SERVERS` (default `pool.ntp.org`,
-  then `time.cloudflare.com`) every `NTP_SYNC_H` hours (default 12). On a
-  network without internet, put a local NTP server there.
+  then `time.cloudflare.com`) every `NTP_SYNC_H` hours (default 1). On a
+  network without internet, put a local NTP server there. With the agents
+  bridge in use, a "clock off" refusal from it triggers a sync at once, and
+  the bridge's own signed time is the fallback when NTP does not answer.
 - Each entry in `SERVERS` is `{label, host, port}`, and there can be 1–4.
   A `nullptr` label shows the host up to its first dot.
 - Use a host name your router's DNS resolves (`gpu-box.lan`) or an IP
