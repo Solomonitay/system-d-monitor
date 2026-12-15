@@ -62,6 +62,11 @@ void throughputHero(Grid& g, int row, const View& v) {
   sparkline(g, 22, row, 2, 20, v.tg_hist, theme::DECODE);
 }
 
+// Right-aligned stream cells must never show a bare "no data": two adjacent
+// cells would touch and read "no datano data" (7-wide each). "-" fits every
+// column gap. fmt:: itself is left alone (SPEC.md §5).
+const char* cell(const char* s, float v) { return isnan(v) ? "-" : s; }
+
 void streamRow(Grid& g, int row, const StreamView& s) {
   // Columns (absolute): id 3 · state 6 · ctx ends 22 · tokens ends 29 ·
   // TTFT ends 36 · TG ends 44.
@@ -81,8 +86,8 @@ void streamRow(Grid& g, int row, const StreamView& s) {
   }
   if (state) g.text(6, row, state, role);
 
-  g.textRight(22, row, fmt::pct(s.ctx_pct), valueRole(s.ctx_pct, fillRole(s.ctx_pct)));
-  g.textRight(29, row, fmt::tokens(s.tokens), valueRole(s.tokens, theme::VALUE));
+  g.textRight(22, row, cell(fmt::pct(s.ctx_pct), s.ctx_pct), valueRole(s.ctx_pct, fillRole(s.ctx_pct)));
+  g.textRight(29, row, cell(fmt::tokens(s.tokens), s.tokens), valueRole(s.tokens, theme::VALUE));
 
   if (s.state == StreamState::IDLE) return;  // nothing to measure
   const bool ttft = !isnan(s.ttft_s), tg = !isnan(s.tg);
@@ -90,8 +95,8 @@ void streamRow(Grid& g, int row, const StreamView& s) {
     g.text(31, row, fmt::NO_DATA, theme::DIM);  // one "no data" spans both
     return;
   }
-  g.textRight(36, row, fmt::durShort(s.ttft_s), valueRole(s.ttft_s, theme::VALUE));
-  g.textRight(44, row, fmt::rate(s.tg), valueRole(s.tg, theme::DECODE));
+  g.textRight(36, row, cell(fmt::durShort(s.ttft_s), s.ttft_s), valueRole(s.ttft_s, theme::VALUE));
+  g.textRight(44, row, cell(fmt::rate(s.tg), s.tg), valueRole(s.tg, theme::DECODE));
 }
 
 }  // namespace
