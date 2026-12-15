@@ -204,11 +204,26 @@ static void test_poller_down() {
   TEST_ASSERT_TRUE_MESSAGE(stripped.find("DOWN") != std::string::npos, stripped.c_str());
 }
 
+// Control codes in server text (a model name with ESC) never reach the terminal.
+static void test_control_codes_are_neutralised() {
+  Grid g;
+  g.put(0, 0, 0x1b, theme::VALUE);
+  g.put(1, 0, 0x9b, theme::VALUE);
+  g.put(2, 0, 0x07, theme::VALUE);
+  const std::string plain = ansiGrid(g, theme::get(theme::find("SYSTEM-D")), false);
+  TEST_ASSERT_NULL(strchr(plain.c_str(), 0x1b));
+  TEST_ASSERT_NULL(strchr(plain.c_str(), 0x07));
+  TEST_ASSERT_EQUAL_INT('?', plain[0]);
+  const std::string col = ansiGrid(g, theme::get(theme::find("SYSTEM-D")), true);
+  TEST_ASSERT_NULL(strstr(col.c_str(), "\x1b?"));  // only our own SGR escapes: each is followed by '['
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_ansi_overview_and_graphs_are_48x20);
   RUN_TEST(test_plain_has_no_escapes);
   RUN_TEST(test_poller_fixture_vllm);
   RUN_TEST(test_poller_down);
+  RUN_TEST(test_control_codes_are_neutralised);
   return UNITY_END();
 }

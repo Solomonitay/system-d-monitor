@@ -57,7 +57,9 @@ std::string ansiGrid(const Grid& g, const theme::Theme& t, bool colour) {
         if (cell.ch) appendUtf8(out, 0x2588);
         else out += ' ';
       } else {
-        appendUtf8(out, cell.ch);
+        // Text comes from the server and the bridge: never pass a control code to the terminal.
+        const bool ctl = cell.ch < 0x20 || (cell.ch >= 0x7F && cell.ch <= 0x9F);
+        appendUtf8(out, ctl ? '?' : cell.ch);
       }
     }
     out += colour ? "\x1b[0m\n" : "\n";
