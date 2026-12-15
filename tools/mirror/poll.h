@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+#include <functional>
+#include <string>
+
+#include "fetch.h"
+#include "metrics/derive.h"
+#include "metrics/server_info.h"
+#include "ui/view.h"
+
+// What src/net/poller.cpp's task does for one server, without the RTOS: the same endpoints, the same
+// Deriver, the same engine identification. I/O is injected so the host test can serve fixtures.
+class MirrorPoller {
+ public:
+  using Getter = std::function<Reply(const std::string& path)>;  // path like "/metrics"
+  explicit MirrorPoller(Getter get) : get_(std::move(get)) {}
+
+  // One poll at time now_ms (monotonic ms). Re-reads /health or /version every 30 s (and when the engine
+  // changes, after a restart, and after 3 failures), /v1/models until it parses; then /metrics.
+  void poll(uint32_t now_ms);
+
+  // Everything the pages draw except the header (clock, server name, wifi), which the caller owns.
+  // retry_ms 0. link is always WifiLink::UP.
+  void snapshot(View& v, uint32_t now_ms, uint32_t poll_ms) const;
+
+ private:
+  Getter get_;
+  Deriver deriver_;
+  ServerInfo info_;
+  Engine engine_ = Engine::UNKNOWN;
+  bool need_info_ = true, need_models_ = true;
+  uint32_t last_info_ms_ = 0;
+};
