@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Dickson Chow (https://github.com/dicksondickson)
 // SPDX-License-Identifier: MIT
 
+#include <math.h>
 #include <string.h>
 
 #include "alerts.h"
@@ -37,6 +38,18 @@ StateLabel stateLabel(ServerState s) {
     case ServerState::CONNECTING: return {"CONNECTING", theme::STATE_WAIT};
     default: return {"UNKNOWN", theme::STATE_BAD};
   }
+}
+
+// The stuck hook on the header state (owner decision, 2026-12-16): the
+// overview no longer carries an activity hero, so the STUCK state and the
+// time without token progress ride the header's right-aligned state label
+// ("STUCK · no tok 1m14s", the pre-#3 durWhole format). Returns the state
+// label, or buf when the view has nothing to append.
+const char* headerState(const View& v, char* buf, size_t n) {
+  StateLabel st = stateLabel(v.state);
+  if (v.state != ServerState::STUCK || isnan(v.stuck_s)) return st.text;
+  snprintf(buf, n, "%s \xC2\xB7 no tok %s", st.text, fmt::durWhole(v.stuck_s).s);
+  return buf;
 }
 
 // Copies at most `cols` codepoints of src into dst, ending with "…" if cut.
@@ -87,8 +100,12 @@ int chrome(Grid& g, const View& v, const alerts::Alert* alert) {
   for (int i = 0; i < 4; i++) g.put(bars_col + i, 0, BARS[i], i < v.wifi_bars ? lit : (uint8_t)theme::DIM);
 
   // Server · IP, state right-aligned. An active alert (alerts::top()) takes
-  // the whole row in the theme's warning or bad colour instead.
-  StateLabel st = stateLabel(v.state);
+  // the whole row in the theme's warning or bad colour instead; with no alert
+  // the state rides the label, and while stuck it carries the "no tok" timer
+  // (headerState, owner decision 2026-12-16) as a fallback under the band.
+  char state_buf[40];
+  const char* state_text = headerState(v, state_buf, sizeof state_buf);
+  const StateLabel st = stateLabel(v.state);
   boxRow(g, 1, box);
   const alerts::Alert drawn = alert ? *alert : alerts::top(v);
   if (drawn.level != alerts::NONE) {
@@ -100,7 +117,7 @@ int chrome(Grid& g, const View& v, const alerts::Alert* alert) {
     const int start = CONTENT_COL + (CONTENT_END - CONTENT_COL - width) / 2;
     g.text(start, 1, drawn.text, role, ATTR_BOLD);
   } else {
-    const int state_col = g.textRight(CONTENT_END, 1, st.text, st.role, ATTR_BOLD);
+    const int state_col = g.textRight(CONTENT_END, 1, state_text, st.role, ATTR_BOLD);
     Writer(g, 1, CONTENT_COL, state_col - 1)
         .put(v.server[0] ? v.server : fmt::NO_DATA, v.server[0] ? theme::TITLE : theme::DIM, ATTR_BOLD)
         .put(" \xC2\xB7 ", theme::DIM)

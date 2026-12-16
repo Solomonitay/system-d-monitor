@@ -2,7 +2,7 @@
 // Terminal mirror of the SYSTEM-D screen: the firmware's own parser, derive code and page drawing,
 // shown as 24-bit ANSI text. Read-only: it only ever GETs /metrics, /health, /version, /v1/models,
 // /agents and /keys; it never sends a tap or an action.
-//   build: pio run -e mirror        run: .pio/build/mirror/program [--host H[:P]] [--page 1-4] [--once]
+//   build: pio run -e mirror        run: .pio/build/mirror/program [--host H[:P]] [--page 1-5] [--once]
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/select.h>
@@ -33,8 +33,8 @@
 
 namespace {
 
-constexpr int NPAGES = 4;
-const char* const kPageName[NPAGES] = {"overview", "graphs", "agents", "keys"};
+constexpr int NPAGES = 5;
+const char* const kPageName[NPAGES] = {"overview", "graphs", "throughput", "agents", "keys"};
 constexpr int NEED_COLS = GRID_COLS, NEED_ROWS = GRID_ROWS + 1;  // the grid and a hint line
 
 std::atomic<bool> g_quit{false};
@@ -129,7 +129,7 @@ void worker(const Options& o, const Bridge& b, Shared& sh) {
     AgentsView av;
     KeysView kv;
     const int page = g_page;
-    if (b.configured && page == 2) {
+    if (b.configured && page == 3) {
       Reply r;
       const char* why = "";
       if (bridgeGet(b, "/agents?o=0&f=all", r, &why)) {
@@ -139,7 +139,7 @@ void worker(const Options& o, const Bridge& b, Shared& sh) {
         snprintf(av.status, sizeof av.status, "%s", why);
       }
     }
-    if (b.configured && page == 3) {
+    if (b.configured && page == 4) {
       Reply r;
       const char* why = "";
       if (!(bridgeGet(b, "/keys", r, &why) && parseKeys(r.body.c_str(), kv))) {
@@ -152,8 +152,8 @@ void worker(const Options& o, const Bridge& b, Shared& sh) {
       std::lock_guard<std::mutex> lock(sh.m);
       sh.view = v;
       sh.have_view = true;
-      if (b.configured && page == 2) sh.agents = av;
-      if (b.configured && page == 3) sh.keys = kv;
+      if (b.configured && page == 3) sh.agents = av;
+      if (b.configured && page == 4) sh.keys = kv;
       sh.version++;
     }
     for (auto left = period - (std::chrono::steady_clock::now() - started);
@@ -173,14 +173,14 @@ void drawNeedsKey(Grid& g, const char* title) {
 
 void drawPage(Grid& g, int page, const Bridge& b, Shared& sh, const char* clock) {
   std::lock_guard<std::mutex> lock(sh.m);
-  if (page < 2) {
+  if (page < 3) {
     View v = sh.view;
     if (!sh.have_view) snprintf(v.status, sizeof v.status, "connecting");
     snprintf(v.clock, sizeof v.clock, "%s", clock);
-    pages::draw(page == 0 ? pages::Page::OVERVIEW : pages::Page::GRAPHS, g, v);
+    pages::draw(page == 0 ? pages::Page::OVERVIEW : page == 1 ? pages::Page::GRAPHS : pages::Page::THROUGHPUT, g, v);
   } else if (!b.configured) {
-    drawNeedsKey(g, page == 2 ? "AGENTS" : "KEYS");
-  } else if (page == 2) {
+    drawNeedsKey(g, page == 3 ? "AGENTS" : "KEYS");
+  } else if (page == 3) {
     pages::agents(g, sh.agents, clock, -1, (int)(time(nullptr) % 2));
   } else {
     pages::keys(g, sh.keys, clock);
@@ -255,8 +255,8 @@ void paint(const Grid& g, const theme::Theme& th, const char* host, int page, co
     pos = nl + 1;
   }
   char hint[128];
-  snprintf(hint, sizeof hint, " 1-4 / \xe2\x86\x90\xe2\x86\x92 page (%s)  q quit  %s%s", kPageName[page], host,
-           b.configured || page < 2 ? "" : "  [no bridge key]");
+  snprintf(hint, sizeof hint, " 1-%d / \xe2\x86\x90\xe2\x86\x92 page (%s)  q quit  %s%s", NPAGES, kPageName[page],
+           host, b.configured || page < 3 ? "" : "  [no bridge key]");
   out += "\x1b[" + std::to_string(NEED_ROWS) + ";" + std::to_string(left) + "H\x1b[2m" +
          std::string(hint).substr(0, NEED_COLS + 4) + "\x1b[0m";
   fputs(out.c_str(), stdout);
@@ -297,7 +297,7 @@ int main(int argc, char** argv) {
     else {
       fprintf(stderr,
               "usage: %s [--host H[:PORT]] [--name N] [--bridge H[:PORT]] [--config PATH] [--theme NAME]\n"
-              "          [--poll SECONDS] [--page 1-4] [--once]\n"
+              "          [--poll SECONDS] [--page 1-5] [--once]\n"
               "  default host 100.88.219.66:30002 (env SDM_HOST); --once prints one plain-text frame and exits\n",
               argv[0]);
       return 2;

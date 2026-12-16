@@ -36,7 +36,7 @@ int notchCol(const char* right);  // column where edgeEnd puts the right label's
 // Common case: "╭─┐Title┌────┐right┌─╮" with a bold title.
 void boxTop(Grid& g, int row, uint8_t box, const char* title, const char* right = nullptr,
             uint8_t right_role = theme::DIM);
-void boxBottom(Grid& g, int row, uint8_t box);
+void boxBottom(Grid& g, int row, uint8_t box, const char* right = nullptr, uint8_t right_role = theme::DIM);
 
 // "│" at both edges of a content row, in the box's colour.
 void boxRow(Grid& g, int row, uint8_t box = theme::BORDER);

@@ -9,11 +9,25 @@
 // page from the View. Arduino-free.
 namespace pages {
 
-enum class Page : uint8_t { OVERVIEW, GRAPHS, HEALTH, SETTINGS, AGENTS, KEYS, MODELS, ASK };  // HEALTH, AGENTS, KEYS, MODELS, ASK: local additions (health_prom.h, agents.h, keys.h, models.h, ask.h)
+// Page order is the touch cycle's: overview -> graphs -> throughput -> health
+// (when configured) -> agents/keys/models/ask (when the bridge is on) ->
+// overview. The NVS ids keep their old numbers; THROUGHPUT is 4.
+enum class Page : uint8_t {
+  OVERVIEW,
+  GRAPHS,
+  HEALTH,
+  SETTINGS,
+  AGENTS,
+  KEYS,
+  MODELS,
+  ASK,
+  THROUGHPUT  // local addition (2026-12-16 owner decision): rates & totals off the overview
+};
 
 void overview(Grid& g, const View& v);
 void graphs(Grid& g, const View& v);
 void health(Grid& g, const View& v);
+void throughput(Grid& g, const View& v);
 
 // Settings screen (page_settings.cpp): refresh rate, brightness, theme picker.
 struct Settings {
@@ -52,6 +66,7 @@ inline bool isSettingsCorner(int x, int y) { return y / CELL_PX_H == GRID_ROWS -
 inline void draw(Page p, Grid& g, const View& v) {
   if (p == Page::GRAPHS) graphs(g, v);
   else if (p == Page::HEALTH) health(g, v);
+  else if (p == Page::THROUGHPUT) throughput(g, v);
   else overview(g, v);
 }
 
