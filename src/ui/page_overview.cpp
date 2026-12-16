@@ -22,7 +22,7 @@ constexpr const char* SEP = " \xC2\xB7 ";  // " · "
 
 uint8_t valueRole(float v, uint8_t role) { return isnan(v) ? (uint8_t)theme::DIM : role; }
 
-// Compact GPU health badge for Overview's Throughput top border (only when
+// Compact GPU health badge for Overview's Engine top border (only when
 // health_host is configured). Returns the theme role to colour the notch text.
 uint8_t overviewHealthBadge(const HealthView& h, char* out, size_t n) {
   out[0] = '\0';
@@ -288,7 +288,7 @@ void streamRow(Grid& g, int row, const StreamView& s) {
 //   4–8   Activity: 2× state + 2× live tok/s, run/wait + sub-status + 1-row sparkline
 //   9–12  Throughput: 2× today (or since boot) tokens & requests; "clock not set" in the top edge
 //   13–16 Streams: column labels in the top edge, 2 stream rows
-//   17–19 Engine: KV bar; bottom edge is the footer
+//   17–19 Engine: KV bar; the compact GPU health badge rides its top edge; bottom edge is the footer
 void overview(Grid& g, const View& v) {
   g.clear();
   chrome(g, v);
@@ -302,20 +302,15 @@ void overview(Grid& g, const View& v) {
   boxBottom(g, 8, theme::BOX2);
 
   // Throughput (box 3): top 9, 2x totals 10-11, bottom 12. Its top edge keeps
-  // PR#3's "clock not set" label; the GPU health badge lives on the Streams box
-  // below (row 13) so the two right-hand labels never collide.
+  // PR#3's "clock not set" label.
   boxTop(g, 9, theme::BOX3, "Throughput",
          v.has_today ? nullptr : "clock not set", theme::DIM);
   throughputTotals(g, 10, v);
   boxBottom(g, 12, theme::BOX3);
 
   // Streams (box 3): top 13 (column labels in the edge), rows 14-15, bottom 16.
-  // The compact GPU health badge rides this top edge (right-aligned from col 47,
-  // clear of the ctx/tokens/TTFT/TG column labels that end at col 44).
   const uint8_t str_box = theme::BOX3;
-  char health_badge[36];
-  const uint8_t badge_role = overviewHealthBadge(v.health, health_badge, sizeof health_badge);
-  boxTop(g, 13, str_box, "Streams", health_badge[0] ? health_badge : nullptr, badge_role);
+  boxTop(g, 13, str_box, "Streams");
   g.textRight(22, 13, "ctx", theme::DIM);
   g.textRight(29, 13, "tokens", theme::DIM);
   g.textRight(36, 13, "TTFT", theme::DIM);
@@ -325,9 +320,12 @@ void overview(Grid& g, const View& v) {
   for (int i = 0; i < v.n_streams && i < 2; i++) streamRow(g, 14 + i, v.streams[i]);
   boxBottom(g, 16, str_box);
 
-  // Engine (box 4): top 17, KV 18, bottom = footer 19.
+  // Engine (box 4): top 17 carries the compact GPU health badge (right-aligned,
+  // clear of the "Engine" title); KV 18; bottom = footer 19.
   const uint8_t eng_box = theme::BOX4;
-  boxTop(g, 17, eng_box, "Engine");
+  char health_badge[36];
+  const uint8_t badge_role = overviewHealthBadge(v.health, health_badge, sizeof health_badge);
+  boxTop(g, 17, eng_box, "Engine", health_badge[0] ? health_badge : nullptr, badge_role);
 
   // Row 18: KV cache (peak lives on Graphs, giving the bar room to breathe).
   boxRow(g, 18, eng_box);
