@@ -72,6 +72,10 @@ constexpr bool validToken(const char* s, int n) {
 }
 static_assert(validToken(API_TOKEN, sizeof(API_TOKEN) - 1),
               "API_TOKEN: up to 200 printable characters, no spaces");
+#ifndef STUCK_AFTER_S
+#define STUCK_AFTER_S 60  // seconds with running requests and no token progress -> STUCK (0 = off)
+#endif
+static_assert(STUCK_AFTER_S >= 0 && STUCK_AFTER_S <= 3600, "STUCK_AFTER_S: 0 (off) or 1 to 3600 seconds");
 
 #ifndef SERIAL_LOG
 #define SERIAL_LOG 0  // 1 = log to USB serial for troubleshooting; 0 = silent (release)

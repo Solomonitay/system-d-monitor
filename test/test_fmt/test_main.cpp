@@ -49,6 +49,35 @@ static void test_durations() {
   TEST_ASSERT_EQUAL_STRING("no data", fmt::dur(NAN));
 }
 
+static void test_total_and_dur_whole() {
+  TEST_ASSERT_EQUAL_STRING("0", fmt::total(0));
+  TEST_ASSERT_EQUAL_STRING("18", fmt::total(18));
+  TEST_ASSERT_EQUAL_STRING("999", fmt::total(999));
+  TEST_ASSERT_EQUAL_STRING("1.0K", fmt::total(1000));
+  TEST_ASSERT_EQUAL_STRING("1.4K", fmt::total(1420));
+  TEST_ASSERT_EQUAL_STRING("9.9K", fmt::total(9940));
+  TEST_ASSERT_EQUAL_STRING("10K", fmt::total(10000));
+  TEST_ASSERT_EQUAL_STRING("142K", fmt::total(142000));
+  TEST_ASSERT_EQUAL_STRING("1.0M", fmt::total(1048576));
+  TEST_ASSERT_EQUAL_STRING("12.4M", fmt::total(12400000));
+  TEST_ASSERT_EQUAL_STRING("150M", fmt::total(150000000));
+  TEST_ASSERT_EQUAL_STRING("1.5B", fmt::total(1.5e9f));
+  TEST_ASSERT_EQUAL_STRING("no data", fmt::total(NAN));
+  TEST_ASSERT_EQUAL_STRING("no data", fmt::total(INFINITY));
+  TEST_ASSERT_EQUAL_STRING("150B", fmt::total(1.5e11f));
+  TEST_ASSERT_EQUAL_STRING(">999B", fmt::total(1e30f));
+  for (float x = 1; x < 1e15f; x *= 1.7f) TEST_ASSERT_TRUE(strlen(fmt::total(x)) <= 5);
+
+  TEST_ASSERT_EQUAL_STRING("0s", fmt::durWhole(0));
+  TEST_ASSERT_EQUAL_STRING("12s", fmt::durWhole(12.4f));
+  TEST_ASSERT_EQUAL_STRING("59s", fmt::durWhole(59.4f));
+  TEST_ASSERT_EQUAL_STRING("1m00s", fmt::durWhole(60));
+  TEST_ASSERT_EQUAL_STRING("1m14s", fmt::durWhole(74));
+  TEST_ASSERT_EQUAL_STRING("1h00m", fmt::durWhole(3600));
+  TEST_ASSERT_EQUAL_STRING("2h05m", fmt::durWhole(7500));
+  TEST_ASSERT_EQUAL_STRING("no data", fmt::durWhole(NAN));
+}
+
 static void hex(const uint8_t* b, int n, char* out) {
   for (int i = 0; i < n; i++) snprintf(out + 2 * i, 3, "%02x", b[i]);
 }
@@ -100,6 +129,7 @@ int main() {
   RUN_TEST(test_rate_has_no_suffix_when_missing);
   RUN_TEST(test_short_pct_tokens);
   RUN_TEST(test_durations);
+  RUN_TEST(test_total_and_dur_whole);
   RUN_TEST(test_sign);
   return UNITY_END();
 }

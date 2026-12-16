@@ -28,6 +28,7 @@ StateLabel stateLabel(ServerState s) {
     case ServerState::IDLE: return {"OK IDLE", theme::STATE_OK};
     case ServerState::BUSY: return {"OK BUSY", theme::STATE_OK};
     case ServerState::WARMING: return {"OK WARM", theme::STATE_OK};
+    case ServerState::STUCK: return {"STUCK", theme::STATE_WAIT};
     case ServerState::RESTART: return {"OK RESTART", theme::STATE_WAIT};  // in progress
     case ServerState::STALE: return {"STALE", theme::STATE_WAIT};
     case ServerState::DOWN: return {"DOWN", theme::STATE_BAD};

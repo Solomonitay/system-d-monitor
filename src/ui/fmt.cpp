@@ -67,6 +67,21 @@ Str tokens(float v) {
   return r;
 }
 
+Str total(float v) {
+  if (missing(v) || isinf(v)) return noData();
+  Str r;
+  float a = fabsf(v);
+  if (a < 999.5f) snprintf(r.s, sizeof r.s, "%.0f", v);
+  else if (a < 9950.0f) snprintf(r.s, sizeof r.s, "%.1fK", v / 1e3f);
+  else if (a < 999500.0f) snprintf(r.s, sizeof r.s, "%.0fK", v / 1e3f);
+  else if (a < 99950000.0f) snprintf(r.s, sizeof r.s, "%.1fM", v / 1e6f);
+  else if (a < 999500000.0f) snprintf(r.s, sizeof r.s, "%.0fM", v / 1e6f);
+  else if (a < 99950000000.0f) snprintf(r.s, sizeof r.s, "%.1fB", v / 1e9f);
+  else if (a < 999500000000.0f) snprintf(r.s, sizeof r.s, "%.0fB", v / 1e9f);
+  else snprintf(r.s, sizeof r.s, ">999B");  // a bogus counter jump must not overflow the 2x hero
+  return r;
+}
+
 Str dur(float s) {
   if (missing(s)) return noData();
   Str r;
@@ -81,6 +96,16 @@ Str durShort(float s) {
   Str r;
   if (s < 0.9995f) snprintf(r.s, sizeof r.s, "%.0fms", s * 1e3f);
   else snprintf(r.s, sizeof r.s, "%.1fs", s);
+  return r;
+}
+
+Str durWhole(float s) {
+  if (missing(s)) return noData();
+  Str r;
+  const long sec = lroundf(fmaxf(s, 0.0f));
+  if (sec < 60) snprintf(r.s, sizeof r.s, "%lds", sec);
+  else if (sec < 3600) snprintf(r.s, sizeof r.s, "%ldm%02lds", sec / 60, sec % 60);
+  else snprintf(r.s, sizeof r.s, "%ldh%02ldm", sec / 3600, (sec % 3600) / 60);
   return r;
 }
 
