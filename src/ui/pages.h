@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Dickson Chow (https://github.com/dicksondickson)
 // SPDX-License-Identifier: MIT
 #pragma once
+#include "alerts.h"
 #include "gfx/grid.h"
 #include "view.h"
 
@@ -57,7 +58,7 @@ inline void draw(Page p, Grid& g, const View& v) {
 // Shared chrome (chrome.cpp), SPEC.md §7. chrome() draws the header box
 // (rows 1–4) and returns the first free row; footer() draws the bottom edge
 // of the last box (row 20) with the ≡ settings notch, the status and the hint.
-int chrome(Grid& g, const View& v);
+int chrome(Grid& g, const View& v, const alerts::Alert* alert = nullptr);
 void footer(Grid& g, const View& v, const char* hint, uint8_t box);
 
 }  // namespace pages

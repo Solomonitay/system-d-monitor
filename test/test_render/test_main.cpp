@@ -15,6 +15,7 @@
 #include "golden.h"
 #include "gfx/grid.h"
 #include "gfx/raster.h"
+#include "ui/alerts.h"
 #include "ui/demo_view.h"
 #include "gfx/theme.h"
 #include "ui/agents.h"
@@ -318,7 +319,18 @@ static void test_state_colours_in_every_theme() {
     v.state = w.state;
     Grid g;
     pages::overview(g, v);
-    TEST_ASSERT_EQUAL_UINT8(w.role, g.at(GRID_COLS - 3, 1).fg);  // last letter of the state, row 2
+    if (w.state == ServerState::DOWN || w.state == ServerState::STUCK) {
+      // The alert band replaces the state on row 2 (SPEC.md §7.1.1).
+      std::istringstream in(g.dump());
+      std::string line;
+      std::getline(in, line);
+      std::getline(in, line);
+      TEST_ASSERT_TRUE_MESSAGE(
+          line.find(w.state == ServerState::DOWN ? "SERVER DOWN" : "REQUEST STUCK") != std::string::npos,
+          line.c_str());
+    } else {
+      TEST_ASSERT_EQUAL_UINT8(w.role, g.at(GRID_COLS - 3, 1).fg);  // last letter of the state, row 2
+    }
     for (int i = 0; i < theme::count(); i++)
       TEST_ASSERT_EQUAL_HEX16_MESSAGE(w.rgb, theme::get(i).rgb565[w.role], theme::get(i).name);
   }
@@ -3049,6 +3061,127 @@ static void test_overview_health_badge_only_when_enabled() {
 }
 
 
+// Alert band (SPEC.md §7.1): the server DOWN shows a CRIT alert in the
+// header's status row; up, there is none and the header looks as today.
+static void test_alert_band() {
+  // DOWN → CRIT alert, shown centred across the status row in the bad colour.
+  View v = demoView();
+  v.state = ServerState::DOWN;
+  alerts::Alert a = alerts::top(v);
+  TEST_ASSERT_EQUAL_UINT8(alerts::CRIT, a.level);
+  TEST_ASSERT_EQUAL_STRING("SERVER DOWN", a.text);
+  Grid g;
+  pages::overview(g, v);
+  std::istringstream in(g.dump());
+  std::string line;
+  std::getline(in, line);  // row 0: top edge
+  std::getline(in, line);  // row 1: the status row
+  const int start = 2 + (widgets::CONTENT_END - 2 - utf8Columns("SERVER DOWN")) / 2;  // centred
+  for (int i = 0; i < utf8Columns("SERVER DOWN"); i++) {
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(theme::BAD, g.at(start + i, 1).fg, line.c_str());
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(ATTR_BOLD, g.at(start + i, 1).attr, line.c_str());
+  }
+  // The rest of the row stays blank.
+  TEST_ASSERT_EQUAL_UINT16_MESSAGE(' ', g.at(widgets::CONTENT_END - 1, 1).ch, line.c_str());
+  TEST_ASSERT_EQUAL_UINT8_MESSAGE(theme::BG, g.at(start + utf8Columns("SERVER DOWN"), 1).fg, line.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(line.find("no data") == std::string::npos, line.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(line.find("SERVER DOWN") != std::string::npos, line.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(line.find("OK ") == std::string::npos, line.c_str());  // state replaced
+  // Up → no alert, and the header looks exactly as today.
+  v.state = ServerState::IDLE;
+  alerts::Alert none = alerts::top(v);
+  TEST_ASSERT_EQUAL_UINT8(alerts::NONE, none.level);
+  TEST_ASSERT_EQUAL_CHAR('\0', none.text[0]);
+  Grid g2;
+  pages::overview(g2, demoView());
+  std::istringstream in2(g2.dump());
+  std::getline(in2, line);
+  std::getline(in2, line);
+  TEST_ASSERT_TRUE_MESSAGE(line.find("OK BUSY") != std::string::npos, line.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(line.find("SERVER DOWN") == std::string::npos, line.c_str());
+}
+
+// Stuck request and hot GPU rules (SPEC.md §7.1.1): the deriver's STUCK
+// state shows a WARN alert; the Health page's temperature thresholds drive
+// a WARN / CRIT GPU or ZONE alert, only while the health poll is fresh.
+static void test_alert_stuck_and_hot_rules() {
+  // STUCK (requests running, no token progress for STUCK_AFTER_S) → WARN.
+  View v = demoView();
+  v.state = ServerState::STUCK;
+  v.activity = Activity::STUCK;
+  alerts::Alert a = alerts::top(v);
+  TEST_ASSERT_EQUAL_UINT8(alerts::WARN, a.level);
+  TEST_ASSERT_EQUAL_STRING("REQUEST STUCK", a.text);
+  // Down beats stuck: the DOWN rule is first.
+  v.state = ServerState::DOWN;
+  a = alerts::top(v);
+  TEST_ASSERT_EQUAL_UINT8(alerts::CRIT, a.level);
+  TEST_ASSERT_EQUAL_STRING("SERVER DOWN", a.text);
+
+  // Cool health (demoHealthView: GPU 72°C under the 85°C warn, zone 86°C
+  // over it) alerts on the zone at WARN; the hotter reading wins.
+  v = demoHealthView();
+  v.state = ServerState::BUSY;
+  a = alerts::top(v);
+  TEST_ASSERT_EQUAL_UINT8(alerts::WARN, a.level);
+  TEST_ASSERT_EQUAL_STRING("ZONE 86\xC2\xB0" "C", a.text);
+  // Past warn on the GPU, hotter than the zone → WARN "GPU …".
+  v.health.gpu_temp_c = 88.0f;
+  a = alerts::top(v);
+  TEST_ASSERT_EQUAL_UINT8(alerts::WARN, a.level);
+  TEST_ASSERT_EQUAL_STRING("GPU 88\xC2\xB0" "C", a.text);
+  // Past crit → CRIT, same text.
+  v.health.gpu_temp_c = 96.0f;
+  a = alerts::top(v);
+  TEST_ASSERT_EQUAL_UINT8(alerts::CRIT, a.level);
+  TEST_ASSERT_EQUAL_STRING("GPU 96\xC2\xB0" "C", a.text);
+  // The hotter reading wins: a 97°C zone under a 72°C GPU alerts on ZONE.
+  v.health.gpu_temp_c = 72.0f;
+  v.health.zone_temp_c = 97.0f;
+  a = alerts::top(v);
+  TEST_ASSERT_EQUAL_UINT8(alerts::CRIT, a.level);
+  TEST_ASSERT_EQUAL_STRING("ZONE 97\xC2\xB0" "C", a.text);
+  // Stale health data never alerts on temperature.
+  v.health.stale = true;
+  v.health.ok = false;
+  TEST_ASSERT_EQUAL_UINT8(alerts::NONE, alerts::top(v).level);
+  // No health configured at all → no temperature alert.
+  v = demoView();
+  TEST_ASSERT_EQUAL_UINT8(alerts::NONE, alerts::top(v).level);
+  // The stuck alert is drawn across the row in the warning colour.
+  v = demoView();
+  v.state = ServerState::STUCK;
+  Grid g;
+  pages::overview(g, v);
+  const int start = widgets::CONTENT_COL +
+                    (widgets::CONTENT_END - widgets::CONTENT_COL - utf8Columns("REQUEST STUCK")) / 2;
+  for (int i = 0; i < utf8Columns("REQUEST STUCK"); i++)
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(theme::WARN, g.at(start + i, 1).fg, "REQUEST STUCK");
+}
+
+// A WARN-level alert is drawn in the theme's warning colour (the synthetic
+// alert also covers levels no current rule produces).
+static void test_alert_warn_colour() {
+  Grid g;
+  const alerts::Alert warn = alerts::alertForTest(alerts::WARN, demoView());
+  TEST_ASSERT_EQUAL_UINT8(alerts::WARN, warn.level);
+  pages::chrome(g, demoView(), &warn);
+  const int width = utf8Columns(warn.text);
+  const int start = widgets::CONTENT_COL + (widgets::CONTENT_END - widgets::CONTENT_COL - width) / 2;
+  for (int i = 0; i < width; i++) {
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(theme::WARN, g.at(start + i, 1).fg, warn.text);
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(ATTR_BOLD, g.at(start + i, 1).attr, warn.text);
+  }
+  // The rest of the row stays blank, and the level mapping is right: a CRIT
+  // alert goes to the bad colour.
+  TEST_ASSERT_EQUAL_UINT8_MESSAGE(theme::BG, g.at(start + width, 1).fg, warn.text);
+  const alerts::Alert crit = alerts::alertForTest(alerts::CRIT, demoView());
+  Grid g2;
+  pages::chrome(g2, demoView(), &crit);
+  const int start2 = widgets::CONTENT_COL + (widgets::CONTENT_END - widgets::CONTENT_COL - width) / 2;
+  TEST_ASSERT_EQUAL_UINT8_MESSAGE(theme::BAD, g2.at(start2, 1).fg, crit.text);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_overview_matches_golden);
@@ -3107,5 +3240,8 @@ int main() {
   RUN_TEST(test_overview_health_badge_only_when_enabled);
   RUN_TEST(test_ask_result_and_hits);
   RUN_TEST(test_ask_page_draws);
+  RUN_TEST(test_alert_band);
+  RUN_TEST(test_alert_stuck_and_hot_rules);
+  RUN_TEST(test_alert_warn_colour);
   return UNITY_END();
 }

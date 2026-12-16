@@ -533,6 +533,21 @@ the Overview (it showed `no data` on vLLM and on TensorFold builds without
 Appendix A; `StreamView` / linger derivation stays intact in `Deriver`). See
 `docs/plans/2026-12-13-live-activity-and-throughput-design.md`.
 
+### 7.1.1 Alert band
+
+When something is wrong, the header's status row (row 2) shows the most
+important active alert centred across the full width in the theme's warning
+(**WARN**) or bad (**CRIT**) colour (`alerts::top()`, `src/ui/alerts.h`).
+With no alert the row shows the usual `server · IP` and state, exactly as
+before. Rules, most important first: the server on screen is **DOWN**
+(3 failed polls) → CRIT `SERVER DOWN`; a **request stuck** (the deriver's
+STUCK state: running requests with no token progress for `STUCK_AFTER_S`)
+→ WARN `REQUEST STUCK`; the **GPU die or hottest thermal zone** at or past
+the Health page's temperature thresholds (`HEALTH_TEMP_WARN_C` /
+`HEALTH_TEMP_CRIT_C`) → WARN `GPU 87°C` / `ZONE 96°C`, CRIT with the value
+in the bad colour. The alert replaces the state on row 2; the footer keeps
+the reason.
+
 ### 7.2 Graphs
 
 ```
@@ -882,7 +897,7 @@ src/gfx/      grid.cpp  raster.cpp  font.cpp  font_ter10x20.h (generated)
               theme.cpp  platform.h (FAST_DATA / FAST_CODE)
 src/net/      (M3) wifi.cpp  http_get.cpp  poller.cpp  agents.cpp
 src/metrics/  (M3–M4) prom.cpp  health_prom.cpp  tf_health.cpp  sample.h  derive.cpp  ring.h
-src/ui/       view.h  fmt.cpp  widgets.cpp  chrome.cpp  page_overview.cpp
+src/ui/       view.h  fmt.cpp  widgets.cpp  chrome.cpp  alerts.cpp  page_overview.cpp
               page_graphs.cpp  page_agents.cpp  page_keys.cpp  page_models.cpp
               page_health.cpp  sign.cpp  demo_view.cpp
 test/fixtures/tensorfold-1.1.8-idle/  metrics.txt health.json v1_models.json

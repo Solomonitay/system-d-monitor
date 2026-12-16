@@ -3,6 +3,7 @@
 
 #include <string.h>
 
+#include "alerts.h"
 #include "fmt.h"
 #include "pages.h"
 #include "widgets.h"
@@ -60,7 +61,7 @@ void truncate(char* dst, size_t n, const char* src, int cols) {
 //   │ gpu-box · 192.168.1.50            OK IDLE │
 //   │ TensorFold · deepseek-v4.1-flash-1017     │
 //   ╰───────────────────────────────────────────╯
-int chrome(Grid& g, const View& v) {
+int chrome(Grid& g, const View& v, const alerts::Alert* alert) {
   // Wi-Fi strength as rising braille bars, like the braille graphs.
   static const uint32_t BARS[4] = {0x28C0, 0x28E4, 0x28F6, 0x28FF};  // ⣀⣤⣶⣿
   const uint8_t box = theme::BORDER;
@@ -85,14 +86,26 @@ int chrome(Grid& g, const View& v) {
   const uint8_t lit = v.wifi_bars >= 3 ? theme::STATE_OK : v.wifi_bars == 2 ? theme::STATE_WAIT : theme::STATE_BAD;
   for (int i = 0; i < 4; i++) g.put(bars_col + i, 0, BARS[i], i < v.wifi_bars ? lit : (uint8_t)theme::DIM);
 
-  // Server · IP, state right-aligned.
+  // Server · IP, state right-aligned. An active alert (alerts::top()) takes
+  // the whole row in the theme's warning or bad colour instead.
   StateLabel st = stateLabel(v.state);
   boxRow(g, 1, box);
-  const int state_col = g.textRight(CONTENT_END, 1, st.text, st.role, ATTR_BOLD);
-  Writer(g, 1, CONTENT_COL, state_col - 1)
-      .put(v.server[0] ? v.server : fmt::NO_DATA, v.server[0] ? theme::TITLE : theme::DIM, ATTR_BOLD)
-      .put(" \xC2\xB7 ", theme::DIM)
-      .put(v.server_ip[0] ? v.server_ip : fmt::NO_DATA, v.server_ip[0] ? theme::VALUE : theme::DIM);
+  const alerts::Alert drawn = alert ? *alert : alerts::top(v);
+  if (drawn.level != alerts::NONE) {
+    // The alert text centred across the full width in the theme's warning
+    // (WARN) or bad (CRIT) colour; the rest of the row stays blank.
+    const uint8_t role = drawn.level >= alerts::CRIT ? theme::BAD : theme::WARN;
+    g.fill(CONTENT_COL, 1, CONTENT_END - CONTENT_COL, ' ', theme::BG);
+    const int width = utf8Columns(drawn.text);
+    const int start = CONTENT_COL + (CONTENT_END - CONTENT_COL - width) / 2;
+    g.text(start, 1, drawn.text, role, ATTR_BOLD);
+  } else {
+    const int state_col = g.textRight(CONTENT_END, 1, st.text, st.role, ATTR_BOLD);
+    Writer(g, 1, CONTENT_COL, state_col - 1)
+        .put(v.server[0] ? v.server : fmt::NO_DATA, v.server[0] ? theme::TITLE : theme::DIM, ATTR_BOLD)
+        .put(" \xC2\xB7 ", theme::DIM)
+        .put(v.server_ip[0] ? v.server_ip : fmt::NO_DATA, v.server_ip[0] ? theme::VALUE : theme::DIM);
+  }
 
   // Engine · model, with the whole row for the model name.
   boxRow(g, 2, box);
