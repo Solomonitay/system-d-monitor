@@ -203,10 +203,23 @@ void activityDetail(Grid& g, int row, const View& v) {
   sparkline(g, 26, row, 1, 20, v.tg_hist, theme::DECODE);
 }
 
+// Compact since-boot secondary line for the Throughput box top edge, shown
+// once the clock is set (so the 2× totals read Today and since-boot would
+// otherwise vanish). Uses fmt::total and "-" for a missing value (the cell()
+// dash pattern) so the 7-char "no data" never spills into the notch.
+void throughputBootLine(const View& v, char* out, size_t n) {
+  const fmt::Str ts = fmt::total(v.tokens_boot);
+  const fmt::Str rs = fmt::total(v.reqs_boot);
+  const char* tok = isnan(v.tokens_boot) ? "-" : ts.s;
+  const char* req = isnan(v.reqs_boot) ? "-" : rs.s;
+  snprintf(out, n, "boot %s tok%s%s req", tok, SEP, req);
+}
+
 // Rows 10–11: 2× primary totals (Today when NTP clock is set, else Since boot).
 // The 2× glyphs span both rows. Shrunk from 3 content rows to 2 to free a row
 // for the Streams box (owner decision, option B); the since-boot secondary
-// line yields, the "clock not set" note moves to the box top edge.
+// line yields to the box top edge, which also carries the "clock not set"
+// note while the clock is unset.
 void throughputTotals(Grid& g, int row, const View& v) {
   boxRow(g, row, theme::BOX3);
   boxRow(g, row + 1, theme::BOX3);
@@ -286,7 +299,9 @@ void streamRow(Grid& g, int row, const StreamView& s) {
 // a small Streams table is kept on the overview beside the PR#3 features):
 //   0–3   Header box (chrome)
 //   4–8   Activity: 2× state + 2× live tok/s, run/wait + sub-status + 1-row sparkline
-//   9–12  Throughput: 2× today (or since boot) tokens & requests; "clock not set" in the top edge
+//   9–12  Throughput: 2× today (or since boot) tokens & requests; the top edge
+//         carries the compact since-boot line once the clock is set, else
+//         "clock not set"
 //   13–16 Streams: column labels in the top edge, 2 stream rows
 //   17–19 Engine: KV bar; the compact GPU health badge rides its top edge; bottom edge is the footer
 void overview(Grid& g, const View& v) {
@@ -302,9 +317,16 @@ void overview(Grid& g, const View& v) {
   boxBottom(g, 8, theme::BOX2);
 
   // Throughput (box 3): top 9, 2x totals 10-11, bottom 12. Its top edge keeps
-  // PR#3's "clock not set" label.
-  boxTop(g, 9, theme::BOX3, "Throughput",
-         v.has_today ? nullptr : "clock not set", theme::DIM);
+  // PR#3's "clock not set" label while the clock is unset; once the clock is
+  // set the 2x totals read Today, so the edge carries the compact since-boot
+  // line instead (the two never collide).
+  char boot_line[40];
+  const char* tp_right = "clock not set";
+  if (v.has_today) {
+    throughputBootLine(v, boot_line, sizeof boot_line);
+    tp_right = boot_line;
+  }
+  boxTop(g, 9, theme::BOX3, "Throughput", tp_right, theme::DIM);
   throughputTotals(g, 10, v);
   boxBottom(g, 12, theme::BOX3);
 
