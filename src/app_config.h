@@ -14,23 +14,36 @@
 #endif
 
 // One monitored server. name == nullptr → SERVER host up to the first dot.
+// Optional nv-monitor health endpoint: empty/nullptr health_host disables it.
 struct ServerCfg {
   const char* name;
   const char* host;
   uint16_t port;
+  const char* health_host = nullptr;   // nullptr or "" = off (shows nothing)
+  uint16_t health_port = 0;            // 0 defaults to 9101 when health_host is set
+  const char* health_token = nullptr;  // optional Bearer token for nv-monitor
 };
 
+constexpr uint16_t HEALTH_DEFAULT_PORT = 9101;
+constexpr bool hasHealth(const ServerCfg& s) { return s.health_host && s.health_host[0] != '\0'; }
+constexpr uint16_t healthPort(const ServerCfg& s) { return s.health_port ? s.health_port : HEALTH_DEFAULT_PORT; }
+
 #ifdef SERVERS
-static const ServerCfg kServers[] = SERVERS;
+static constexpr ServerCfg kServers[] = SERVERS;
 #else  // older single-server config: SERVER_HOST / SERVER_PORT [/ SERVER_NAME]
 #ifdef SERVER_NAME
-static const ServerCfg kServers[] = {{SERVER_NAME, SERVER_HOST, SERVER_PORT}};
+static constexpr ServerCfg kServers[] = {{SERVER_NAME, SERVER_HOST, SERVER_PORT}};
 #else
-static const ServerCfg kServers[] = {{nullptr, SERVER_HOST, SERVER_PORT}};
+static constexpr ServerCfg kServers[] = {{nullptr, SERVER_HOST, SERVER_PORT}};
 #endif
 #endif
 constexpr int kServerCount = sizeof kServers / sizeof kServers[0];
 static_assert(kServerCount >= 1 && kServerCount <= 4, "SERVERS: 1 to 4 entries");
+// A health token goes into an HTTP header: printable ASCII only, no space (a CR or LF would let it add headers).
+constexpr bool validToken(const char* t) { return !t || !*t || (*t > ' ' && *t < 0x7f && validToken(t + 1)); }
+constexpr bool validTokens(int i = 0) { return i >= kServerCount || (validToken(kServers[i].health_token) && validTokens(i + 1)); }
+static_assert(validToken(nullptr) && validToken("") && validToken("abc-123_XYZ.~") && !validToken("a\r\nX: y") && !validToken("a b") && !validToken("a\x7f"), "validToken self-check");
+static_assert(validTokens(), "SERVERS: health_token must be printable ASCII with no spaces or control characters");
 
 #ifndef BRIGHTNESS_PCT
 #define BRIGHTNESS_PCT 100  // first-boot backlight; then set in Settings
@@ -146,3 +159,59 @@ static_assert(validHostname(HOSTNAME, sizeof(HOSTNAME) - 1),
               "HOSTNAME: 1-31 letters, digits or hyphens, no hyphen at either end");
 static_assert(validHostname(OTA_HOSTNAME, sizeof(OTA_HOSTNAME) - 1),
               "OTA_HOSTNAME: 1-31 letters, digits or hyphens, no hyphen at either end");
+
+// GPU & machine health thresholds (DGX Spark GB10 defaults; override in config.h).
+#ifndef HEALTH_TEMP_WARN_C
+#define HEALTH_TEMP_WARN_C 85
+#endif
+#ifndef HEALTH_TEMP_CRIT_C
+#define HEALTH_TEMP_CRIT_C 95
+#endif
+#ifndef HEALTH_POWER_WARN_W
+#define HEALTH_POWER_WARN_W 90
+#endif
+#ifndef HEALTH_POWER_CRIT_W
+#define HEALTH_POWER_CRIT_W 115
+#endif
+#ifndef HEALTH_MEM_WARN_PCT
+#define HEALTH_MEM_WARN_PCT 80
+#endif
+#ifndef HEALTH_MEM_CRIT_PCT
+#define HEALTH_MEM_CRIT_PCT 92
+#endif
+#ifndef HEALTH_CPU_WARN_PCT
+#define HEALTH_CPU_WARN_PCT 85
+#endif
+#ifndef HEALTH_CPU_CRIT_PCT
+#define HEALTH_CPU_CRIT_PCT 95
+#endif
+#ifndef HEALTH_DISK_WARN_PCT
+#define HEALTH_DISK_WARN_PCT 80
+#endif
+#ifndef HEALTH_DISK_CRIT_PCT
+#define HEALTH_DISK_CRIT_PCT 90
+#endif
+#ifndef HEALTH_STUCK_UTIL_PCT
+#define HEALTH_STUCK_UTIL_PCT 80
+#endif
+#ifndef HEALTH_STUCK_POWER_W
+#define HEALTH_STUCK_POWER_W 30
+#endif
+#ifndef HEALTH_STUCK_S
+#define HEALTH_STUCK_S 15
+#endif
+
+static_assert(HEALTH_TEMP_WARN_C > 0 && HEALTH_TEMP_WARN_C < HEALTH_TEMP_CRIT_C && HEALTH_TEMP_CRIT_C <= 150,
+              "HEALTH_TEMP_*: 0 < warn < crit <= 150");
+static_assert(HEALTH_POWER_WARN_W >= 0 && HEALTH_POWER_CRIT_W >= 0 &&
+                  (HEALTH_POWER_CRIT_W == 0 || HEALTH_POWER_WARN_W <= HEALTH_POWER_CRIT_W),
+              "HEALTH_POWER_*: >= 0 and warn <= crit (or 0 = off)");
+static_assert(HEALTH_MEM_WARN_PCT >= 1 && HEALTH_MEM_WARN_PCT < HEALTH_MEM_CRIT_PCT && HEALTH_MEM_CRIT_PCT <= 100,
+              "HEALTH_MEM_*_PCT: 1 <= warn < crit <= 100");
+static_assert(HEALTH_CPU_WARN_PCT >= 1 && HEALTH_CPU_WARN_PCT < HEALTH_CPU_CRIT_PCT && HEALTH_CPU_CRIT_PCT <= 100,
+              "HEALTH_CPU_*_PCT: 1 <= warn < crit <= 100");
+static_assert(HEALTH_DISK_WARN_PCT >= 1 && HEALTH_DISK_WARN_PCT < HEALTH_DISK_CRIT_PCT && HEALTH_DISK_CRIT_PCT <= 100,
+              "HEALTH_DISK_*_PCT: 1 <= warn < crit <= 100");
+static_assert(HEALTH_STUCK_UTIL_PCT >= 1 && HEALTH_STUCK_UTIL_PCT <= 100, "HEALTH_STUCK_UTIL_PCT: 1 to 100");
+static_assert(HEALTH_STUCK_POWER_W >= 0, "HEALTH_STUCK_POWER_W: >= 0");
+static_assert(HEALTH_STUCK_S >= 0 && HEALTH_STUCK_S <= 3600, "HEALTH_STUCK_S: 0 to 3600");

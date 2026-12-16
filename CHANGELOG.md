@@ -1,7 +1,11 @@
 # Changelog
 
-**Unreleased (local additions) - 2026-12-13**
+**Unreleased**
 
+- Optional per-server GPU & machine health monitoring via [`nv-monitor`](https://github.com/wentbackward/nv-monitor) Prometheus `/metrics` (`health_host`, `health_port`, optional Bearer `health_token` in `SERVERS`; empty = off, shows nothing)
+- Dedicated **Health** page (`Overview → Graphs → Health`) with 2× hero GPU temperature (°C) and GPU die power (`GPU W`), GPU utilization bar, hottest thermal zone (`Zone`, catching CPU hotspots on DGX Spark), ConnectX NIC temp, discrete VRAM or GB10 unified RAM, CPU, disk, optional throttle flag, and low-power + high-util + 0 tok/s `STUCK?` hint
+- Compact GPU health status notch on Overview's Throughput border when health is enabled, with configurable warning/critical thresholds (`HEALTH_*` in `config.h`)
+- Optional Bearer token header support in `http::get()` and `°` degree glyph in Terminus font
 - **MODELS page** (after `KEYS` in the page cycle): shows the DGX Spark's serving/switching status banner, an active-agents strip (working/blocked/waiting agents with honest `no data` when unreachable), loaded/working counts in the divider, 4 readable model cards per page with distinct status pills (`serving`/`loaded` green, `loading`/`switching` and `CF` force-load orange, `C` load value, display-only dim), full-card highlight while armed for two-tap load/unload, and `N need you` reminder in the footer
 - **AGENTS page readability pass:** bold red `!` badge on risky blocked tiles, calmer `LABEL` names on `DONE` tiles so active agents stand out, centred empty-filter messages, bold confirmation prompts on grid and detail, clipped detail header (no overlap with long names/ages), higher-contrast `LABEL` usage line, and honest `no data` on empty detail bodies
 - **Polling & reliability fixes:** immediate fetch on entering `MODELS`, `KEYS`, or `AGENTS` and on waking from sleep (`agentsNextPoll`), unfiltered background `/agents?o=0&f=all` polling off `AGENTS` so `MODELS` always sees active agents, armed states cleared on display sleep, and `models_page` clamped when the model list shrinks

@@ -3,6 +3,7 @@
 #pragma once
 #include <stdint.h>
 
+#include "health_prom.h"
 #include "sample.h"
 #include "server_info.h"
 #include "ui/view.h"
@@ -45,7 +46,14 @@ class Deriver {
 
   int consecutiveFailures() const { return failures_; }
 
+  // Optional per-server GPU & machine health (from nv-monitor /metrics).
+  void setHealthConfig(bool enabled, const HealthThresholds& thresh);
+  void onHealthSample(const HealthSample& hs);
+  void onHealthFailure(uint32_t t_ms, const char* reason);
+  int healthConsecutiveFailures() const { return health_failures_; }
+
  private:
+  void updateStuck(uint32_t now_ms);
   const Sample& at(int i) const;  // 0 = oldest in window
   void pushRings(float tg, float pp, float kv);
   // Stream rows from the latest poll (and the one before, for TG), in slot
@@ -103,4 +111,17 @@ class Deriver {
   double tokens_today_ = 0;
   double reqs_boot_ = 0;
   double reqs_today_ = 0;
+
+  // Optional GPU & machine health (nv-monitor) + stuck-inference tracking
+  bool health_enabled_ = false;
+  HealthThresholds health_thresh_;
+  bool health_ever_ok_ = false;
+  uint32_t health_last_ok_ms_ = 0;
+  int health_failures_ = 0;
+  char health_error_[32] = "";
+  HealthSample health_sample_;
+  float last_tg_live_ = NAN;
+  float last_running_ = NAN;
+  bool stuck_tracking_ = false;
+  uint32_t stuck_since_ms_ = 0;
 };

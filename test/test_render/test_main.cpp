@@ -2646,6 +2646,150 @@ static void test_agents_readability() {
   TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 0).c_str(), "APPROVE?"));
 }
 
+static void assert48x20(const std::string& dump) {
+  std::istringstream in(dump);
+  std::string line;
+  int rows = 0;
+  while (std::getline(in, line)) {
+    TEST_ASSERT_EQUAL_INT_MESSAGE(GRID_COLS, displayCols(line), line.c_str());
+    rows++;
+  }
+  TEST_ASSERT_EQUAL_INT(GRID_ROWS, rows);
+}
+
+static void test_health_page_layout_and_colours() {
+  View v = demoHealthView();
+  Grid g;
+  pages::draw(pages::Page::HEALTH, g, v);
+  std::string dump = g.dump();
+  printf("\n--- health (DGX Spark GB10) ---\n%s", dump.c_str());
+  assert48x20(dump);
+  TEST_ASSERT_TRUE(dump.find("GPU \xC2\xB7 NVIDIA GB10") != std::string::npos);
+  TEST_ASSERT_TRUE(dump.find("unified") != std::string::npos);
+  TEST_ASSERT_TRUE(dump.find("GPU W") != std::string::npos);
+  TEST_ASSERT_TRUE(dump.find("Zone  86\xC2\xB0" "C") != std::string::npos);
+  TEST_ASSERT_TRUE(dump.find("NIC 54\xC2\xB0" "C") != std::string::npos);
+  TEST_ASSERT_TRUE(dump.find("94.2G/128G") != std::string::npos);
+  TEST_ASSERT_TRUE(dump.find("612G/953G") != std::string::npos);
+  TEST_ASSERT_TRUE(dump.find("WARN: Zone 86\xC2\xB0" "C") != std::string::npos);
+  TEST_ASSERT_TRUE(dump.find("nan") == std::string::npos);
+
+  // Colour thresholds: GPU 72°C is GOOD (<85), Zone 86°C is WARN (>=85, <95).
+  TEST_ASSERT_EQUAL_UINT8(theme::GOOD, g.at(9, 5).fg);
+  TEST_ASSERT_EQUAL_UINT8(theme::WARN, g.at(8, 8).fg);
+
+  // Raise GPU temp to 96°C (>= crit 95°C) -> BAD red hero + CRIT status
+  v.health.gpu_temp_c = 96.0f;
+  pages::health(g, v);
+  TEST_ASSERT_EQUAL_UINT8(theme::BAD, g.at(9, 5).fg);
+  TEST_ASSERT_TRUE(g.dump().find("CRIT: GPU 96\xC2\xB0" "C") != std::string::npos);
+}
+
+static void test_health_page_discrete_vram_and_alerts() {
+  constexpr float GiB = 1024.0f * 1024.0f * 1024.0f;
+  View v = demoHealthView();
+  v.health.unified_mem = false;
+  strcpy(v.health.gpu_name, "RTX PRO 6000");
+  v.health.gpu_mem_total_b = 96.0f * GiB;
+  v.health.gpu_mem_used_b = 88.5f * GiB;
+  v.health.gpu_mem_pct = 92.2f;  // >= crit 92%
+  v.health.gpu_fan_pct = 75.0f;
+  v.health.has_throttle = true;
+  v.health.throttle_mask = 0x20u;  // SW thermal
+  Grid g;
+  pages::health(g, v);
+  std::string d = g.dump();
+  assert48x20(d);
+  TEST_ASSERT_TRUE(d.find("VRAM  88.5G/96.0G") != std::string::npos);
+  TEST_ASSERT_TRUE(d.find("THROTTLE: SW thermal") != std::string::npos);
+  TEST_ASSERT_TRUE(d.find("Fan 75%") != std::string::npos);
+
+  // Stuck hint takes top priority and flags LOW W!
+  v.health.stuck_hint = true;
+  v.health.gpu_util_pct = 95.0f;
+  v.health.gpu_power_w = 22.0f;
+  pages::health(g, v);
+  d = g.dump();
+  assert48x20(d);
+  TEST_ASSERT_TRUE(d.find("STUCK?") != std::string::npos);
+  TEST_ASSERT_TRUE(d.find("LOW W!") != std::string::npos);
+
+  // Auth error on health endpoint
+  View err = demoView();
+  err.health.enabled = true;
+  err.health.ok = false;
+  strcpy(err.health.error, "http 401");
+  pages::health(g, err);
+  d = g.dump();
+  assert48x20(d);
+  TEST_ASSERT_TRUE(d.find("http 401") != std::string::npos);
+  TEST_ASSERT_TRUE(d.find("check token") != std::string::npos);
+  TEST_ASSERT_TRUE(d.find("no data") != std::string::npos);
+  TEST_ASSERT_TRUE(d.find("nan") == std::string::npos);
+}
+
+// Widest values the nv-monitor parser lets through still leave every label intact.
+static void test_health_page_widest_values() {
+  View v = demoHealthView();
+  v.health.gpu_temp_c = 999.0f;
+  v.health.gpu_power_w = 9999.0f;
+  v.health.gpu_util_pct = 100.0f;
+  v.health.gpu_clock_mhz = 99999.0f;
+  v.health.cpu_util_pct = 100.0f;
+  v.health.load_1m = 9999.99f;
+  v.health.cpu_freq_mhz = 99999.0f;
+  v.health.zone_temp_c = 999.0f;
+  v.health.nic_temp_c = 999.0f;
+  strcpy(v.health.gpu_name, "NVIDIA RTX PRO 6000 Blackwell Max-Q W");
+  Grid g;
+  pages::health(g, v);
+  const std::string d = g.dump();
+  printf("\n--- health (widest) ---\n%s", d.c_str());
+  TEST_ASSERT_EQUAL_UINT32(0xB0, g.at(14, 5).ch);  // "°" right after the 3-digit 2x temperature
+  TEST_ASSERT_TRUE(d.find("GPU W") != std::string::npos);
+  TEST_ASSERT_TRUE(d.find("Util 100.0%") != std::string::npos);
+  TEST_ASSERT_TRUE(d.find("CPU  100.0%") != std::string::npos);
+  TEST_ASSERT_TRUE(d.find("load 9999.99") != std::string::npos);
+  TEST_ASSERT_TRUE(d.find("99999 MHz") != std::string::npos);
+}
+
+static void test_overview_health_badge_only_when_enabled() {
+  // Disabled -> exact golden, no GPU badge in row 4
+  std::string off = render(pages::Page::OVERVIEW, demoView());
+  TEST_ASSERT_EQUAL_STRING(GOLDEN_OVERVIEW, off.c_str());
+
+  // Enabled, zone hotter than GPU & >= warn -> ZONE badge
+  View v = demoHealthView();
+  Grid g;
+  pages::overview(g, v);
+  std::string d = g.dump();
+  assert48x20(d);
+  TEST_ASSERT_TRUE(d.find("ZONE 86\xC2\xB0" "C \xC2\xB7 48W") != std::string::npos);
+
+  // Enabled, nominal -> GPU temp · W · util
+  v.health.zone_temp_c = 70.0f;
+  pages::overview(g, v);
+  d = g.dump();
+  assert48x20(d);
+  TEST_ASSERT_TRUE(d.find("GPU 72\xC2\xB0" "C \xC2\xB7 48W \xC2\xB7 84%") != std::string::npos);
+
+  // Enabled, stuck -> STUCK? badge
+  v.health.stuck_hint = true;
+  v.health.gpu_power_w = 22.0f;
+  v.health.gpu_util_pct = 95.0f;
+  pages::overview(g, v);
+  d = g.dump();
+  assert48x20(d);
+  TEST_ASSERT_TRUE(d.find("STUCK? 22W \xC2\xB7 95%") != std::string::npos);
+
+  // Graphs footer hint switches to "tap: health" only when health enabled
+  pages::graphs(g, v);
+  TEST_ASSERT_TRUE(g.dump().find("tap: health") != std::string::npos);
+  pages::graphs(g, demoView());
+  TEST_ASSERT_TRUE(g.dump().find("tap: overview") != std::string::npos);
+}
+
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_overview_matches_golden);
@@ -2694,5 +2838,10 @@ int main() {
   RUN_TEST(test_models_page);
   RUN_TEST(test_models_agents_and_poll);
   RUN_TEST(test_agents_readability);
+  RUN_TEST(test_health_page_layout_and_colours);
+  RUN_TEST(test_health_page_discrete_vram_and_alerts);
+  RUN_TEST(test_health_page_widest_values);
+  RUN_TEST(test_overview_health_badge_only_when_enabled);
+  RUN_TEST(test_health_page_widest_values);
   return UNITY_END();
 }
