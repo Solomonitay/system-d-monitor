@@ -99,10 +99,10 @@ static void test_kv_row_and_graphs_peak() {
   TEST_ASSERT_TRUE_MESSAGE(row.find("1.0M/1.0M tok \xE2\x94\x82") != std::string::npos, row.c_str());
 }
 
-// The stuck hook lives on the header state now (owner decision, 2026-12-16:
-// the pre-#3 look is back, no activity hero). The header's right-aligned state
-// shows "STUCK" plus the compact time without token progress; the GPU health
-// badge keeps its own "STUCK?" hint on the Streams edge.
+// A stuck request shows through the alert band (REQUEST STUCK, PR #12), not
+// through a header suffix: the rebase kept the band's priority over the
+// state row. The GPU health badge keeps its own "STUCK?" hint on the Streams
+// edge, and a non-stuck view never shows either.
 static void test_overview_stuck_hook_in_header() {
   View v = demoView();
   v.state = ServerState::STUCK;
@@ -113,7 +113,8 @@ static void test_overview_stuck_hook_in_header() {
   Grid g;
   pages::overview(g, v);
   std::string dump = g.dump();
-  TEST_ASSERT_TRUE_MESSAGE(dump.find("STUCK \xC2\xB7 no tok 1m14s") != std::string::npos, dump.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(dump.find("REQUEST STUCK") != std::string::npos, dump.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(dump.find("no tok") == std::string::npos, dump.c_str());
   TEST_ASSERT_TRUE(dump.find("nan") == std::string::npos);
   std::istringstream in(dump);
   std::string line;
@@ -124,18 +125,18 @@ static void test_overview_stuck_hook_in_header() {
   }
   TEST_ASSERT_EQUAL_INT(GRID_ROWS, rows);
 
-  // A stuck view with no timer yet: the plain "STUCK" label, nothing appended.
+  // A stuck view with no timer yet: the alert still shows.
   v.stuck_s = NAN;
   pages::overview(g, v);
   dump = g.dump();
-  TEST_ASSERT_TRUE_MESSAGE(dump.find("STUCK \xC2\xB7") == std::string::npos, dump.c_str());
-  TEST_ASSERT_TRUE(dump.find("STUCK") != std::string::npos);
+  TEST_ASSERT_TRUE_MESSAGE(dump.find("REQUEST STUCK") != std::string::npos, dump.c_str());
 
-  // Non-stuck states never grow a timer suffix.
+  // Non-stuck states never show the stuck alert or a timer suffix.
   v = demoView();  // BUSY, no stuck
   v.stuck_s = 74;
   pages::overview(g, v);
   dump = g.dump();
+  TEST_ASSERT_TRUE_MESSAGE(dump.find("REQUEST STUCK") == std::string::npos, dump.c_str());
   TEST_ASSERT_TRUE_MESSAGE(dump.find("no tok") == std::string::npos, dump.c_str());
 }
 
