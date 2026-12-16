@@ -34,6 +34,7 @@
 #include "net/poller.h"
 #include "net/wifi.h"
 #include "ui/agents.h"
+#include "ui/ask.h"
 #include "ui/keys.h"
 #include "ui/models.h"
 #include "ui/ota_ui.h"
@@ -95,7 +96,9 @@ void saveIfSettled(uint32_t now) {
   const pages::Page dash = page == pages::Page::SETTINGS ? back_to : page;
   const uint8_t p = auto_jumped ? saved_page
                     : dash == pages::Page::GRAPHS ? 1
-                    : dash == pages::Page::AGENTS || dash == pages::Page::KEYS || dash == pages::Page::MODELS ? 2
+                    : dash == pages::Page::AGENTS || dash == pages::Page::KEYS || dash == pages::Page::MODELS ||
+                              dash == pages::Page::ASK ? 2
+                    : dash == pages::Page::HEALTH ? 3
                     : 0;
   if (server != saved_server) {
     prefs.putUChar("server", (uint8_t)server);
@@ -198,6 +201,8 @@ void modelsRefresh() {
   models_view.page = modelsPage(models_page, models_view.n, 0);
   if (models_view.n > 0) models_page = models_view.page;  // clamp so a later growth does not jump pages
 }
+AskView ask_view;      // the quick prompts page, as last drawn
+KeysArm ask_arm;       // a two-tap prompt (one that copies its answer) waiting for its second tap
 int agents_frame = 0;  // creature animation step, bumped once a second by loop()
 uint8_t agents_filter = AGENTS_ALL;  // grid filter and page offset: what the poll asks for
 int agents_offset = 0;
@@ -259,6 +264,15 @@ void redraw() {
     if (keys_view.prompt) keysArmStatus(keys_view, keys_arm, keys_view.status, sizeof keys_view.status);
     else keys_arm = {};  // expired: or it would read as armed again when millis() wraps
     pages::keys(grid, keys_view, clock);
+  } else if (page == pages::Page::ASK) {
+    char clock[sizeof view.clock];
+    net::clock(clock, sizeof clock);
+    agents::askSnapshot(ask_view);
+    keysExpireResult(ask_view.list, millis());
+    ask_view.list.prompt = keysArmLive(ask_view.list, ask_arm, millis());
+    if (ask_view.list.prompt) keysArmStatus(ask_view.list, ask_arm, ask_view.list.status, sizeof ask_view.list.status);
+    else ask_arm = {};  // expired: or it would read as armed again when millis() wraps
+    pages::ask(grid, ask_view, clock);
   } else if (page == pages::Page::MODELS) {
     char clock[sizeof view.clock];
     net::clock(clock, sizeof clock);
@@ -399,9 +413,11 @@ void openSettings() {
   agents_presets_open = false;
   keys_arm = {};
   models_arm = {};
+  ask_arm = {};
   agents::setActive(false);
   agents::setKeys(false);
   agents::setModels(false);
+  agents::setAsk(false);
   page = pages::Page::SETTINGS;
   list_page = theme_index / pages::THEMES_PER_PAGE;
   redraw();
@@ -460,6 +476,7 @@ void onSettingsTap(int x, int y) {
       agents::setActive(page == pages::Page::AGENTS);
       agents::setKeys(page == pages::Page::KEYS);
       agents::setModels(page == pages::Page::MODELS);
+      agents::setAsk(page == pages::Page::ASK);
       return redraw();
     case pages::SettingsHit::NONE: return;
   }
@@ -467,6 +484,7 @@ void onSettingsTap(int x, int y) {
 
 void showServer(int index) {
   server = (index + kServerCount) % kServerCount;
+  if (page == pages::Page::HEALTH && !hasHealth(kServers[server])) page = pages::Page::OVERVIEW;
   poller::setActive(server);
   markChanged();
   LOGF("server -> %d (%s)\n", server, kServers[server].host);
@@ -526,7 +544,7 @@ void onTap(int x, int y, uint32_t press_ms) {
     if (h.kind != AgentsHit::NAV) return redraw();
     agentsQuery(agents_filter, 0);  // leaving the page: back to the first
     agents_presets_open = false;
-    page = pages::Page::KEYS;  // agents -> keys -> models -> overview
+    page = pages::Page::KEYS;  // agents -> keys -> ask -> models -> overview
     auto_jumped = false;
     agents::setActive(false);
     agents::setKeys(true);
@@ -538,10 +556,9 @@ void onTap(int x, int y, uint32_t press_ms) {
     const KeysHit h = keysHit(x, y, keys_view);
     if (h.kind == KeysHit::NAV) {
       keys_arm = {};
-      page = pages::Page::MODELS;
-      models_page = 0;
+      page = pages::Page::ASK;  // agents -> keys -> ask -> models -> overview
       agents::setKeys(false);
-      agents::setModels(true);
+      agents::setAsk(true);
       markChanged();
       return redraw();
     }
@@ -553,6 +570,36 @@ void onTap(int x, int y, uint32_t press_ms) {
     const AgentsTap tap = keysConfirm(keys_view, h, millis(), keys_arm);  // every tap: others disarm
     if (h.kind == KeysHit::KEY) LOGF("  -> key %d %s%s\n", h.index + 1, keys_view.label[h.index], tap == AgentsTap::SEND ? "" : " (armed)");
     if (tap == AgentsTap::SEND) agents::keyTap(keys_view.id, h.index + 1);
+    return redraw();
+  }
+  if (page == pages::Page::ASK) {
+    agents::askSnapshot(ask_view);  // the page and id as they are now, not as last drawn
+    const AskHit h = askHit(x, y, ask_view);
+    if (h.kind == AskHit::NAV) {
+      ask_arm = {};
+      page = pages::Page::MODELS;  // agents -> keys -> ask -> models -> overview
+      agents::setAsk(false);
+      agents::setModels(true);
+      markChanged();
+      return redraw();
+    }
+    if (h.kind == AskHit::BACK) {
+      ask_arm = {};
+      agents::askBack();
+      return redraw();
+    }
+    if (h.kind == AskHit::PAGE) {
+      agents::askPage(h.index);
+      return redraw();
+    }
+    const KeysHit kh = {h.kind == AskHit::KEY ? KeysHit::KEY : KeysHit::NONE, h.index};
+    if (kh.kind == KeysHit::KEY && keysTapGuard(millis(), ask_view.list.changed_ms)) {
+      ask_arm = {};
+      return;
+    }
+    const AgentsTap tap = keysConfirm(ask_view.list, kh, millis(), ask_arm);  // every tap: others disarm
+    if (kh.kind == KeysHit::KEY) LOGF("  -> ask %d %s%s\n", h.index + 1, ask_view.list.label[h.index], tap == AgentsTap::SEND ? "" : " (armed)");
+    if (tap == AgentsTap::SEND) agents::askTap(ask_view.list.id, h.index + 1, ask_view.list.label[h.index]);
     return redraw();
   }
   if (page == pages::Page::MODELS) {
@@ -580,8 +627,13 @@ void onTap(int x, int y, uint32_t press_ms) {
   }
   if (kServerCount > 1 && x < SCREEN_W / 3) return showServer(server - 1);
   if (kServerCount > 1 && x >= SCREEN_W * 2 / 3) return showServer(server + 1);
-  page = page == pages::Page::OVERVIEW ? pages::Page::GRAPHS
-         : agents::enabled() ? pages::Page::AGENTS : pages::Page::OVERVIEW;  // graphs -> agents -> overview
+  if (page == pages::Page::OVERVIEW) page = pages::Page::GRAPHS;
+  else if (page == pages::Page::GRAPHS)
+    page = hasHealth(kServers[server]) ? pages::Page::HEALTH
+                                       : agents::enabled() ? pages::Page::AGENTS : pages::Page::OVERVIEW;
+  else if (page == pages::Page::HEALTH)
+    page = agents::enabled() ? pages::Page::AGENTS : pages::Page::OVERVIEW;
+  else page = pages::Page::OVERVIEW;
   agents::setActive(page == pages::Page::AGENTS);
   auto_jumped = false;
   markChanged();
@@ -600,8 +652,10 @@ void onAgentsAlert(uint32_t now) {
     agentsQuery(AGENTS_ALL, 0);  // where the agent that needs the user is visible
     keys_arm = {};
     models_arm = {};
+    ask_arm = {};
     agents::setKeys(false);
     agents::setModels(false);
+    agents::setAsk(false);
     agents::setActive(true);
     redraw();
     jump_ms = millis();
@@ -719,11 +773,15 @@ void setup() {
   saved_poll_ms = constrain(raw_poll, kPollMsMin, kPollMsMax);
   saved_bright_pct = constrain(raw_bright, kBrightnessMin, kBrightnessMax);
   brightness_pct = saved_bright_pct;
-  saved_page = prefs.getUChar("page", 0);
-  if (saved_page > 2 || (saved_page == 2 && !agents::enabled())) saved_page = 0;
-  page = saved_page == 2 ? pages::Page::AGENTS : saved_page ? pages::Page::GRAPHS : pages::Page::OVERVIEW;
   saved_server = prefs.getUChar("server", 0);
   server = saved_server % kServerCount;
+  saved_page = prefs.getUChar("page", 0);
+  if (saved_page > 3 || (saved_page == 2 && !agents::enabled()) ||
+      (saved_page == 3 && !hasHealth(kServers[server])))
+    saved_page = 0;
+  page = saved_page == 3 ? pages::Page::HEALTH
+         : saved_page == 2 ? pages::Page::AGENTS
+         : saved_page ? pages::Page::GRAPHS : pages::Page::OVERVIEW;
 
   // Wi-Fi before the display: its start-up reads and writes flash (PHY
   // calibration, saved config), and a long flash operation while the RGB
@@ -742,7 +800,7 @@ void setup() {
   screen::begin(gfx);
   logMemory("after panel");
 
-  poller::begin(kServers, kServerCount, server, saved_poll_ms, CONNECT_MS, READ_MS);
+  poller::begin(kServers, kServerCount, server, saved_poll_ms, CONNECT_MS, READ_MS, STUCK_AFTER_S);
   agents::begin(CONNECT_MS, READ_MS);
   agents::setActive(page == pages::Page::AGENTS);
 
@@ -799,7 +857,8 @@ void loop() {
     last_rotate = now;
     showServer(server + 1);
   }
-  const bool bridge_page = page == pages::Page::AGENTS || page == pages::Page::KEYS || page == pages::Page::MODELS;
+  const bool bridge_page = page == pages::Page::AGENTS || page == pages::Page::KEYS || page == pages::Page::MODELS ||
+                          page == pages::Page::ASK;
   const uint32_t gen = bridge_page ? agents::generation() : poller::generation(server);
   // The creatures step on their own second, which a poll's redraw does not restart.
   const bool step = page == pages::Page::AGENTS && now - last_frame >= 1000;

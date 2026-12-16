@@ -12,10 +12,10 @@ namespace {
 // generation_tokens_total only counts finished requests, so use the
 // running-included completion counter where the build has one, else add the
 // live streams' gauge (SPEC.md §5, open question 1).
-float genLive(const Sample& s, Engine e) {
+double genLive(const Sample& s, Engine e) {
   if (e == Engine::TENSORFOLD) {
     if (s.has(F_GEN_LIVE)) return s.get(F_GEN_LIVE);
-    float running = s.has(F_GEN_RUNNING) ? s.get(F_GEN_RUNNING) : 0.0f;
+    double running = s.has(F_GEN_RUNNING) ? s.get(F_GEN_RUNNING) : 0.0;
     return s.get(F_GEN_TOKENS) + running;
   }
   return s.get(F_GEN_TOKENS);
@@ -50,6 +50,14 @@ float prefillTokens(const Sample& s, Engine e) {
   return reqPrompt(s);
 }
 float reqGen(const Sample& s) { return s.has(F_REQ_GEN) ? s.get(F_REQ_GEN) : s.get(F_GEN_TOKENS); }
+
+// Finished request count: e2e histogram count is exported by both vLLM and
+// TensorFold; fall back to request_success_total / tensorfold_health:requests_total.
+float finishedReqs(const Sample& s) {
+  if (s.has(F_E2E_COUNT)) return s.get(F_E2E_COUNT);
+  if (s.has(F_REQ_FINISHED)) return s.get(F_REQ_FINISHED);
+  return NAN;
+}
 
 bool wentDown(const Sample& cur, const Sample& prev, Field f) {
   return cur.has(f) && prev.has(f) && cur.get(f) < prev.get(f);
@@ -114,7 +122,8 @@ void Deriver::pushRings(float tg, float pp, float kv) {
   ring_head_ = (ring_head_ + 1) % RING_LEN;
 }
 
-bool Deriver::onSample(const Sample& s, const Identity& id, const ServerInfo& info) {
+bool Deriver::onSample(const Sample& s, const Identity& id, const ServerInfo& info, int32_t local_day) {
+  const bool was_resuming = resuming_;
   id_ = id;
   info_ = info;
   ever_ok_ = true;
@@ -128,7 +137,8 @@ bool Deriver::onSample(const Sample& s, const Identity& id, const ServerInfo& in
   has_resume_ref_ = false;
   if (prev) {
     restart = wentDown(s, *prev, F_PROMPT_TOKENS) || wentDown(s, *prev, F_GEN_TOKENS) ||
-              wentDown(s, *prev, F_TTFT_COUNT) || wentDown(s, *prev, F_E2E_COUNT);
+              wentDown(s, *prev, F_GEN_LIVE) || wentDown(s, *prev, F_TTFT_COUNT) ||
+              wentDown(s, *prev, F_E2E_COUNT) || wentDown(s, *prev, F_REQ_FINISHED);
   }
   if (restart) {  // new baseline: rates restart from scratch, gap in the rings
     n_ = 0;
@@ -137,12 +147,82 @@ bool Deriver::onSample(const Sample& s, const Identity& id, const ServerInfo& in
     tg_busy_polls_ = 0;
     restarted_ = true;
     restart_ms_ = s.t_ms;
+    tracking_progress_ = false;
+    last_gen_progress_ = NAN;
+    last_tg_live_ = NAN;
+    last_running_ = NAN;
+    stuck_tracking_ = false;
     for (int i = 0; i < SAMPLE_STREAMS; i++) was_active_[i] = lingering_[i] = false;
+  }
+
+  // Local calendar day rollover for "today" throughput totals (NTP clock).
+  bool crossed_day = false;
+  if (local_day >= 0) {
+    if (last_day_ < 0) {
+      last_day_ = local_day;
+    } else if (local_day != last_day_) {
+      tokens_today_ = 0;
+      reqs_today_ = 0;
+      last_day_ = local_day;
+      crossed_day = true;
+    }
+  }
+
+  // Accumulate generated tokens and finished requests via monotonic high-water
+  // marks so server restarts don't wipe or spike totals and gauge jitter can't
+  // double-count.
+  if (id.engine != Engine::UNKNOWN) {
+    const double cur_gen = genLive(s, id.engine);
+    if (!isnan(cur_gen)) {
+      if (!has_tok_total_) {
+        has_tok_total_ = true;
+        last_gen_mark_ = cur_gen;
+      } else if (restart) {
+        last_gen_mark_ = cur_gen;
+      } else if (cur_gen > last_gen_mark_) {
+        const double d = cur_gen - last_gen_mark_;
+        tokens_boot_ += d;
+        if (!(crossed_day && was_resuming)) tokens_today_ += d;
+        last_gen_mark_ = cur_gen;
+      }
+    }
+    const double cur_req = finishedReqs(s);
+    if (!isnan(cur_req)) {
+      if (!has_req_total_) {
+        has_req_total_ = true;
+        last_req_mark_ = cur_req;
+      } else if (restart) {
+        last_req_mark_ = cur_req;
+      } else if (cur_req > last_req_mark_) {
+        const double d = cur_req - last_req_mark_;
+        reqs_boot_ += d;
+        if (!(crossed_day && was_resuming)) reqs_today_ += d;
+        last_req_mark_ = cur_req;
+      }
+    }
   }
 
   win_[head_] = s;
   head_ = (head_ + 1) % WINDOW;
   if (n_ < WINDOW) n_++;
+
+  // Track token progress while requests are running for stuck detection.
+  // Never uses GPU utilization; requires an exported generated-token counter.
+  const double cur_gen_live = genLive(s, id.engine);
+  const float running_now = s.get(F_RUNNING);
+  if (id.engine != Engine::UNKNOWN && !isnan(running_now) && running_now > 0 && !isnan(cur_gen_live)) {
+    if (!tracking_progress_) {
+      tracking_progress_ = true;
+      last_gen_progress_ = cur_gen_live;
+      last_progress_ms_ = s.t_ms;
+    } else if (cur_gen_live > last_gen_progress_) {
+      last_gen_progress_ = cur_gen_live;
+      last_progress_ms_ = s.t_ms;
+    }
+  } else {
+    tracking_progress_ = false;
+    last_gen_progress_ = NAN;
+  }
 
   float tg = NAN, pp = NAN;
   const bool per_request = id.engine != Engine::UNKNOWN;
@@ -168,6 +248,9 @@ bool Deriver::onSample(const Sample& s, const Identity& id, const ServerInfo& in
   const bool prefilling = per_request && s.get(F_RUNNING) > 0 && tg == 0 && kvPct(s) > 0;
   if (prefilling && !prefilling_) prefill_since_ms_ = s.t_ms;
   prefilling_ = prefilling;
+  last_tg_live_ = tg;
+  last_running_ = s.get(F_RUNNING);
+  updateStuck(s.t_ms);
   pushRings(tg, pp, kvPct(s));
 
   // Streams: remember each slot's last active row; when its request ends,
@@ -201,6 +284,11 @@ void Deriver::onResume() {
   n_ = 0;
   if (rings_init_) pushRings(NAN, NAN, NAN);
   prefilling_ = false;
+  tracking_progress_ = false;
+  last_gen_progress_ = NAN;
+  last_tg_live_ = NAN;
+  last_running_ = NAN;
+  stuck_tracking_ = false;
   for (int i = 0; i < SAMPLE_STREAMS; i++) was_active_[i] = lingering_[i] = false;
   resuming_ = true;
 }
@@ -209,13 +297,57 @@ void Deriver::onFailure(uint32_t t_ms, const char* reason) {
   (void)t_ms;
   resuming_ = false;
   failures_++;
+  stuck_tracking_ = false;
   strncpy(reason_, reason ? reason : "error", sizeof reason_ - 1);
   reason_[sizeof reason_ - 1] = '\0';
   pushRings(NAN, NAN, NAN);
 }
 
+void Deriver::setHealthConfig(bool enabled, const HealthThresholds& thresh) {
+  health_enabled_ = enabled;
+  health_thresh_ = thresh;
+  if (!enabled) stuck_tracking_ = false;
+}
+
+void Deriver::onHealthSample(const HealthSample& hs) {
+  health_sample_ = hs;
+  health_ever_ok_ = true;
+  health_last_ok_ms_ = hs.t_ms;
+  health_failures_ = 0;
+  health_error_[0] = '\0';
+  updateStuck(hs.t_ms);
+}
+
+void Deriver::onHealthFailure(uint32_t t_ms, const char* reason) {
+  (void)t_ms;
+  health_failures_++;
+  strncpy(health_error_, reason ? reason : "error", sizeof health_error_ - 1);
+  health_error_[sizeof health_error_ - 1] = '\0';
+  if (health_failures_ >= 3) stuck_tracking_ = false;
+}
+
+void Deriver::updateStuck(uint32_t now_ms) {
+  // Hung engine signal on DGX Spark: high GPU utilization (~95%) while GPU die
+  // power drops to idle-like levels (16–27 W) and running requests produce 0 tok/s.
+  const bool match =
+      health_enabled_ && health_ever_ok_ && health_failures_ < 3 && health_thresh_.stuck_s > 0 &&
+      failures_ == 0 && !resuming_ && n_ >= 2 &&
+      !isnan(last_running_) && last_running_ > 0.0f &&
+      !isnan(last_tg_live_) && last_tg_live_ == 0.0f &&
+      !isnan(health_sample_.gpu_util_pct) && health_sample_.gpu_util_pct >= health_thresh_.stuck_util_pct &&
+      !isnan(health_sample_.gpu_power_w) && health_sample_.gpu_power_w <= health_thresh_.stuck_power_w;
+  if (match) {
+    if (!stuck_tracking_) {
+      stuck_tracking_ = true;
+      stuck_since_ms_ = now_ms;
+    }
+  } else {
+    stuck_tracking_ = false;
+  }
+}
+
 void Deriver::fill(View& out, uint32_t now_ms, uint32_t poll_ms, WifiLink link,
-                   uint32_t retry_ms) const {
+                   uint32_t retry_ms, int32_t local_day) const {
   // Start from a fresh View so nothing from the previous poll lingers; the
   // header belongs to the caller.
   View v;
@@ -306,6 +438,28 @@ void Deriver::fill(View& out, uint32_t now_ms, uint32_t poll_ms, WifiLink link,
                           ? cur.get(F_CACHED_TOKENS) / prompt * 100.0f : NAN;
   }
 
+  // Throughput totals (today + since boot), preserved across server switches
+  // and server restarts; "today" is populated only once NTP has set the clock.
+  const bool clock_ok = (local_day >= 0) || (last_day_ >= 0);
+  const bool day_changed = (local_day >= 0 && last_day_ >= 0 && local_day != last_day_);
+  v.has_today = clock_ok;
+  if (id_.engine != Engine::UNKNOWN) {
+    if (has_tok_total_) {
+      v.tokens_boot = (float)tokens_boot_;
+      v.tokens_today = clock_ok ? (day_changed ? 0.0f : (float)tokens_today_) : NAN;
+    }
+    if (has_req_total_) {
+      v.reqs_boot = (float)reqs_boot_;
+      v.reqs_today = clock_ok ? (day_changed ? 0.0f : (float)reqs_today_) : NAN;
+    }
+  }
+
+  // Stuck condition: requests running with zero token progress for STUCK_AFTER_S
+  // across at least two samples (never from GPU utilization).
+  const bool stuck = n_ >= 2 && tracking_progress_ && stuck_after_s_ > 0 && !info_.warming &&
+                     !isnan(v.running) && v.running > 0 && !(v.tg_live > 0) &&
+                     (uint32_t)(now_ms - last_progress_ms_) >= stuck_after_s_ * 1000u;
+
   // State and footer (SPEC.md §8)
   const float ago = (now_ms - last_ok_ms_) / 1000.0f;
   const unsigned retry_s = (retry_ms + 999) / 1000;
@@ -339,8 +493,107 @@ void Deriver::fill(View& out, uint32_t now_ms, uint32_t poll_ms, WifiLink link,
     snprintf(v.status, sizeof v.status, "restarted %us ago", (unsigned)((now_ms - restart_ms_) / 1000));
   } else {
     const bool busy = v.running > 0 || v.waiting > 0;
-    v.state = info_.warming ? ServerState::WARMING : busy ? ServerState::BUSY : ServerState::IDLE;
+    v.state = info_.warming ? ServerState::WARMING
+              : stuck       ? ServerState::STUCK
+              : busy        ? ServerState::BUSY
+                            : ServerState::IDLE;
     snprintf(v.status, sizeof v.status, "poll %us%sok %.1fs ago", (unsigned)(poll_ms / 1000), dot, ago);
+  }
+
+  // Prominent live activity state (SPEC.md §5, §7.1): only populated when the
+  // server is reachable and identified as an engine.
+  if (v.state == ServerState::IDLE || v.state == ServerState::BUSY ||
+      v.state == ServerState::WARMING || v.state == ServerState::STUCK ||
+      v.state == ServerState::RESTART) {
+    if (isnan(v.running)) {
+      v.activity = (!isnan(v.waiting) && v.waiting > 0) ? Activity::QUEUED : Activity::NO_DATA;
+    } else if (v.running > 0) {
+      if (stuck && v.state != ServerState::RESTART) {
+        v.activity = Activity::STUCK;
+        v.stuck_s = (uint32_t)(now_ms - last_progress_ms_) / 1000.0f;
+        v.prefilling_s = NAN;
+      } else if (!isnan(v.tg_live) && v.tg_live > 0) {
+        v.activity = Activity::GENERATING;
+      } else {
+        bool any_dec = false;
+        for (int i = 0; i < v.n_streams; i++)
+          if (v.streams[i].state == StreamState::DECODING) any_dec = true;
+        v.activity = (isnan(v.tg_live) && any_dec) ? Activity::GENERATING : Activity::PREFILLING;
+      }
+    } else if (!isnan(v.waiting) && v.waiting > 0) {
+      v.activity = Activity::QUEUED;
+    } else {
+      v.activity = Activity::IDLE;
+    }
+  }
+
+  // Optional GPU & machine health (from nv-monitor /metrics)
+  v.health.enabled = health_enabled_;
+  v.health.thresh = health_thresh_;
+  if (health_enabled_) {
+    const uint32_t stale_ms = poll_ms * 3 > 10000u ? poll_ms * 3 : 10000u;
+    // now_ms is read before the lock, so the poller may have stored a slightly
+    // later time: a negative age counts as 0, not as ~49 days.
+    const int32_t age_ms = (int32_t)(now_ms - health_last_ok_ms_) > 0 ? (int32_t)(now_ms - health_last_ok_ms_) : 0;
+    const bool fresh = health_ever_ok_ && health_failures_ < 3 && (uint32_t)age_ms <= stale_ms;
+    v.health.ok = fresh;
+    v.health.stale = health_ever_ok_ && !fresh;
+    if (!fresh && health_error_[0]) {
+      strncpy(v.health.error, health_error_, sizeof v.health.error - 1);
+      v.health.error[sizeof v.health.error - 1] = '\0';
+    }
+    if (health_ever_ok_) {
+      const HealthSample& hs = health_sample_;
+      snprintf(v.health.gpu_name, sizeof v.health.gpu_name, "%s", hs.gpu_name);
+      v.health.gpu_temp_c = hs.gpu_temp_c;
+      v.health.gpu_power_w = hs.gpu_power_w;
+      v.health.gpu_util_pct = hs.gpu_util_pct;
+      v.health.gpu_clock_mhz = hs.gpu_clock_mhz;
+      v.health.gpu_mem_used_b = hs.gpu_mem_used_b;
+      v.health.gpu_mem_total_b = hs.gpu_mem_total_b;
+      if (!isnan(hs.gpu_mem_used_b) && !isnan(hs.gpu_mem_total_b) && hs.gpu_mem_total_b > 0.0f)
+        v.health.gpu_mem_pct = hs.gpu_mem_used_b / hs.gpu_mem_total_b * 100.0f;
+      v.health.gpu_fan_pct = hs.gpu_fan_pct;
+      v.health.gpu_temp_peak_30m = hs.gpu_temp_peak_30m;
+      v.health.gpu_power_peak_30m = hs.gpu_power_peak_30m;
+      v.health.has_throttle = hs.has_throttle;
+      v.health.throttle_mask = hs.gpu_throttle_mask;
+
+      v.health.zone_temp_c = hs.cpu_temp_c;
+      v.health.zone_temp_peak_30m = hs.cpu_temp_peak_30m;
+      v.health.nic_temp_c = hs.nic_temp_c;
+
+      v.health.cpu_util_pct = hs.cpu_util_pct;
+      v.health.cpu_freq_mhz = hs.cpu_freq_mhz;
+      v.health.load_1m = hs.load_1m;
+
+      v.health.mem_used_b = hs.mem_used_b;
+      v.health.mem_total_b = hs.mem_total_b;
+      if (!isnan(hs.mem_used_b) && !isnan(hs.mem_total_b) && hs.mem_total_b > 0.0f)
+        v.health.mem_pct = hs.mem_used_b / hs.mem_total_b * 100.0f;
+      v.health.mem_bufcache_b = hs.mem_bufcache_b;
+      v.health.swap_used_b = hs.swap_used_b;
+      v.health.swap_total_b = hs.swap_total_b;
+
+      v.health.disk_used_b = hs.disk_used_b;
+      v.health.disk_total_b = hs.disk_total_b;
+      if (!isnan(hs.disk_used_b) && !isnan(hs.disk_total_b) && hs.disk_total_b > 0.0f)
+        v.health.disk_pct = hs.disk_used_b / hs.disk_total_b * 100.0f;
+
+      v.health.uptime_s = hs.uptime_s;
+      v.health.age_s = age_ms / 1000.0f;
+
+      const bool has_gpu = hs.gpu_count > 0 || !isnan(hs.gpu_temp_c) || !isnan(hs.gpu_util_pct);
+      v.health.unified_mem = has_gpu && isnan(hs.gpu_mem_total_b) && !isnan(hs.mem_total_b);
+
+      if (fresh && stuck_tracking_ && health_thresh_.stuck_s > 0 && (int32_t)(now_ms - stuck_since_ms_) >= 0) {
+        const uint32_t held_ms = now_ms - stuck_since_ms_;
+        if (held_ms >= (uint32_t)health_thresh_.stuck_s * 1000u) {
+          v.health.stuck_hint = true;
+          v.health.stuck_s = held_ms / 1000.0f;
+        }
+      }
+    }
   }
   out = v;
 }

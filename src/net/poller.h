@@ -14,7 +14,7 @@
 namespace poller {
 
 void begin(const ServerCfg* servers, int count, int active, uint32_t poll_ms, uint32_t connect_ms,
-           uint32_t read_ms);
+           uint32_t read_ms, uint32_t stuck_after_s = STUCK_AFTER_S);
 
 int count();
 

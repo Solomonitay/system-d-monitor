@@ -3,6 +3,7 @@
 #pragma once
 #include <stdint.h>
 
+#include "health_prom.h"
 #include "sample.h"
 #include "server_info.h"
 #include "ui/view.h"
@@ -14,13 +15,18 @@ class Deriver {
  public:
   static constexpr int WINDOW = 15;               // samples (~30 s at 2 s)
   static constexpr uint32_t RESTART_SHOW_MS = 30000;
+  static constexpr uint32_t DEFAULT_STUCK_AFTER_S = 60;
   // A finished stream keeps its last active row, marked done, this long
   // (user request: rows vanished too quickly to read).
   static constexpr uint32_t STREAM_LINGER_MS = 10000;
 
+  explicit Deriver(uint32_t stuck_after_s = DEFAULT_STUCK_AFTER_S) : stuck_after_s_(stuck_after_s) {}
+  void setStuckAfterS(uint32_t s) { stuck_after_s_ = s; }
+
   // A successful /metrics poll. Returns true if it detected an engine
   // restart (a counter went down), so the caller can re-fetch info.
-  bool onSample(const Sample& s, const Identity& id, const ServerInfo& info);
+  // local_day: local calendar date as YYYYMMDD from NTP, or -1 if clock unset.
+  bool onSample(const Sample& s, const Identity& id, const ServerInfo& info, int32_t local_day = -1);
 
   // A failed poll: pushes a gap into the rings and counts towards DOWN.
   void onFailure(uint32_t t_ms, const char* reason);
@@ -34,11 +40,20 @@ class Deriver {
 
   // Fills everything except the header (clock, IP, Wi-Fi bars), which the
   // caller owns. retry_ms: time until the next attempt while failing.
-  void fill(View& v, uint32_t now_ms, uint32_t poll_ms, WifiLink link, uint32_t retry_ms) const;
+  // local_day: local calendar date as YYYYMMDD from NTP, or -1 if clock unset.
+  void fill(View& v, uint32_t now_ms, uint32_t poll_ms, WifiLink link, uint32_t retry_ms,
+            int32_t local_day = -1) const;
 
   int consecutiveFailures() const { return failures_; }
 
+  // Optional per-server GPU & machine health (from nv-monitor /metrics).
+  void setHealthConfig(bool enabled, const HealthThresholds& thresh);
+  void onHealthSample(const HealthSample& hs);
+  void onHealthFailure(uint32_t t_ms, const char* reason);
+  int healthConsecutiveFailures() const { return health_failures_; }
+
  private:
+  void updateStuck(uint32_t now_ms);
   const Sample& at(int i) const;  // 0 = oldest in window
   void pushRings(float tg, float pp, float kv);
   // Stream rows from the latest poll (and the one before, for TG), in slot
@@ -79,4 +94,34 @@ class Deriver {
   float last_pp_eng_ = NAN;
   bool prefilling_ = false;
   uint32_t prefill_since_ms_ = 0;
+
+  // Stuck detection (token progress while running > 0; never GPU utilization).
+  uint32_t stuck_after_s_ = DEFAULT_STUCK_AFTER_S;
+  bool tracking_progress_ = false;
+  double last_gen_progress_ = NAN;
+  uint32_t last_progress_ms_ = 0;
+
+  // Cumulative work totals observed since monitor boot and since local midnight.
+  int32_t last_day_ = -1;
+  bool has_tok_total_ = false;
+  bool has_req_total_ = false;
+  double last_gen_mark_ = 0;
+  double last_req_mark_ = 0;
+  double tokens_boot_ = 0;
+  double tokens_today_ = 0;
+  double reqs_boot_ = 0;
+  double reqs_today_ = 0;
+
+  // Optional GPU & machine health (nv-monitor) + stuck-inference tracking
+  bool health_enabled_ = false;
+  HealthThresholds health_thresh_;
+  bool health_ever_ok_ = false;
+  uint32_t health_last_ok_ms_ = 0;
+  int health_failures_ = 0;
+  char health_error_[32] = "";
+  HealthSample health_sample_;
+  float last_tg_live_ = NAN;
+  float last_running_ = NAN;
+  bool stuck_tracking_ = false;
+  uint32_t stuck_since_ms_ = 0;
 };

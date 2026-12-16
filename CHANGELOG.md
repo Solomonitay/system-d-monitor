@@ -1,7 +1,11 @@
 # Changelog
 
-**Unreleased (local additions) - 2026-12-13**
+**Unreleased**
 
+- Optional per-server GPU & machine health monitoring via [`nv-monitor`](https://github.com/wentbackward/nv-monitor) Prometheus `/metrics` (`health_host`, `health_port`, optional Bearer `health_token` in `SERVERS`; empty = off, shows nothing)
+- Dedicated **Health** page (`Overview → Graphs → Health`) with 2× hero GPU temperature (°C) and GPU die power (`GPU W`), GPU utilization bar, hottest thermal zone (`Zone`, catching CPU hotspots on DGX Spark), ConnectX NIC temp, discrete VRAM or GB10 unified RAM, CPU, disk, optional throttle flag, and low-power + high-util + 0 tok/s `STUCK?` hint
+- Compact GPU health status notch on Overview's Throughput border when health is enabled, with configurable warning/critical thresholds (`HEALTH_*` in `config.h`)
+- Optional Bearer token header support in `http::get()` and `°` degree glyph in Terminus font
 - **MODELS page** (after `KEYS` in the page cycle): shows the DGX Spark's serving/switching status banner, an active-agents strip (working/blocked/waiting agents with honest `no data` when unreachable), loaded/working counts in the divider, 4 readable model cards per page with distinct status pills (`serving`/`loaded` green, `loading`/`switching` and `CF` force-load orange, `C` load value, display-only dim), full-card highlight while armed for two-tap load/unload, and `N need you` reminder in the footer
 - **AGENTS page readability pass:** bold red `!` badge on risky blocked tiles, calmer `LABEL` names on `DONE` tiles so active agents stand out, centred empty-filter messages, bold confirmation prompts on grid and detail, clipped detail header (no overlap with long names/ages), higher-contrast `LABEL` usage line, and honest `no data` on empty detail bodies
 - **Polling & reliability fixes:** immediate fetch on entering `MODELS`, `KEYS`, or `AGENTS` and on waking from sleep (`agentsNextPoll`), unfiltered background `/agents?o=0&f=all` polling off `AGENTS` so `MODELS` always sees active agents, armed states cleared on display sleep, and `models_page` clamped when the model list shrinks
@@ -9,6 +13,10 @@
 - Clock sync every hour by default (`NTP_SYNC_H 1`, was 12)
 - When the agents bridge refuses a request as "clock off", the screen asks for an NTP sync at once (at most once a minute, still sent in the gap after a poll) and shows how far its clock is from the bridge's (`bridge: clock off +42s`)
 - If that NTP query gets no answer, the clock is set from the bridge's own time, taken only from a reply whose MAC verifies
+- Prominent 2× live activity state (`IDLE`, `GENERATING`, `PREFILLING`, `QUEUED`, `STUCK`) alongside live tok/s, running/waiting counts, and the 120 s speed trend on the overview
+- Stuck detection from token progress (`STUCK_AFTER_S` in `config.h`, default 60 s, `0` = off; shown in the theme warning colour and orange `STUCK` in the header, with an optional `View::gpu_power_w` hook for future GPU power telemetry)
+- Cumulative work throughput totals (tokens generated and requests finished) for **Today** (reset at local midnight via NTP) and **Since boot** (promoting **Since boot** when the clock is not set)
+- Overview readability pass: 2× hero state, live speed, and throughput totals; wider KV bar; uncramped `Engine` section; session `boot` avg and `peak` moved to the `TG live` graph
 
 **v0.1.8 - 2026-11-15**
 

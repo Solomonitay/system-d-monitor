@@ -12,6 +12,7 @@
 
 #include "http_get.h"
 #include "metrics/derive.h"
+#include "metrics/health_prom.h"
 #include "metrics/prom.h"
 #include "metrics/server_info.h"
 #include "wifi.h"
@@ -21,6 +22,7 @@ namespace poller {
 namespace {
 
 constexpr uint32_t INFO_EVERY_MS = 30000;
+constexpr uint32_t HEALTH_BACKOFF_MS = 10000;  // retry cap when health endpoint is down
 constexpr uint32_t BACKOFF_MS[] = {2000, 4000, 9000};  // SPEC.md §8; capped at 9 s (user, 2026-11-08)
 constexpr int BACKOFF_N = sizeof BACKOFF_MS / sizeof BACKOFF_MS[0];
 
@@ -47,6 +49,25 @@ void toBuffer(const char* d, size_t n, void* ctx) {
   b->len += n;
 }
 void toParser(const char* d, size_t n, void* ctx) { ((PromParser*)ctx)->feed(d, n); }
+void toHealthParser(const char* d, size_t n, void* ctx) { ((HealthPromParser*)ctx)->feed(d, n); }
+
+HealthThresholds configuredThresholds() {
+  HealthThresholds t;
+  t.temp_warn_c = (float)HEALTH_TEMP_WARN_C;
+  t.temp_crit_c = (float)HEALTH_TEMP_CRIT_C;
+  t.power_warn_w = (float)HEALTH_POWER_WARN_W;
+  t.power_crit_w = (float)HEALTH_POWER_CRIT_W;
+  t.mem_warn_pct = (float)HEALTH_MEM_WARN_PCT;
+  t.mem_crit_pct = (float)HEALTH_MEM_CRIT_PCT;
+  t.cpu_warn_pct = (float)HEALTH_CPU_WARN_PCT;
+  t.cpu_crit_pct = (float)HEALTH_CPU_CRIT_PCT;
+  t.disk_warn_pct = (float)HEALTH_DISK_WARN_PCT;
+  t.disk_crit_pct = (float)HEALTH_DISK_CRIT_PCT;
+  t.stuck_util_pct = (float)HEALTH_STUCK_UTIL_PCT;
+  t.stuck_power_w = (float)HEALTH_STUCK_POWER_W;
+  t.stuck_s = (uint16_t)HEALTH_STUCK_S;
+  return t;
+}
 
 // Everything for one server. Allocated once at start-up.
 struct Slot {
@@ -114,12 +135,14 @@ bool fetchJson(Slot& s, const char* path, bool (*parse)(const char*, size_t, Ser
 void logValues(Slot& s) {
   if (!SERIAL_LOG) return;  // the fill() below is only for the log line
   View& v = s.log_view;
+  const int32_t day = net::localDay();
   xSemaphoreTake(s.lock, portMAX_DELAY);
-  s.deriver.fill(v, millis(), g_timing.poll_ms, WifiLink::UP, 0);
+  s.deriver.fill(v, millis(), g_timing.poll_ms, WifiLink::UP, 0, day);
   xSemaphoreGive(s.lock);
-  LOGF("[%s]   tg %.1f (eng %.1f) pp last %.1f%s run %.0f wait %.0f kv %.1f%% "
+  LOGF("[%s]   tg %.1f (eng %.1f) pp last %.1f%s%s run %.0f wait %.0f kv %.1f%% "
        "ttft %.2fs mtp %.1f%% rssi %d dBm\n",
        s.label, v.tg_live, v.tg_eng, v.pp_last, isnan(v.prefilling_s) ? "" : " PREFILLING",
+       v.activity == Activity::STUCK ? " STUCK" : "",
        v.running, v.waiting, v.kv_pct, v.ttft_cum, v.mtp_pct, net::rssi());
 }
 
@@ -128,6 +151,7 @@ void task(void* arg) {
   std::atomic<uint32_t>& gen = g_generation[s.index];
   bool need_models = true, need_info = true;
   uint32_t last_info = 0;
+  uint32_t health_next_ms = 0;
   Engine engine = Engine::UNKNOWN;
 
   for (;;) {
@@ -179,14 +203,15 @@ void task(void* arg) {
         engine = id.engine;  // re-read the engine's own info endpoint
         need_info = true;
       }
+      const int32_t day = net::localDay();
       xSemaphoreTake(s.lock, portMAX_DELAY);
-      bool restart = s.deriver.onSample(s.sample, id, s.info);
+      bool restart = s.deriver.onSample(s.sample, id, s.info, day);
       xSemaphoreGive(s.lock);
       if (restart) need_models = need_info = true;
       LOGF("[%s] /metrics    ok, %u B, %u ms, %s%s, %u lines (%u used)%s\n", s.label,
            (unsigned)r.bytes, (unsigned)r.ms, engineName(id.engine),
-           id.confirmed ? "" : " (unconfirmed)", (unsigned)parser.lines(),
-           (unsigned)parser.recognised(), restart ? ", RESTART" : "");
+           id.confirmed ? "" : " (unconfirmed)", (unsigned)prom_lines,
+           (unsigned)prom_matched, restart ? ", RESTART" : "");
       logValues(s);
     } else {
       char why[32];
@@ -203,6 +228,40 @@ void task(void* arg) {
       LOGF("[%s] /metrics    FAILED: %s (%u ms), retry in %u ms\n", s.label, why,
            (unsigned)r.ms, (unsigned)wait);
     }
+
+    // Optional nv-monitor health poll (never affects engine state; backs off on failure).
+    if (hasHealth(s.cfg) && (health_next_ms == 0 || (int32_t)(millis() - health_next_ms) >= 0)) {
+      HealthSample hs;
+      http::Result hr;
+      [[maybe_unused]] uint32_t hlines = 0;
+      {
+        HealthPromParser hparser(hs);
+        hr = http::get(s.cfg.health_host, healthPort(s.cfg), "/metrics", toHealthParser, &hparser,
+                       g_timing.connect_ms, g_timing.read_ms, false, HTTP_MAX_MS, s.cfg.health_token);
+        hparser.finish();
+        hlines = hparser.lines();
+      }
+      hs.t_ms = millis();
+      if (hr.err == http::Err::OK && hs.matched > 0) {
+        xSemaphoreTake(s.lock, portMAX_DELAY);
+        s.deriver.onHealthSample(hs);
+        xSemaphoreGive(s.lock);
+        health_next_ms = 0;
+        LOGF("[%s] health      ok, %u B, %u ms, %u lines (%u used), gpu %.0fC %.1fW %.0f%% zone %.0fC\n",
+             s.label, (unsigned)hr.bytes, (unsigned)hr.ms, (unsigned)hlines, (unsigned)hs.matched,
+             hs.gpu_temp_c, hs.gpu_power_w, hs.gpu_util_pct, hs.cpu_temp_c);
+      } else {
+        char hwhy[32];
+        if (hr.err == http::Err::OK) snprintf(hwhy, sizeof hwhy, "not nv-monitor");
+        else http::describe(hr, s.cfg.health_host, hwhy, sizeof hwhy);
+        xSemaphoreTake(s.lock, portMAX_DELAY);
+        s.deriver.onHealthFailure(hs.t_ms, hwhy);
+        int hfails = s.deriver.healthConsecutiveFailures();
+        xSemaphoreGive(s.lock);
+        if (hfails >= 3) health_next_ms = (hs.t_ms + HEALTH_BACKOFF_MS) | 1;
+        LOGF("[%s] health      FAILED: %s (%u ms)\n", s.label, hwhy, (unsigned)hr.ms);
+      }
+    }
     xSemaphoreTake(s.lock, portMAX_DELAY);
     s.retry_at = start + wait;
     xSemaphoreGive(s.lock);
@@ -217,7 +276,7 @@ void task(void* arg) {
 }  // namespace
 
 void begin(const ServerCfg* servers, int count, int active, uint32_t poll_ms, uint32_t connect_ms,
-           uint32_t read_ms) {
+           uint32_t read_ms, uint32_t stuck_after_s) {
   g_active = active;
   g_timing.poll_ms = poll_ms;
   g_timing.connect_ms = connect_ms;
@@ -227,6 +286,7 @@ void begin(const ServerCfg* servers, int count, int active, uint32_t poll_ms, ui
     Slot* s = new Slot();
     s->index = i;
     s->cfg = servers[i];
+    s->deriver.setStuckAfterS(stuck_after_s);
     if (s->cfg.name) {
       snprintf(s->label, sizeof s->label, "%s", s->cfg.name);
     } else {
@@ -234,6 +294,7 @@ void begin(const ServerCfg* servers, int count, int active, uint32_t poll_ms, ui
       snprintf(s->label, sizeof s->label, "%.*s", dot ? (int)(dot - s->cfg.host) : 23, s->cfg.host);
     }
     s->lock = xSemaphoreCreateMutex();
+    s->deriver.setHealthConfig(hasHealth(s->cfg), configuredThresholds());
     g_slots[i] = s;
     char name[16];
     snprintf(name, sizeof name, "poll%d", i);
@@ -264,9 +325,10 @@ void snapshot(int index, View& v, WifiLink link) {
   if (index < 0 || index >= g_count) return;
   Slot& s = *g_slots[index];
   const uint32_t now = millis();
+  const int32_t day = net::localDay();
   xSemaphoreTake(s.lock, portMAX_DELAY);
   const uint32_t retry = (int32_t)(s.retry_at - now) > 0 ? s.retry_at - now : 0;
-  s.deriver.fill(v, now, g_timing.poll_ms, link, retry);
+  s.deriver.fill(v, now, g_timing.poll_ms, link, retry, day);
   memcpy(v.server_ip, s.ip, sizeof v.server_ip);
   const bool healthy = v.state == ServerState::IDLE || v.state == ServerState::BUSY ||
                        v.state == ServerState::WARMING;

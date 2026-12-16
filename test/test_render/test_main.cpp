@@ -18,10 +18,12 @@
 #include "ui/demo_view.h"
 #include "gfx/theme.h"
 #include "ui/agents.h"
+#include "ui/ask.h"
 #include "ui/keys.h"
 #include "ui/models.h"
 #include "ui/ota_ui.h"
 #include "ui/pages.h"
+#include "ui/swap.h"
 #include "ui/widgets.h"
 
 static std::string render(pages::Page p, const View& v = demoView()) {
@@ -67,30 +69,106 @@ static void test_every_row_is_48_columns() {
   }
 }
 
-// Row 10 of the dump (the KV row) as a string.
+// Row 17 of the dump (index 16: the KV row in the Engine box) as a string.
 static std::string kvRow(const View& v) {
   std::istringstream in(render(pages::Page::OVERVIEW, v));
   std::string line;
-  for (int r = 0; r <= 9 && std::getline(in, line); r++) {}
+  for (int r = 0; r <= 18 && std::getline(in, line); r++) {}
   return line;
 }
 
-static void test_kv_peak_over_window() {
+static void test_kv_row_and_graphs_peak() {
   View v = demoView();
   for (int i = 0; i < RING_LEN; i++) v.kv_hist[i] = 0;
   v.kv_hist[20] = 12.6f;  // a request that has since finished
   v.kv_pct = 0;
   v.kv_tokens = 0;
   std::string row = kvRow(v);
-  TEST_ASSERT_TRUE_MESSAGE(row.find("KV 0.0%") != std::string::npos, row.c_str());
-  TEST_ASSERT_TRUE_MESSAGE(row.find("peak 12.6%") != std::string::npos, row.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(row.find("KV  0.0%") != std::string::npos, row.c_str());
+  // KV peak lives on Graphs ("max 12.6%").
+  std::string gp = render(pages::Page::GRAPHS, v);
+  TEST_ASSERT_TRUE_MESSAGE(gp.find("max  12.6%") != std::string::npos, gp.c_str());
   // Worst case still fits in the box: the bar gives way.
   for (int i = 0; i < RING_LEN; i++) v.kv_hist[i] = 100;
   v.kv_pct = 100;
   v.kv_tokens = v.kv_capacity = 1.0e6f;
   row = kvRow(v);
   TEST_ASSERT_EQUAL_INT_MESSAGE(GRID_COLS, displayCols(row), row.c_str());
-  TEST_ASSERT_TRUE_MESSAGE(row.find("peak 100.0% \xC2\xB7 1.0M/1.0M tok \xE2\x94\x82") != std::string::npos, row.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(row.find("1.0M/1.0M tok \xE2\x94\x82") != std::string::npos, row.c_str());
+}
+
+static void test_overview_activity_states_and_stuck_hook() {
+  const struct { Activity act; ServerState st; uint8_t role; } cases[] = {
+      {Activity::IDLE, ServerState::IDLE, theme::DIM},
+      {Activity::GENERATING, ServerState::BUSY, theme::GOOD},
+      {Activity::PREFILLING, ServerState::BUSY, theme::PREFILL},
+      {Activity::QUEUED, ServerState::BUSY, theme::TITLE},
+      {Activity::STUCK, ServerState::STUCK, theme::WARN},
+  };
+  for (const auto& c : cases) {
+    View v = demoView();
+    v.activity = c.act;
+    v.state = c.st;
+    if (c.act == Activity::STUCK) {
+      v.tg_live = 0;
+      v.prefilling_s = NAN;
+      v.stuck_s = 74;
+    }
+    Grid g;
+    pages::overview(g, v);
+    TEST_ASSERT_EQUAL_UINT8(c.role, g.at(2, 5).fg);  // 2× state hero colour
+    std::string dump = g.dump();
+    TEST_ASSERT_TRUE(dump.find("nan") == std::string::npos);
+    std::istringstream in(dump);
+    std::string line;
+    int rows = 0;
+    while (std::getline(in, line)) {
+      TEST_ASSERT_EQUAL_INT_MESSAGE(GRID_COLS, displayCols(line), line.c_str());
+      rows++;
+    }
+    TEST_ASSERT_EQUAL_INT(GRID_ROWS, rows);
+    if (c.act == Activity::STUCK) {
+      TEST_ASSERT_TRUE_MESSAGE(dump.find("no tok 1m14s") != std::string::npos, dump.c_str());
+      TEST_ASSERT_EQUAL_UINT8(theme::WARN, g.at(2, 7).fg);  // stuck timer in warning colour
+      TEST_ASSERT_TRUE(dump.find("W") == std::string::npos || dump.find("22W") == std::string::npos);
+    }
+  }
+  // Optional GPU power hook: when populated while STUCK, annotates the stuck line.
+  View v = demoView();
+  v.activity = Activity::STUCK;
+  v.state = ServerState::STUCK;
+  v.tg_live = 0;
+  v.prefilling_s = NAN;
+  v.stuck_s = 74;
+  v.gpu_power_w = 22.0f;
+  Grid g;
+  pages::overview(g, v);
+  std::string dump = g.dump();
+  TEST_ASSERT_TRUE_MESSAGE(dump.find("no tok 1m14s \xC2\xB7 22W") != std::string::npos, dump.c_str());
+  std::istringstream in(dump);
+  std::string line;
+  while (std::getline(in, line)) TEST_ASSERT_EQUAL_INT_MESSAGE(GRID_COLS, displayCols(line), line.c_str());
+}
+
+static void test_overview_throughput_without_clock() {
+  View v = demoView();
+  v.clock[0] = '\0';
+  v.has_today = false;
+  v.tokens_today = NAN;
+  v.reqs_today = NAN;
+  std::string dump = render(pages::Page::OVERVIEW, v);
+  TEST_ASSERT_TRUE_MESSAGE(dump.find("Today") == std::string::npos, dump.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(dump.find("Since") != std::string::npos, dump.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(dump.find("clock not set") != std::string::npos, dump.c_str());
+  TEST_ASSERT_TRUE(dump.find("nan") == std::string::npos);
+  std::istringstream in(dump);
+  std::string line;
+  int rows = 0;
+  while (std::getline(in, line)) {
+    TEST_ASSERT_EQUAL_INT_MESSAGE(GRID_COLS, displayCols(line), line.c_str());
+    rows++;
+  }
+  TEST_ASSERT_EQUAL_INT(GRID_ROWS, rows);
 }
 
 static void test_empty_view_says_no_data() {
@@ -186,6 +264,7 @@ static void test_state_colours_in_every_theme() {
       {ServerState::IDLE, theme::STATE_OK, theme::STATE_GREEN},
       {ServerState::BUSY, theme::STATE_OK, theme::STATE_GREEN},
       {ServerState::WARMING, theme::STATE_OK, theme::STATE_GREEN},
+      {ServerState::STUCK, theme::STATE_WAIT, theme::STATE_ORANGE},
       {ServerState::RESTART, theme::STATE_WAIT, theme::STATE_ORANGE},
       {ServerState::CONNECTING, theme::STATE_WAIT, theme::STATE_ORANGE},
       {ServerState::STALE, theme::STATE_WAIT, theme::STATE_ORANGE},
@@ -1889,6 +1968,70 @@ static void test_keys_parse() {
   TEST_ASSERT_EQUAL_STRING("laptop unseen", v.msg);
 }
 
+static void test_ask_result_and_hits() {
+  AgentText t;
+  TEST_ASSERT_EQUAL(AskRes::WAIT, parseAskResult("#|wait\n", 0, t));
+  TEST_ASSERT_EQUAL(AskRes::BAD, parseAskResult("", 0, t));
+  TEST_ASSERT_EQUAL(AskRes::BAD, parseAskResult("#|wait\nextra\n", 0, t));
+  TEST_ASSERT_EQUAL(AskRes::BAD, parseAskResult("model down", 0, t));
+  TEST_ASSERT_EQUAL(AskRes::BAD, parseAskResult("#|pages=2|p=1|w=46|h=11\n a\n", 0, t));  // a page that was not asked for
+  TEST_ASSERT_EQUAL(AskRes::TEXT, parseAskResult("#|pages=2|p=1|w=46|h=11\n Hello\n+ world\n", 1, t));
+  TEST_ASSERT_EQUAL(2, t.pages);
+  TEST_ASSERT_EQUAL(2, t.n);
+  TEST_ASSERT_EQUAL_STRING(" Hello", t.line[0]);
+  TEST_ASSERT_FALSE(askTimedOut(1000, 1000 + ASK_WAIT_MS));
+  TEST_ASSERT_TRUE(askTimedOut(1000, 1001 + ASK_WAIT_MS));
+  TEST_ASSERT_FALSE(askTimedOut(0xFFFFFF00u, 100));  // across the millis() wrap
+  // The list is the keypad's: a button, the nav corner, and a gap.
+  AskView v;
+  TEST_ASSERT_TRUE(parseKeys("#K1|app=QUICK PROMPTS|id=0123abcd|info=\n1|Sum|\n2|Fix|C\n", v.list));
+  TEST_ASSERT_EQUAL(AskHit::KEY, askHit(20 * 10, 3 * 24, v).kind);
+  TEST_ASSERT_EQUAL(1, askHit(20 * 10, 3 * 24, v).index);
+  TEST_ASSERT_EQUAL(AskHit::NAV, askHit(5 * 10, 19 * 24, v).kind);
+  TEST_ASSERT_EQUAL(AskHit::NONE, askHit(15 * 10, 3 * 24, v).kind);
+  // While waiting or failed: only BACK (rows 18-19) does anything; an answer with pages has its arrows too.
+  v.mode = AskView::WAIT;
+  TEST_ASSERT_EQUAL(AskHit::BACK, askHit(5 * 10, 19 * 24, v).kind);
+  TEST_ASSERT_EQUAL(AskHit::NONE, askHit(5 * 10, 3 * 24, v).kind);  // no button under the finger from the list
+  v.mode = AskView::ANSWER;
+  v.ans.pages = 1;
+  TEST_ASSERT_EQUAL(AskHit::NONE, askHit(5 * 10, 13 * 24, v).kind);
+  v.ans.pages = 3;
+  TEST_ASSERT_EQUAL(AskHit::PAGE, askHit(5 * 10, 13 * 24, v).kind);
+  TEST_ASSERT_EQUAL(-1, askHit(5 * 10, 13 * 24, v).index);
+  TEST_ASSERT_EQUAL(1, askHit(45 * 10, 14 * 24, v).index);
+  TEST_ASSERT_EQUAL(AskHit::NONE, askHit(24 * 10, 13 * 24, v).kind);  // the middle third
+  v.mode = AskView::FAILED;
+  TEST_ASSERT_EQUAL(AskHit::NONE, askHit(5 * 10, 13 * 24, v).kind);
+}
+
+static void test_ask_page_draws() {
+  Grid g;
+  AskView v;
+  TEST_ASSERT_TRUE(parseKeys("#K1|app=QUICK PROMPTS|id=0123abcd|info=\n1|Sum|\n2|Fix|C\n", v.list));
+  pages::ask(g, v, "10:00");
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "QUICK PROMPTS"));
+  TEST_ASSERT_EQUAL(theme::VALUE, g.at(2, 2).bg);
+  TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(20, 3).bg);  // the copying prompt needs two taps
+  snprintf(v.label, sizeof v.label, "Sum");
+  v.mode = AskView::WAIT;
+  pages::ask(g, v, "10:00");
+  std::string d = g.dump();
+  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "thinking..."));
+  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "< BACK"));
+  TEST_ASSERT_NULL(strstr(d.c_str(), "Fix"));
+  v.mode = AskView::FAILED;
+  snprintf(v.err, sizeof v.err, "model down");
+  pages::ask(g, v, "10:00");
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "model down"));
+  v.mode = AskView::ANSWER;
+  TEST_ASSERT_EQUAL(AskRes::TEXT, parseAskResult("#|pages=3|p=1|w=46|h=11\n Second page\n", 1, v.ans));
+  pages::ask(g, v, "10:00");
+  d = g.dump();
+  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "Second page"));
+  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "page 2/3"));
+}
+
 static void test_keys_hit_confirm_guard() {
   KeysView v;
   TEST_ASSERT_TRUE(parseKeys(KEYS_BODY, v));
@@ -1997,7 +2140,14 @@ static void test_keys_page() {
   // Fewer buttons are the same size, not stretched.
   KeysView few;
   TEST_ASSERT_TRUE(parseKeys("#K1|app=Notes|id=89abcdef|info=\n1|Go|\n2|Stop|C\n", few));
+  // A context page: "!" is not drawn and the title takes the wait colour; an app name keeps the title colour.
+  KeysView ctx;
+  TEST_ASSERT_TRUE(parseKeys("#K1|app=!NEEDS YOU|id=89abcdef|info=2 agents waiting\n1|Orca|\n", ctx));
+  pages::keys(g, ctx, "x");
+  TEST_ASSERT_EQUAL('N', g.at(1, 0).ch);
+  TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(1, 0).fg);
   pages::keys(g, few, "x");
+  TEST_ASSERT_EQUAL(theme::TITLE, g.at(1, 0).fg);
   TEST_ASSERT_EQUAL(theme::VALUE, g.at(2, 2).bg);
   TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(20, 3).bg);
   TEST_ASSERT_EQUAL(theme::BG, g.at(33, 3).bg);
@@ -2343,6 +2493,151 @@ static void test_models_hit_confirm() {
   TEST_ASSERT_EQUAL_STRING("", v.status);
 }
 
+static void test_swap_parse() {
+  SwapView v;
+  TEST_ASSERT_TRUE(parseSwap("#W1|phase=loading|label=Qwen3.8 27B|min=3|ttft=|tps=|why=\n", v));
+  TEST_ASSERT_EQUAL(SwapPhase::LOADING, v.phase);
+  TEST_ASSERT_EQUAL_STRING("Qwen3.8 27B", v.label);
+  TEST_ASSERT_EQUAL(3, v.minutes);
+  TEST_ASSERT_EQUAL(0, v.ttft_ms);
+  TEST_ASSERT_EQUAL(0, v.tps10);
+  // No final newline, and CR LF, parse the same.
+  TEST_ASSERT_TRUE(parseSwap("#W1|phase=ready|label=X|min=4|ttft=420|tps=412|why=", v));
+  TEST_ASSERT_EQUAL(420, v.ttft_ms);
+  TEST_ASSERT_EQUAL(412, v.tps10);
+  TEST_ASSERT_TRUE(parseSwap("#W1|phase=ready|label=X|min=4|ttft=420|tps=412|why=\r\n", v));
+  TEST_ASSERT_EQUAL(420, v.ttft_ms);
+  TEST_ASSERT_TRUE(parseSwap("#W1|phase=failed|label=|min=0|ttft=|tps=|why=could not start", v));
+  TEST_ASSERT_EQUAL_STRING("could not start", v.why);
+  TEST_ASSERT_TRUE(parseSwap("#W1|phase=idle|label=|min=0|ttft=|tps=|why=\n", v));
+  TEST_ASSERT_EQUAL(SwapPhase::IDLE, v.phase);
+  // Anything else: false, with the view untouched.
+  v.phase = SwapPhase::READY;
+  strcpy(v.label, "keep");
+  const char* bad[] = {
+      "#W1|phase=loading|label=A|B|min=3|ttft=|tps=|why=\n",       // a bar in the label
+      "#W1|phase=loading|label=0123456789012345678901234567890|min=3|ttft=|tps=|why=\n",  // 31 characters
+      "#W1|phase=ready|label=X|min=0|ttft=70000|tps=|why=\n",      // a number over 65535
+      "#W1|phase=bogus|label=|min=0|ttft=|tps=|why=\n",
+      "#W1|phase=idle|label=|min=0|ttft=|tps=\n",                  // no why field
+      "#W1|phase=idle|min=0|label=|ttft=|tps=|why=\n",             // fields out of order
+      "#W1|phase=idle|label=|min=0|ttft=|tps=|why=\nextra\n",      // a second line
+      "#W2|phase=idle|label=|min=0|ttft=|tps=|why=\n",             // another version
+      "#W1|phase=idle|label=|min=|ttft=|tps=|why=\n",              // empty min
+  };
+  for (const char* b : bad) {
+    TEST_ASSERT_FALSE_MESSAGE(parseSwap(b, v), b);
+    TEST_ASSERT_EQUAL(SwapPhase::READY, v.phase);
+    TEST_ASSERT_EQUAL_STRING("keep", v.label);
+  }
+}
+
+static void test_swap_logic() {
+  SwapView v;
+  v.phase = SwapPhase::STOPPING;
+  TEST_ASSERT_TRUE(swapRunning(v));
+  v.phase = SwapPhase::LOADING;
+  TEST_ASSERT_TRUE(swapRunning(v));
+  v.phase = SwapPhase::WARMING;
+  TEST_ASSERT_TRUE(swapRunning(v));
+  v.phase = SwapPhase::IDLE;
+  TEST_ASSERT_FALSE(swapRunning(v));
+  v.phase = SwapPhase::READY;
+  TEST_ASSERT_FALSE(swapRunning(v));
+  v.phase = SwapPhase::FAILED;
+  TEST_ASSERT_FALSE(swapRunning(v));
+  // Which poll to add after /models.
+  v.phase = SwapPhase::IDLE;
+  TEST_ASSERT_FALSE(swapWanted("serving X", v, false));
+  TEST_ASSERT_TRUE(swapWanted("serving X", v, true));   // on entering the page
+  TEST_ASSERT_TRUE(swapWanted("switching Y 2m", v, false));
+  v.phase = SwapPhase::LOADING;
+  TEST_ASSERT_TRUE(swapWanted("serving X", v, false));
+  v.phase = SwapPhase::READY;
+  TEST_ASSERT_FALSE(swapWanted("serving X", v, false));
+  // The ladder.
+  uint8_t step[4];
+  v.phase = SwapPhase::STOPPING;
+  const uint8_t stopping[4] = {1, 2, 2, 2};
+  TEST_ASSERT_TRUE(swapLadder(v, step));
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(stopping, step, 4);
+  v.phase = SwapPhase::LOADING;
+  const uint8_t loading[4] = {0, 1, 2, 2};
+  TEST_ASSERT_TRUE(swapLadder(v, step));
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(loading, step, 4);
+  v.phase = SwapPhase::WARMING;
+  const uint8_t warming[4] = {0, 0, 1, 2};
+  TEST_ASSERT_TRUE(swapLadder(v, step));
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(warming, step, 4);
+  v.phase = SwapPhase::READY;
+  const uint8_t ready[4] = {0, 0, 0, 0};
+  TEST_ASSERT_TRUE(swapLadder(v, step));
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(ready, step, 4);
+  v.phase = SwapPhase::IDLE;
+  TEST_ASSERT_FALSE(swapLadder(v, step));
+  v.phase = SwapPhase::FAILED;
+  TEST_ASSERT_FALSE(swapLadder(v, step));
+  // The detail row.
+  char out[64];
+  v.phase = SwapPhase::LOADING;
+  v.minutes = 3;
+  strcpy(v.label, "Qwen3.8 27B");
+  swapDetail(v, out, sizeof out);
+  TEST_ASSERT_EQUAL_STRING("3m  Qwen3.8 27B", out);
+  v.label[0] = '\0';
+  swapDetail(v, out, sizeof out);
+  TEST_ASSERT_EQUAL_STRING("3m", out);
+  v.phase = SwapPhase::READY;
+  v.ttft_ms = 420;
+  v.tps10 = 412;
+  swapDetail(v, out, sizeof out);
+  TEST_ASSERT_EQUAL_STRING("41.2 tok/s  first token 0.42 s", out);
+  v.ttft_ms = 0;
+  v.tps10 = 0;
+  swapDetail(v, out, sizeof out);
+  TEST_ASSERT_EQUAL_STRING("not measured  first token not measured", out);
+  v.phase = SwapPhase::FAILED;
+  strcpy(v.why, "boom");
+  swapDetail(v, out, sizeof out);
+  TEST_ASSERT_EQUAL_STRING("boom", out);
+  v.why[0] = '\0';
+  swapDetail(v, out, sizeof out);
+  TEST_ASSERT_EQUAL_STRING("failed", out);
+  // A short buffer: cut, still NUL-terminated.
+  char tiny[6];
+  v.phase = SwapPhase::READY;
+  v.ttft_ms = 420;
+  v.tps10 = 412;
+  swapDetail(v, tiny, sizeof tiny);
+  TEST_ASSERT_LESS_THAN(6, strlen(tiny));
+  TEST_ASSERT_EQUAL('\0', tiny[strlen(tiny)]);
+}
+
+static void test_swap_page() {
+  ModelsView v;
+  TEST_ASSERT_TRUE(parseModelsPage(
+      "#M1|id=0123abcd|state=switching Qwen3.8 27B 3m loading-weights\n"
+      "1|Qwen3.8 27B|ready|C|chat\n", v));
+  TEST_ASSERT_TRUE(modelsSwapBusy(v));
+  // A tap on the row does nothing while it switches.
+  TEST_ASSERT_EQUAL(ModelsHit::NONE, modelsHit(30 * 10, 4 * 24 + 5, v).kind);
+  snprintf(v.state, sizeof v.state, "serving Qwen3.8 27B");
+  v.swap.phase = SwapPhase::IDLE;
+  ModelsHit h = modelsHit(30 * 10, 4 * 24 + 5, v);
+  TEST_ASSERT_EQUAL(ModelsHit::ROW, h.kind);
+  TEST_ASSERT_EQUAL(0, h.index);
+  TEST_ASSERT_FALSE(modelsSwapBusy(v));
+  v.swap.phase = SwapPhase::WARMING;
+  TEST_ASSERT_TRUE(modelsSwapBusy(v));
+  // The swap banner: the ladder and the detail row.
+  TEST_ASSERT_TRUE(parseSwap("#W1|phase=loading|label=Qwen3.8 27B|min=3|ttft=|tps=|why=\n", v.swap));
+  Grid g;
+  pages::models(g, v, "1:00");
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 15).c_str(), "stopping old"));
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 15).c_str(), "loading weights"));
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 16).c_str(), "3m  Qwen3.8 27B"));
+}
+
 static void test_models_page() {
   ModelsView v;
   TEST_ASSERT_TRUE(parseModelsPage(MODELS_BODY, v));
@@ -2569,13 +2864,160 @@ static void test_agents_readability() {
   TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 0).c_str(), "APPROVE?"));
 }
 
+static void assert48x20(const std::string& dump) {
+  std::istringstream in(dump);
+  std::string line;
+  int rows = 0;
+  while (std::getline(in, line)) {
+    TEST_ASSERT_EQUAL_INT_MESSAGE(GRID_COLS, displayCols(line), line.c_str());
+    rows++;
+  }
+  TEST_ASSERT_EQUAL_INT(GRID_ROWS, rows);
+}
+
+static void test_health_page_layout_and_colours() {
+  View v = demoHealthView();
+  Grid g;
+  pages::draw(pages::Page::HEALTH, g, v);
+  std::string dump = g.dump();
+  printf("\n--- health (DGX Spark GB10) ---\n%s", dump.c_str());
+  assert48x20(dump);
+  TEST_ASSERT_TRUE(dump.find("GPU \xC2\xB7 NVIDIA GB10") != std::string::npos);
+  TEST_ASSERT_TRUE(dump.find("unified") != std::string::npos);
+  TEST_ASSERT_TRUE(dump.find("GPU W") != std::string::npos);
+  TEST_ASSERT_TRUE(dump.find("Zone  86\xC2\xB0" "C") != std::string::npos);
+  TEST_ASSERT_TRUE(dump.find("NIC 54\xC2\xB0" "C") != std::string::npos);
+  TEST_ASSERT_TRUE(dump.find("94.2G/128G") != std::string::npos);
+  TEST_ASSERT_TRUE(dump.find("612G/953G") != std::string::npos);
+  TEST_ASSERT_TRUE(dump.find("WARN: Zone 86\xC2\xB0" "C") != std::string::npos);
+  TEST_ASSERT_TRUE(dump.find("nan") == std::string::npos);
+
+  // Colour thresholds: GPU 72°C is GOOD (<85), Zone 86°C is WARN (>=85, <95).
+  TEST_ASSERT_EQUAL_UINT8(theme::GOOD, g.at(9, 5).fg);
+  TEST_ASSERT_EQUAL_UINT8(theme::WARN, g.at(8, 8).fg);
+
+  // Raise GPU temp to 96°C (>= crit 95°C) -> BAD red hero + CRIT status
+  v.health.gpu_temp_c = 96.0f;
+  pages::health(g, v);
+  TEST_ASSERT_EQUAL_UINT8(theme::BAD, g.at(9, 5).fg);
+  TEST_ASSERT_TRUE(g.dump().find("CRIT: GPU 96\xC2\xB0" "C") != std::string::npos);
+}
+
+static void test_health_page_discrete_vram_and_alerts() {
+  constexpr float GiB = 1024.0f * 1024.0f * 1024.0f;
+  View v = demoHealthView();
+  v.health.unified_mem = false;
+  strcpy(v.health.gpu_name, "RTX PRO 6000");
+  v.health.gpu_mem_total_b = 96.0f * GiB;
+  v.health.gpu_mem_used_b = 88.5f * GiB;
+  v.health.gpu_mem_pct = 92.2f;  // >= crit 92%
+  v.health.gpu_fan_pct = 75.0f;
+  v.health.has_throttle = true;
+  v.health.throttle_mask = 0x20u;  // SW thermal
+  Grid g;
+  pages::health(g, v);
+  std::string d = g.dump();
+  assert48x20(d);
+  TEST_ASSERT_TRUE(d.find("VRAM  88.5G/96.0G") != std::string::npos);
+  TEST_ASSERT_TRUE(d.find("THROTTLE: SW thermal") != std::string::npos);
+  TEST_ASSERT_TRUE(d.find("Fan 75%") != std::string::npos);
+
+  // Stuck hint takes top priority and flags LOW W!
+  v.health.stuck_hint = true;
+  v.health.gpu_util_pct = 95.0f;
+  v.health.gpu_power_w = 22.0f;
+  pages::health(g, v);
+  d = g.dump();
+  assert48x20(d);
+  TEST_ASSERT_TRUE(d.find("STUCK?") != std::string::npos);
+  TEST_ASSERT_TRUE(d.find("LOW W!") != std::string::npos);
+
+  // Auth error on health endpoint
+  View err = demoView();
+  err.health.enabled = true;
+  err.health.ok = false;
+  strcpy(err.health.error, "http 401");
+  pages::health(g, err);
+  d = g.dump();
+  assert48x20(d);
+  TEST_ASSERT_TRUE(d.find("http 401") != std::string::npos);
+  TEST_ASSERT_TRUE(d.find("check token") != std::string::npos);
+  TEST_ASSERT_TRUE(d.find("no data") != std::string::npos);
+  TEST_ASSERT_TRUE(d.find("nan") == std::string::npos);
+}
+
+// Widest values the nv-monitor parser lets through still leave every label intact.
+static void test_health_page_widest_values() {
+  View v = demoHealthView();
+  v.health.gpu_temp_c = 999.0f;
+  v.health.gpu_power_w = 9999.0f;
+  v.health.gpu_util_pct = 100.0f;
+  v.health.gpu_clock_mhz = 99999.0f;
+  v.health.cpu_util_pct = 100.0f;
+  v.health.load_1m = 9999.99f;
+  v.health.cpu_freq_mhz = 99999.0f;
+  v.health.zone_temp_c = 999.0f;
+  v.health.nic_temp_c = 999.0f;
+  strcpy(v.health.gpu_name, "NVIDIA RTX PRO 6000 Blackwell Max-Q W");
+  Grid g;
+  pages::health(g, v);
+  const std::string d = g.dump();
+  printf("\n--- health (widest) ---\n%s", d.c_str());
+  TEST_ASSERT_EQUAL_UINT32(0xB0, g.at(14, 5).ch);  // "°" right after the 3-digit 2x temperature
+  TEST_ASSERT_TRUE(d.find("GPU W") != std::string::npos);
+  TEST_ASSERT_TRUE(d.find("Util 100.0%") != std::string::npos);
+  TEST_ASSERT_TRUE(d.find("CPU  100.0%") != std::string::npos);
+  TEST_ASSERT_TRUE(d.find("load 9999.99") != std::string::npos);
+  TEST_ASSERT_TRUE(d.find("99999 MHz") != std::string::npos);
+}
+
+static void test_overview_health_badge_only_when_enabled() {
+  // Disabled -> exact golden, no GPU badge in row 4
+  std::string off = render(pages::Page::OVERVIEW, demoView());
+  TEST_ASSERT_EQUAL_STRING(GOLDEN_OVERVIEW, off.c_str());
+
+  // Enabled, zone hotter than GPU & >= warn -> ZONE badge
+  View v = demoHealthView();
+  Grid g;
+  pages::overview(g, v);
+  std::string d = g.dump();
+  assert48x20(d);
+  TEST_ASSERT_TRUE(d.find("ZONE 86\xC2\xB0" "C \xC2\xB7 48W") != std::string::npos);
+
+  // Enabled, nominal -> GPU temp · W · util
+  v.health.zone_temp_c = 70.0f;
+  pages::overview(g, v);
+  d = g.dump();
+  assert48x20(d);
+  TEST_ASSERT_TRUE(d.find("GPU 72\xC2\xB0" "C \xC2\xB7 48W \xC2\xB7 84%") != std::string::npos);
+
+  // Enabled, stuck -> STUCK? badge
+  v.health.stuck_hint = true;
+  v.health.gpu_power_w = 22.0f;
+  v.health.gpu_util_pct = 95.0f;
+  pages::overview(g, v);
+  d = g.dump();
+  assert48x20(d);
+  TEST_ASSERT_TRUE(d.find("STUCK? 22W \xC2\xB7 95%") != std::string::npos);
+
+  // Graphs footer hint switches to "tap: health" only when health enabled
+  pages::graphs(g, v);
+  TEST_ASSERT_TRUE(g.dump().find("tap: health") != std::string::npos);
+  pages::graphs(g, demoView());
+  TEST_ASSERT_TRUE(g.dump().find("tap: overview") != std::string::npos);
+}
+
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_overview_matches_golden);
   RUN_TEST(test_graphs_matches_golden);
   RUN_TEST(test_every_row_is_48_columns);
   RUN_TEST(test_empty_view_says_no_data);
-  RUN_TEST(test_kv_peak_over_window);
+  RUN_TEST(test_kv_row_and_graphs_peak);
+  RUN_TEST(test_overview_activity_states_and_stuck_hook);
+  RUN_TEST(test_overview_throughput_without_clock);
+
   RUN_TEST(test_settings_screen);
   RUN_TEST(test_brightness_duty);
   RUN_TEST(test_pixel_sparkline);
@@ -2613,6 +3055,15 @@ int main() {
   RUN_TEST(test_models_hit_confirm);
   RUN_TEST(test_models_page);
   RUN_TEST(test_models_agents_and_poll);
+  RUN_TEST(test_swap_parse);
+  RUN_TEST(test_swap_logic);
+  RUN_TEST(test_swap_page);
   RUN_TEST(test_agents_readability);
+  RUN_TEST(test_health_page_layout_and_colours);
+  RUN_TEST(test_health_page_discrete_vram_and_alerts);
+  RUN_TEST(test_health_page_widest_values);
+  RUN_TEST(test_overview_health_badge_only_when_enabled);
+  RUN_TEST(test_ask_result_and_hits);
+  RUN_TEST(test_ask_page_draws);
   return UNITY_END();
 }

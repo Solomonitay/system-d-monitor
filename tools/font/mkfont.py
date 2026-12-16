@@ -18,7 +18,7 @@ OUT = os.path.join(ROOT, "src", "gfx", "font_ter10x20.h")
 ASCII = list(range(0x20, 0x7F))
 # Extra glyphs the UI uses (SPEC.md §6–7).
 EXTRA = [
-    0x00B7,                                  # ·
+    0x00B0, 0x00B7,                          # ° ·
     0x2014, 0x2026,                          # — …
     0x2039, 0x203A,                          # ‹ ›
     0x2261, 0x25B6,                          # ≡ (settings) ▶ (selected)
@@ -34,7 +34,7 @@ BRAILLE = list(range(0x2800, 0x2900))
 SETS = {
     # name: (bdf, codepoints)
     "regular": ("ter-u20n.bdf", ASCII + EXTRA + BRAILLE),
-    "bold": ("ter-u20b.bdf", ASCII + [0x00B7, 0x2026]),  # titles + hero digits
+    "bold": ("ter-u20b.bdf", ASCII + [0x00B0, 0x00B7, 0x2026]),  # titles + hero digits
 }
 
 

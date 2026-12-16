@@ -74,7 +74,9 @@ void spanLabel(char* out, size_t n, unsigned s) {
 }
 
 // Box top, `rows` graph rows; the caller draws the bottom edge.
-int graph(Grid& g, int row, const GraphSpec& s, unsigned span_s) {
+int graph(Grid& g, int row, const GraphSpec& s, unsigned span_s,
+          const char* extra1_label = nullptr, float extra1 = NAN,
+          const char* extra2_label = nullptr, float extra2 = NAN) {
   char span[12];
   spanLabel(span, sizeof span, span_s);
   boxTop(g, row++, s.box, s.title, span);
@@ -94,7 +96,10 @@ int graph(Grid& g, int row, const GraphSpec& s, unsigned span_s) {
   const Line brief[] = {{"now", st.now}, {"max", st.max}};
   const Line* lines = s.full_stats ? full : brief;
   const int n = s.full_stats ? 4 : 2;
-  for (int i = 0; i < n && i < s.rows; i++) statLine(g, row + i, lines[i].label, lines[i].v, s.fmt, s.role);
+  int used = 0;
+  for (int i = 0; i < n && i < s.rows; i++, used++) statLine(g, row + used, lines[i].label, lines[i].v, s.fmt, s.role);
+  if (extra1_label && used < s.rows) statLine(g, row + used++, extra1_label, extra1, s.fmt, s.role);
+  if (extra2_label && used < s.rows) statLine(g, row + used++, extra2_label, extra2, s.fmt, s.role);
   return row + s.rows;
 }
 
@@ -106,13 +111,16 @@ void graphs(Grid& g, const View& v) {
   g.clear();
   int row = chrome(g, v);
   const unsigned span = v.ring_span_s;
-  row = graph(g, row, {"TG live tok/s", theme::BOX2, v.tg_hist, 6, 10, false, fmt::speed, theme::DECODE, true, false}, span);
+  // Rows 5–6 of the TG box carry the since-boot generating avg and peak moved
+  // off the overview during the readability pass.
+  row = graph(g, row, {"TG live tok/s", theme::BOX2, v.tg_hist, 6, 10, false, fmt::speed, theme::DECODE, true, false},
+              span, "boot", v.tg_avg, "peak", v.tg_max);
   boxBottom(g, row++, theme::BOX2);
   row = graph(g, row, {v.pp_per_request ? "PP per request tok/s" : "PP live tok/s", theme::BOX3, v.pp_hist,
                        2, 100, false, fmt::speed, theme::PREFILL, true, v.pp_per_request}, span);
   boxBottom(g, row++, theme::BOX3);
   row = graph(g, row, {"KV %", theme::BOX4, v.kv_hist, 2, 0, true, fmt::pct, theme::GOOD, false, false}, span);
-  footer(g, v, "tap: overview", theme::BOX4);
+  footer(g, v, v.health.enabled ? "tap: health" : "tap: overview", theme::BOX4);
 }
 
 }  // namespace pages

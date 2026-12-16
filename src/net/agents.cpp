@@ -58,8 +58,9 @@ std::atomic<bool> g_want_presets{false};
 uint32_t g_pending_ms = 0;  // guarded by g_lock: when it was queued
 KeysView g_keys;            // guarded by g_lock
 ModelsView g_models;        // guarded by g_lock
+AskView g_ask;              // guarded by g_lock: the quick prompts page
 std::atomic<bool> g_active{false}, g_paused{false}, g_kick{false}, g_keys_on{false}, g_models_on{false},
-    g_page_fresh{false};
+    g_ask_on{false}, g_page_fresh{false};
 std::atomic<uint8_t> g_filter{0};
 std::atomic<int> g_offset{0};
 std::atomic<uint32_t> g_gen{0}, g_alerts{0};
@@ -75,13 +76,15 @@ void setStatus(const char* s, bool result = false) {  // result: a tap's outcome
 }
 bool isKeyPath(const char* path) { return strncmp(path, "/key?", 5) == 0; }
 bool isModelPath(const char* path) { return strncmp(path, "/model?", 7) == 0; }
+bool isAskPath(const char* path) { return strncmp(path, "/askrun?", 8) == 0; }
 // A tap's outcome goes to the page the tap came from.
 void setTapStatus(const char* path, const char* s) {
-  const bool model = isModelPath(path);
-  if (!model && !isKeyPath(path)) return setStatus(s, true);
+  const bool model = isModelPath(path), ask = isAskPath(path);
+  if (!model && !ask && !isKeyPath(path)) return setStatus(s, true);
   xSemaphoreTake(g_lock, portMAX_DELAY);
-  snprintf(model ? g_models.status : g_keys.status, sizeof g_keys.status, "%s", s);
-  (model ? g_models.status_ms : g_keys.status_ms) = millis();
+  KeysView& v = ask ? g_ask.list : g_keys;
+  snprintf(model ? g_models.status : v.status, sizeof g_keys.status, "%s", s);
+  (model ? g_models.status_ms : v.status_ms) = millis();
   xSemaphoreGive(g_lock);
   g_gen++;
 }
@@ -178,17 +181,57 @@ void fetchPresets(Body& body) {
 
 // /keys: the page for the Mac app in front. Any failure (the bridge, the laptop unseen, a body that is not a page)
 // clears the buttons and says why, so a tap never goes out for an app that may no longer be in front.
-void fetchKeys(Body& body) {
-  const http::Result r = fetch("/keys", body, true, 2000);
+// `to` is g_keys, or the ASK page's list (same format, from /ask), which the caller only fetches in its LIST mode.
+void fetchKeys(Body& body, const char* path = "/keys", KeysView& to = g_keys) {
+  const http::Result r = fetch(path, body, true, 2000);
   xSemaphoreTake(g_lock, portMAX_DELAY);
-  char was[sizeof g_keys.id];
-  memcpy(was, g_keys.id, sizeof was);
-  if (!(r.err == http::Err::OK && r.status == 200 && parseKeys(body.data, g_keys))) {
-    char msg[sizeof g_keys.msg];
-    keysError(r.status, body.data, msg, sizeof msg, "keys unavailable", r.mac[0] != '\0');
-    keysClear(g_keys, msg);
+  char was[sizeof to.id];
+  memcpy(was, to.id, sizeof was);
+  if (!(r.err == http::Err::OK && r.status == 200 && parseKeys(body.data, to))) {
+    char msg[sizeof to.msg];
+    keysError(r.status, body.data, msg, sizeof msg, &to == &g_keys ? "keys unavailable" : "ask unavailable", r.mac[0] != '\0');
+    keysClear(to, msg);
   }
-  if (strcmp(was, g_keys.id) != 0) g_keys.changed_ms = millis();
+  if (strcmp(was, to.id) != 0) to.changed_ms = millis();
+  xSemaphoreGive(g_lock);
+  g_gen++;
+}
+
+// The ASK page: its list while LIST; while WAIT, the answer's first page until the bridge has one; in ANSWER, the
+// page wanted. Whatever it learns is kept only if the page is still in the mode and for the list it was asked in.
+void fetchAsk(Body& body) {
+  static AgentText t;
+  xSemaphoreTake(g_lock, portMAX_DELAY);
+  const AskView::Mode mode = g_ask.mode;
+  char id[sizeof g_ask.id];
+  memcpy(id, g_ask.id, sizeof id);
+  const int page = mode == AskView::ANSWER ? g_ask.want : 0;
+  const bool have = g_ask.ans.state == AgentText::READY && g_ask.ans.page == page;
+  const bool late = askTimedOut(g_ask.started_ms, millis());
+  xSemaphoreGive(g_lock);
+  if (mode == AskView::LIST) return fetchKeys(body, "/ask", g_ask.list);
+  if (mode == AskView::FAILED || (mode == AskView::ANSWER && have)) return;
+  AskRes res = AskRes::BAD;
+  char err[sizeof g_ask.err] = "";
+  if (mode == AskView::WAIT && late) {
+    snprintf(err, sizeof err, "model timeout");
+  } else {
+    char path[PATH_LEN];
+    snprintf(path, sizeof path, "/askres?id=%s&p=%d&w=%d&h=%d", id, page, AGENT_TEXT_W, AGENT_TEXT_H);
+    const http::Result r = fetch(path, body, true, 2000);
+    if (r.err == http::Err::OK && r.status == 200) res = parseAskResult(body.data, page, t);
+    if (res == AskRes::BAD) agentsTextError(r.status ? (r.status == 200 ? "" : body.data) : "bridge unreachable", err, sizeof err);
+  }
+  xSemaphoreTake(g_lock, portMAX_DELAY);
+  if (g_ask.mode == mode && strcmp(g_ask.id, id) == 0 && !(mode == AskView::ANSWER && g_ask.want != page)) {
+    if (res == AskRes::TEXT) {
+      g_ask.ans = t;
+      g_ask.mode = AskView::ANSWER;
+    } else if (res == AskRes::BAD) {
+      snprintf(g_ask.err, sizeof g_ask.err, "%s", err);
+      g_ask.mode = AskView::FAILED;
+    }
+  }
   xSemaphoreGive(g_lock);
   g_gen++;
 }
@@ -208,6 +251,19 @@ void fetchModels(Body& body) {
     modelsClear(g_models, msg);
   }
   if (strcmp(was, g_models.id) != 0) g_models.changed_ms = millis();
+  xSemaphoreGive(g_lock);
+  g_gen++;
+}
+
+// /swap: where a model swap stands (phase, and the new model's first measured speed). Polled after /models while a
+// swap runs, on entering the page, and once more when it ends (swapWanted). A failed or unparsable answer reads as no
+// swap: never a stale "loading" that would block the rows.
+void fetchSwap(Body& body) {
+  const http::Result r = fetch("/swap", body, true, 2000);
+  SwapView got;
+  const bool ok = r.err == http::Err::OK && r.status == 200 && parseSwap(body.data, got);
+  xSemaphoreTake(g_lock, portMAX_DELAY);
+  g_models.swap = ok ? got : SwapView();
   xSemaphoreGive(g_lock);
   g_gen++;
 }
@@ -289,11 +345,28 @@ void task(void*) {
       agentsTapStatus(r.status, r.err == http::Err::OK, body.data, msg, sizeof msg, r.mac[0] != '\0');
       // A show that worked stays off the status line, which would hide the risky warning; a failure is shown.
       if (!agentsShowQuiet(strstr(path, "&a=show"), r.err == http::Err::OK && r.status == 200)) setTapStatus(path, msg);
+      if (isAskPath(path) && r.err == http::Err::OK && r.status == 200) {  // started: wait for the answer
+        xSemaphoreTake(g_lock, portMAX_DELAY);
+        g_ask.mode = AskView::WAIT;
+        g_ask.ans = AgentText{};
+        g_ask.want = 0;
+        g_ask.started_ms = millis();
+        xSemaphoreGive(g_lock);
+        g_gen++;
+      }
     }
     if (agentsNextReq(path[0], want_text) == AgentsReq::TEXT) fetchText(text_key, text_page, body);
     if (g_want_presets.exchange(false)) fetchPresets(body);
     // Asleep on another page: nothing to refresh. The agents page keeps polling, so it never wakes stale.
     if (g_paused && !g_active) {
+      if (g_ask_on) {  // asleep: the list may be another by morning (an answer in view is kept)
+        xSemaphoreTake(g_lock, portMAX_DELAY);
+        if (g_ask.mode == AskView::LIST && g_ask.list.id[0]) {
+          keysClear(g_ask.list, "loading...");
+          g_ask.list.changed_ms = millis();
+        }
+        xSemaphoreGive(g_lock);
+      }
       if (g_keys_on) {  // asleep: no stale buttons on wake
         xSemaphoreTake(g_lock, portMAX_DELAY);
         if (g_keys.id[0]) {
@@ -304,6 +377,7 @@ void task(void*) {
       }
       if (g_models_on) {  // asleep: no stale rows on wake
         xSemaphoreTake(g_lock, portMAX_DELAY);
+        g_models.swap = SwapView();
         if (g_models.id[0]) {
           modelsClear(g_models, "loading...");
           g_models.changed_ms = millis();
@@ -313,11 +387,20 @@ void task(void*) {
       vTaskDelay(pdMS_TO_TICKS(200));
       continue;
     }
-    const bool keys = g_keys_on, models = g_models_on;  // main.cpp shows one of the two at a time
+    // ASK shares the KEYS cadence (its list is a keypad page, fetched at the same 1 s rate), so it rides the
+    // KEYS branch of the poll decision; main.cpp shows one of AGENTS/KEYS/ASK/MODELS at a time.
+    const bool keys = g_keys_on || g_ask_on, models = g_models_on;
     const bool page_fresh = (keys || models) && g_page_fresh.exchange(false);
     switch (agentsNextPoll(keys, models, page_fresh, millis() - last_agents, KEYS_AGENTS_EVERY_MS)) {
-      case AgentsPoll::MODELS: fetchModels(body); break;
-      case AgentsPoll::KEYS: fetchKeys(body); break;
+      case AgentsPoll::MODELS: {
+        fetchModels(body);
+        xSemaphoreTake(g_lock, portMAX_DELAY);
+        const bool swap = g_models.id[0] && swapWanted(g_models.state, g_models.swap, page_fresh);
+        xSemaphoreGive(g_lock);
+        if (swap) fetchSwap(body);
+        break;
+      }
+      case AgentsPoll::KEYS: g_ask_on ? fetchAsk(body) : fetchKeys(body); break;
       case AgentsPoll::AGENTS:
         last_agents = millis();
         pollAgents(body, parsed, need);
@@ -378,6 +461,7 @@ void setKeys(bool on) {
 void setModels(bool on) {
   if (on && enabled() && !g_models_on) {  // each time the page is entered: no rows until the first answer
     xSemaphoreTake(g_lock, portMAX_DELAY);
+    g_models.swap = SwapView();
     modelsClear(g_models, "loading...");  // field by field: a whole ModelsView{} would be 4 KB on the caller's stack
     g_models.status[0] = '\0';
     g_models.status_ms = 0;
@@ -387,6 +471,18 @@ void setModels(bool on) {
     g_kick = true;
   }
   g_models_on = on && enabled();
+}
+void setAsk(bool on) {
+  if (on && enabled() && !g_ask_on) {  // each time the page is entered: no buttons until the first answer
+    xSemaphoreTake(g_lock, portMAX_DELAY);
+    g_ask = AskView{};
+    keysClear(g_ask.list, "loading...");
+    g_ask.list.changed_ms = millis();
+    xSemaphoreGive(g_lock);
+    g_page_fresh = true;
+    g_kick = true;
+  }
+  g_ask_on = on && enabled();
 }
 void setQuery(uint8_t filter, int offset) {
   g_filter = filter;
@@ -472,6 +568,53 @@ bool keyTap(const char* id, int n) {
   xSemaphoreGive(g_lock);
   g_gen++;
   return true;
+}
+
+bool askTap(const char* id, int n, const char* label) {
+  if (!enabled()) return false;
+  xSemaphoreTake(g_lock, portMAX_DELAY);
+  const AgentsSlot slot = agentsSlot(g_pending[0], g_pending_show, false);
+  if (slot != AgentsSlot::STORE) {  // never overwrite a tap that has not gone out yet
+    snprintf(g_ask.list.status, sizeof g_ask.list.status, "busy: tap again");
+    g_ask.list.status_ms = millis();
+    xSemaphoreGive(g_lock);
+    g_gen++;
+    return false;
+  }
+  snprintf(g_pending, sizeof g_pending, "/askrun?id=%s&i=%d", id, n);
+  g_pending_show = false;
+  g_pending_ms = millis();
+  snprintf(g_ask.label, sizeof g_ask.label, "%s", label);
+  snprintf(g_ask.id, sizeof g_ask.id, "%s", id);
+  snprintf(g_ask.list.status, sizeof g_ask.list.status, "sending...");
+  g_ask.list.status_ms = g_pending_ms;
+  xSemaphoreGive(g_lock);
+  g_gen++;
+  return true;
+}
+
+void askPage(int dir) {
+  xSemaphoreTake(g_lock, portMAX_DELAY);
+  if (g_ask.mode == AskView::ANSWER) g_ask.want = agentsTextPage(g_ask.ans.page, g_ask.ans.pages, dir);
+  xSemaphoreGive(g_lock);
+  g_kick = true;
+}
+
+void askBack() {
+  xSemaphoreTake(g_lock, portMAX_DELAY);
+  g_ask.mode = AskView::LIST;
+  g_ask.ans = AgentText{};
+  g_ask.list.status[0] = '\0';
+  xSemaphoreGive(g_lock);
+  g_kick = true;
+  g_gen++;
+}
+
+void askSnapshot(AskView& v) {
+  if (!enabled()) return;
+  xSemaphoreTake(g_lock, portMAX_DELAY);
+  v = g_ask;
+  xSemaphoreGive(g_lock);
 }
 
 void keysSnapshot(KeysView& v) {

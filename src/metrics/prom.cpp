@@ -3,6 +3,7 @@
 
 #include "prom.h"
 
+#include <float.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -38,6 +39,7 @@ const Entry TABLE[] = {
     {"request_prompt_tokens_sum", F_REQ_PROMPT, Combine::SUM},       // vLLM
     {"request_generation_tokens_sum", F_REQ_GEN, Combine::SUM},      // vLLM
     {"request_prefill_kv_computed_tokens_sum", F_REQ_COMPUTED, Combine::SUM},  // vLLM
+    {"request_success_total", F_REQ_FINISHED, Combine::SUM},         // vLLM fallback for finished reqs
     {"cache_config_info", F_KV_POOL_TOKENS, Combine::KV_POOL_SIZE},  // vLLM, label
     {"preemptions_total", F_PREEMPTIONS, Combine::SUM},      // TensorFold
     {"num_preemptions_total", F_PREEMPTIONS, Combine::SUM},  // vLLM
@@ -57,6 +59,7 @@ const Entry HEALTH_TABLE[] = {
     {"completion_tokens_total", F_GEN_LIVE, Combine::SUM},
     {"prefill_seconds_total", F_HEALTH_PREFILL_S, Combine::SUM},
     {"cached_tokens_total", F_HEALTH_CACHED, Combine::SUM},
+    {"requests_total", F_REQ_FINISHED, Combine::SUM},
 };
 
 template <size_t N>
@@ -79,8 +82,8 @@ int streamSlot(const char* labels) {
   return (*end == '\0' && v >= 0 && v < SAMPLE_STREAMS) ? (int)v : -1;
 }
 
-void addTo(float& dst, float v) { dst = isnan(dst) ? v : dst + v; }
-void keepMax(float& dst, float v) { dst = (isnan(dst) || v > dst) ? v : dst; }
+void addTo(double& dst, double v) { dst = isnan(dst) ? v : dst + v; }
+void keepMax(double& dst, double v) { dst = (isnan(dst) || v > dst) ? v : dst; }
 
 }  // namespace
 
@@ -186,12 +189,16 @@ void PromParser::parseLine(char* line, size_t n) {
   const float v = (float)value;
   const int slot = labels ? streamSlot(labels) : -1;
   switch (e->combine) {
-    case Combine::SUM:
-      if (!isnan(v) && !isinf(v)) addTo(s_.v[e->field], v);
+    case Combine::SUM: {
+      const bool finite = !isnan(value) && fabs(value) <= FLT_MAX;  // past FLT_MAX would be inf in the float views
+      if (finite) addTo(s_.v[e->field], value);
       break;
-    case Combine::MAX:
-      if (!isnan(v) && !isinf(v)) keepMax(s_.v[e->field], v);
+    }
+    case Combine::MAX: {
+      const bool finite = !isnan(value) && fabs(value) <= FLT_MAX;  // past FLT_MAX would be inf in the float views
+      if (finite) keepMax(s_.v[e->field], value);
       break;
+    }
     case Combine::STREAM_KV:
       if (isnan(v) || isinf(v)) break;
       if (slot >= 0) {

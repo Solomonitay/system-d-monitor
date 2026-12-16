@@ -1,0 +1,84 @@
+# HELP nv_build_info nv-monitor version
+# TYPE nv_build_info gauge
+nv_build_info{version="0.9.1"} 1
+# HELP nv_uptime_seconds System uptime
+# TYPE nv_uptime_seconds gauge
+nv_uptime_seconds 388800
+# HELP nv_load_average System load average
+# TYPE nv_load_average gauge
+nv_load_average{interval="1m"} 4.12
+nv_load_average{interval="5m"} 3.85
+nv_load_average{interval="15m"} 3.40
+# HELP nv_cpu_usage_percent CPU utilization
+# TYPE nv_cpu_usage_percent gauge
+nv_cpu_usage_percent{cpu="overall"} 34.5
+nv_cpu_usage_percent{cpu="0",type="X925"} 48.0
+nv_cpu_usage_percent{cpu="1",type="X925"} 42.1
+nv_cpu_usage_percent{cpu="10",type="X725"} 18.4
+# HELP nv_cpu_temperature_celsius CPU temperature
+# TYPE nv_cpu_temperature_celsius gauge
+nv_cpu_temperature_celsius 86
+# HELP nv_cpu_frequency_mhz CPU frequency
+# TYPE nv_cpu_frequency_mhz gauge
+nv_cpu_frequency_mhz 3900
+# HELP nv_cpu_usage_peak_30m_percent Peak CPU utilization over the last 30 minutes
+# TYPE nv_cpu_usage_peak_30m_percent gauge
+nv_cpu_usage_peak_30m_percent 78.2
+# HELP nv_cpu_temperature_peak_30m_celsius Peak CPU temperature over the last 30 minutes
+# TYPE nv_cpu_temperature_peak_30m_celsius gauge
+nv_cpu_temperature_peak_30m_celsius 91.0
+# HELP nv_memory_total_bytes Total system memory
+# TYPE nv_memory_total_bytes gauge
+nv_memory_total_bytes 137438953472
+# HELP nv_memory_used_bytes Application memory used
+# TYPE nv_memory_used_bytes gauge
+nv_memory_used_bytes 101146480640
+# HELP nv_memory_bufcache_bytes Buffer and cache memory
+# TYPE nv_memory_bufcache_bytes gauge
+nv_memory_bufcache_bytes 19756849561
+# HELP nv_swap_total_bytes Total swap
+# TYPE nv_swap_total_bytes gauge
+nv_swap_total_bytes 8589934592
+# HELP nv_swap_used_bytes Swap used
+# TYPE nv_swap_used_bytes gauge
+nv_swap_used_bytes 0
+# HELP nv_nic_asic_temperature_celsius NIC ASIC temperature (mlx5/ConnectX, hottest sensor)
+# TYPE nv_nic_asic_temperature_celsius gauge
+nv_nic_asic_temperature_celsius 54
+# HELP nv_disk_total_bytes Filesystem total size
+# TYPE nv_disk_total_bytes gauge
+nv_disk_total_bytes{mountpoint="/boot/efi",device="/dev/nvme0n1p1",fstype="vfat"} 1073741824
+nv_disk_total_bytes{mountpoint="/",device="/dev/nvme0n1p2",fstype="ext4"} 1023275991040
+# HELP nv_disk_used_bytes Filesystem used bytes
+# TYPE nv_disk_used_bytes gauge
+nv_disk_used_bytes{mountpoint="/boot/efi",device="/dev/nvme0n1p1",fstype="vfat"} 134217728
+nv_disk_used_bytes{mountpoint="/",device="/dev/nvme0n1p2",fstype="ext4"} 657129996288
+# HELP nv_disk_avail_bytes Filesystem available bytes
+# TYPE nv_disk_avail_bytes gauge
+nv_disk_avail_bytes{mountpoint="/boot/efi",device="/dev/nvme0n1p1",fstype="vfat"} 939524096
+nv_disk_avail_bytes{mountpoint="/",device="/dev/nvme0n1p2",fstype="ext4"} 366145994752
+# HELP nv_gpu_info GPU device information
+# TYPE nv_gpu_info gauge
+nv_gpu_info{gpu="0",name="NVIDIA GB10"} 1
+# HELP nv_gpu_utilization_percent GPU compute utilization
+# TYPE nv_gpu_utilization_percent gauge
+nv_gpu_utilization_percent{gpu="0"} 84
+# HELP nv_gpu_temperature_celsius GPU temperature
+# TYPE nv_gpu_temperature_celsius gauge
+nv_gpu_temperature_celsius{gpu="0"} 72
+# HELP nv_gpu_power_watts GPU power draw
+# TYPE nv_gpu_power_watts gauge
+nv_gpu_power_watts{gpu="0"} 48.5
+# HELP nv_gpu_clock_mhz GPU clock speed
+# TYPE nv_gpu_clock_mhz gauge
+nv_gpu_clock_mhz{gpu="0",type="graphics"} 2100
+nv_gpu_clock_mhz{gpu="0",type="memory"} 2500
+# HELP nv_gpu_utilization_peak_30m_percent Peak GPU utilization over the last 30 minutes
+# TYPE nv_gpu_utilization_peak_30m_percent gauge
+nv_gpu_utilization_peak_30m_percent{gpu="0"} 96.0
+# HELP nv_gpu_temperature_peak_30m_celsius Peak GPU temperature over the last 30 minutes
+# TYPE nv_gpu_temperature_peak_30m_celsius gauge
+nv_gpu_temperature_peak_30m_celsius{gpu="0"} 84.0
+# HELP nv_gpu_power_peak_30m_watts Peak GPU power draw over the last 30 minutes
+# TYPE nv_gpu_power_peak_30m_watts gauge
+nv_gpu_power_peak_30m_watts{gpu="0"} 92.4

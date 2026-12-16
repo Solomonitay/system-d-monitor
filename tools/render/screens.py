@@ -20,12 +20,23 @@ OUT = os.path.join(ROOT, "docs", "images")
 SHOTS = [  # (file, page, theme)
     ("overview.png", "overview", "elementarish"),
     ("graphs.png", "graphs", "elementarish"),
+    ("health.png", "health", "elementarish"),
     ("settings.png", "settings", "elementarish"),
+    ("ask-list.png", "ask-list", "elementarish"),
+    ("ask-wait.png", "ask-wait", "elementarish"),
+    ("ask-answer.png", "ask-answer", "elementarish"),
+    ("ask-failed.png", "ask-failed", "elementarish"),
     ("models.png", "models", "SYSTEM-D"),
     ("models-armed.png", "models-armed", "SYSTEM-D"),
     ("models-p2.png", "models-p2", "SYSTEM-D"),
+    ("swap-loading.png", "swap-loading", "SYSTEM-D"),
+    ("swap-ready.png", "swap-ready", "SYSTEM-D"),
+    ("swap-failed.png", "swap-failed", "SYSTEM-D"),
     ("agents.png", "agents", "SYSTEM-D"),
     ("agents-detail.png", "agents-detail", "SYSTEM-D"),
+    ("keys.png", "keys", "elementarish"),
+    ("keys-agent.png", "keys-agent", "elementarish"),
+    ("keys-model.png", "keys-model", "elementarish"),
 ]
 GALLERY = ("themes.png", "overview", ["SYSTEM-D", "nord", "gruvbox_dark", "tokyo-night", "dracula", "solarized_light"])
 

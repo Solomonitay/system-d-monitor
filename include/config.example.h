@@ -12,18 +12,24 @@
 #define TZ_POSIX    "PST8PDT,M3.2.0,M11.1.0"   // header clock; POSIX TZ string
 #define HOSTNAME    "system-d-monitor"         // name on the router (DHCP); up to 31 letters, digits, hyphens
 
-// Servers to monitor, 1–4: { name, host, port }. name nullptr = host up to
-// the first dot. Use a host name your router's DNS knows (e.g. "gpu-box.lan")
-// or an IP: the ESP32 has no DNS search domain, so a bare "gpu-box" won't
-// resolve. Engines are detected automatically (vLLM or TensorFold).
+// Servers to monitor, 1–4:
+//   { name, host, port }
+//   { name, host, port, health_host, health_port, health_token }
+// name nullptr = host up to the first dot. Use a host name your router's DNS
+// knows (e.g. "gpu-box.lan") or an IP: the ESP32 has no DNS search domain, so
+// a bare "gpu-box" won't resolve. Engines are detected automatically (vLLM or
+// TensorFold). Optional health fields point at nv-monitor's Prometheus /metrics
+// (default port 9101, optional Bearer token); empty/nullptr health_host = off.
 #define SERVERS {                                            \
     {nullptr, "gpu-box.lan", 8000},     /* e.g. vLLM (default port 8000) */ \
+    /* {"spark", "dgx.lan", 40000, "dgx.lan", 9101, "my-secret-token"}, */  \
 }
 #define ROTATE_S    0             // auto-advance to the next server every N s (0 = off, or 5–3600)
 
 #define POLL_MS     2000          // /metrics every N ms (1000–30000); Settings can override until changed here
 #define CONNECT_MS  800           // max wait for a server to accept the connection (100–HTTP_MAX_MS); longer = "refused"
 #define READ_MS     1500          // max silence from the server while reading a reply (100–HTTP_MAX_MS); longer = "timeout"
+#define STUCK_AFTER_S 60          // seconds with running requests and no token progress -> STUCK (0 = off)
 #define HTTP_MAX_MS 5000          // hard cap on one HTTP request, start to finish (1000–30000)
 #define JSON_BUF_BYTES 8192       // per-server buffer for /health, /version and /v1/models (1024–32768)
 #define API_TOKEN   ""            // optional bearer token ("Authorization: Bearer <token>"); keep in gitignored config.h
@@ -52,3 +58,20 @@
 // `pio run -e ota -t upload` over Wi-Fi (USB still works). Empty = OTA off.
 // #define OTA_PASSWORD "choose-a-password"
 // #define OTA_HOSTNAME "sdm-screen"   // mDNS name, sdm-screen.local
+
+// GPU & machine health thresholds (SPEC.md §4.4, §7.5; tuned for DGX Spark GB10).
+// Warning / critical colours appear past these values. Set POWER_* to 0 to
+// disable GPU power colour warnings, or STUCK_S to 0 to disable the stuck hint.
+// #define HEALTH_TEMP_WARN_C    85    // GPU die & hottest thermal zone (°C)
+// #define HEALTH_TEMP_CRIT_C    95
+// #define HEALTH_POWER_WARN_W   90    // GPU die power draw (GPU W; 0 = off)
+// #define HEALTH_POWER_CRIT_W   115
+// #define HEALTH_MEM_WARN_PCT   80    // RAM / VRAM usage (%)
+// #define HEALTH_MEM_CRIT_PCT   92
+// #define HEALTH_CPU_WARN_PCT   85    // CPU usage (%)
+// #define HEALTH_CPU_CRIT_PCT   95
+// #define HEALTH_DISK_WARN_PCT  80    // root filesystem usage (%)
+// #define HEALTH_DISK_CRIT_PCT  90
+// #define HEALTH_STUCK_UTIL_PCT 80    // stuck hint: GPU util >= this (%) ...
+// #define HEALTH_STUCK_POWER_W  30    // ... while GPU power <= this (GPU W) and 0 tok/s
+// #define HEALTH_STUCK_S        15    // sustained seconds before flagging stuck (0 = off)
