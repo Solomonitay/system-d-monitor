@@ -24,7 +24,7 @@ static const char* GOLDEN_OVERVIEW = R"GOLDEN(╭─┐SYSTEM-D┌────�
 │  1  prefill     2.0%    21K  no data         │
 ╰──────────────────────────────────────────────╯
 ╭─┐Engine┌─────────────────────────────────────╮
-│ KV  31.4% ██████░░░░░░░░░░░░░  329K/1.0M tok │
+│ KV  31.4% ██████▒▒▒▓▒▒▒▒▓▒▒▒▒  329K/1.0M tok │
 ╰─┘≡└─┘poll 2s · ok 0.4s ago└────┘tap: graphs└─╯
 )GOLDEN";
 

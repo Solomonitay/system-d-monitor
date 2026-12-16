@@ -11,7 +11,8 @@ namespace {
 constexpr uint32_t H_LINE = 0x2500;  // ─
 constexpr uint32_t V_LINE = 0x2502;  // │
 constexpr uint32_t FULL = 0x2588;    // █
-constexpr uint32_t SHADE = 0x2591;   // ░
+constexpr uint32_t SHADE = 0x2592;   // ▒  unfilled remainder, brighter than the old ░
+constexpr uint32_t TICK = 0x2593;    // ▓  every 5th unfilled cell, a visible scale tick
 }  // namespace
 
 namespace {
@@ -67,6 +68,9 @@ void bar(Grid& g, int col, int row, int width, float pct, uint8_t role) {
   int filled = isnan(pct) ? 0 : (int)lroundf(fminf(fmaxf(pct, 0.0f), 100.0f) / 100.0f * width);
   for (int i = 0; i < width; i++) {
     if (i < filled) g.put(col + i, row, FULL, role);
+    // Every 5th unfilled cell is a ▓ tick so the empty area reads as a scale
+    // and the fill edge is crisp, not a flat blob.
+    else if (i % 5 == 4) g.put(col + i, row, TICK, theme::DIM);
     else g.put(col + i, row, SHADE, theme::DIM);
   }
 }

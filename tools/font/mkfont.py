@@ -28,6 +28,7 @@ EXTRA = [
     0x251C, 0x2524, 0x252C, 0x2534, 0x253C,  # ─│┌┐└┘├┤┬┴┼
     *range(0x2581, 0x2589),                  # ▁▂▃▄▅▆▇█
     0x2591,                                  # ░
+    0x2592, 0x2593,                          # ▒▓ (KV cache bar remainder + scale ticks)
 ]
 BRAILLE = list(range(0x2800, 0x2900))
 
