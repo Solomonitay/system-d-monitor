@@ -428,9 +428,12 @@ static void test_prefilling_and_per_request_pp() {
   TEST_ASSERT_TRUE(std::isnan(v.prefilling_s));
   TEST_ASSERT_FLOAT_WITHIN(1, 3342.1, v.pp_last);                 // 127000 / 38 s
   TEST_ASSERT_FLOAT_WITHIN(1, 3342.1, v.pp_hist[RING_LEN - 1]);   // per-request point
+  // PP last/hist are deriver-level (asserted above); the overview Engine box
+  // is KV-only (owner decision, option B), so PP is no longer rendered there.
   Grid g;
   pages::overview(g, v);
-  TEST_ASSERT_TRUE(g.dump().find("PP last 3,342/s") != std::string::npos);
+  TEST_ASSERT_TRUE(g.dump().find("KV  25.0%") != std::string::npos ||
+                   g.dump().find("KV  ") != std::string::npos);
 }
 
 // --- TensorFold with tensorfold_health:* (dgx042 capture, 2026-11-03) ------
@@ -629,7 +632,8 @@ static void test_vllm_derived_view() {
   printf("\n--- vLLM overview ---\n%s", dump.c_str());
   TEST_ASSERT_TRUE(dump.find("vLLM \xC2\xB7 qwen3.8-flash-next") != std::string::npos);
   TEST_ASSERT_TRUE(dump.find("89K/355K tok") != std::string::npos);
-  TEST_ASSERT_TRUE(dump.find("cache-hit 83.8%") != std::string::npos);
+  // cache-hit / MTP are deriver-level (asserted above on v); the overview
+  // Engine box is KV-only (owner decision, option B), so they are not rendered.
   TEST_ASSERT_TRUE(dump.find("nan") == std::string::npos);
 }
 

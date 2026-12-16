@@ -71,7 +71,7 @@ static void test_every_row_is_48_columns() {
 static std::string kvRow(const View& v) {
   std::istringstream in(render(pages::Page::OVERVIEW, v));
   std::string line;
-  for (int r = 0; r <= 16 && std::getline(in, line); r++) {}
+  for (int r = 0; r <= 18 && std::getline(in, line); r++) {}
   return line;
 }
 
@@ -127,7 +127,7 @@ static void test_overview_activity_states_and_stuck_hook() {
     TEST_ASSERT_EQUAL_INT(GRID_ROWS, rows);
     if (c.act == Activity::STUCK) {
       TEST_ASSERT_TRUE_MESSAGE(dump.find("no tok 1m14s") != std::string::npos, dump.c_str());
-      TEST_ASSERT_EQUAL_UINT8(theme::WARN, g.at(2, 8).fg);  // stuck timer in warning colour
+      TEST_ASSERT_EQUAL_UINT8(theme::WARN, g.at(2, 7).fg);  // stuck timer in warning colour
       TEST_ASSERT_TRUE(dump.find("W") == std::string::npos || dump.find("22W") == std::string::npos);
     }
   }

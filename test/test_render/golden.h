@@ -13,18 +13,18 @@ static const char* GOLDEN_OVERVIEW = R"GOLDEN(╭─┐SYSTEM-D┌────�
 ╭─┐Activity┌────────────────────────────┐120s┌─╮
 │ ＧＥＮＥＲＡＴＩＮＧ        １０１．３ tok/s │
 │                                         live │
-│ run 2/4 · wait 1           █▆▄▄▅▆███▇ ▄▄▆███ │
-│ prefilling 12s          ▁▁▁██████████ ██████ │
+│ run 2/4 · wait 1 · pref ▁▁▁█▇▆▆▇▇████ ▆▆▇███ │
 ╰──────────────────────────────────────────────╯
 ╭─┐Throughput┌─────────────────────────────────╮
 │ Today    １４２Ｋ tok              １８ req  │
-│                   gen                   done │
-│ Since boot  892K tok · 112 req               │
+│                                              │
+╰──────────────────────────────────────────────╯
+╭─┐Streams┌────────ctx─tokens───TTFT──────TG───╮
+│  0  decoding   31.4%   329K   1.2s  62.7/s   │
+│  1  prefill     2.0%    21K  no data         │
 ╰──────────────────────────────────────────────╯
 ╭─┐Engine┌─────────────────────────────────────╮
 │ KV  31.4% ██████░░░░░░░░░░░░░  329K/1.0M tok │
-│ PP last 3,354/s · TTFT 1.85s                 │
-│ MTP 48.9% · cache-hit 75.4%                  │
 ╰─┘≡└─┘poll 2s · ok 0.4s ago└────┘tap: graphs└─╯
 )GOLDEN";
 
