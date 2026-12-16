@@ -23,6 +23,7 @@
 #include "ui/models.h"
 #include "ui/ota_ui.h"
 #include "ui/pages.h"
+#include "ui/swap.h"
 #include "ui/widgets.h"
 
 static std::string render(pages::Page p, const View& v = demoView()) {
@@ -2492,6 +2493,151 @@ static void test_models_hit_confirm() {
   TEST_ASSERT_EQUAL_STRING("", v.status);
 }
 
+static void test_swap_parse() {
+  SwapView v;
+  TEST_ASSERT_TRUE(parseSwap("#W1|phase=loading|label=Qwen3.8 27B|min=3|ttft=|tps=|why=\n", v));
+  TEST_ASSERT_EQUAL(SwapPhase::LOADING, v.phase);
+  TEST_ASSERT_EQUAL_STRING("Qwen3.8 27B", v.label);
+  TEST_ASSERT_EQUAL(3, v.minutes);
+  TEST_ASSERT_EQUAL(0, v.ttft_ms);
+  TEST_ASSERT_EQUAL(0, v.tps10);
+  // No final newline, and CR LF, parse the same.
+  TEST_ASSERT_TRUE(parseSwap("#W1|phase=ready|label=X|min=4|ttft=420|tps=412|why=", v));
+  TEST_ASSERT_EQUAL(420, v.ttft_ms);
+  TEST_ASSERT_EQUAL(412, v.tps10);
+  TEST_ASSERT_TRUE(parseSwap("#W1|phase=ready|label=X|min=4|ttft=420|tps=412|why=\r\n", v));
+  TEST_ASSERT_EQUAL(420, v.ttft_ms);
+  TEST_ASSERT_TRUE(parseSwap("#W1|phase=failed|label=|min=0|ttft=|tps=|why=could not start", v));
+  TEST_ASSERT_EQUAL_STRING("could not start", v.why);
+  TEST_ASSERT_TRUE(parseSwap("#W1|phase=idle|label=|min=0|ttft=|tps=|why=\n", v));
+  TEST_ASSERT_EQUAL(SwapPhase::IDLE, v.phase);
+  // Anything else: false, with the view untouched.
+  v.phase = SwapPhase::READY;
+  strcpy(v.label, "keep");
+  const char* bad[] = {
+      "#W1|phase=loading|label=A|B|min=3|ttft=|tps=|why=\n",       // a bar in the label
+      "#W1|phase=loading|label=0123456789012345678901234567890|min=3|ttft=|tps=|why=\n",  // 31 characters
+      "#W1|phase=ready|label=X|min=0|ttft=70000|tps=|why=\n",      // a number over 65535
+      "#W1|phase=bogus|label=|min=0|ttft=|tps=|why=\n",
+      "#W1|phase=idle|label=|min=0|ttft=|tps=\n",                  // no why field
+      "#W1|phase=idle|min=0|label=|ttft=|tps=|why=\n",             // fields out of order
+      "#W1|phase=idle|label=|min=0|ttft=|tps=|why=\nextra\n",      // a second line
+      "#W2|phase=idle|label=|min=0|ttft=|tps=|why=\n",             // another version
+      "#W1|phase=idle|label=|min=|ttft=|tps=|why=\n",              // empty min
+  };
+  for (const char* b : bad) {
+    TEST_ASSERT_FALSE_MESSAGE(parseSwap(b, v), b);
+    TEST_ASSERT_EQUAL(SwapPhase::READY, v.phase);
+    TEST_ASSERT_EQUAL_STRING("keep", v.label);
+  }
+}
+
+static void test_swap_logic() {
+  SwapView v;
+  v.phase = SwapPhase::STOPPING;
+  TEST_ASSERT_TRUE(swapRunning(v));
+  v.phase = SwapPhase::LOADING;
+  TEST_ASSERT_TRUE(swapRunning(v));
+  v.phase = SwapPhase::WARMING;
+  TEST_ASSERT_TRUE(swapRunning(v));
+  v.phase = SwapPhase::IDLE;
+  TEST_ASSERT_FALSE(swapRunning(v));
+  v.phase = SwapPhase::READY;
+  TEST_ASSERT_FALSE(swapRunning(v));
+  v.phase = SwapPhase::FAILED;
+  TEST_ASSERT_FALSE(swapRunning(v));
+  // Which poll to add after /models.
+  v.phase = SwapPhase::IDLE;
+  TEST_ASSERT_FALSE(swapWanted("serving X", v, false));
+  TEST_ASSERT_TRUE(swapWanted("serving X", v, true));   // on entering the page
+  TEST_ASSERT_TRUE(swapWanted("switching Y 2m", v, false));
+  v.phase = SwapPhase::LOADING;
+  TEST_ASSERT_TRUE(swapWanted("serving X", v, false));
+  v.phase = SwapPhase::READY;
+  TEST_ASSERT_FALSE(swapWanted("serving X", v, false));
+  // The ladder.
+  uint8_t step[4];
+  v.phase = SwapPhase::STOPPING;
+  const uint8_t stopping[4] = {1, 2, 2, 2};
+  TEST_ASSERT_TRUE(swapLadder(v, step));
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(stopping, step, 4);
+  v.phase = SwapPhase::LOADING;
+  const uint8_t loading[4] = {0, 1, 2, 2};
+  TEST_ASSERT_TRUE(swapLadder(v, step));
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(loading, step, 4);
+  v.phase = SwapPhase::WARMING;
+  const uint8_t warming[4] = {0, 0, 1, 2};
+  TEST_ASSERT_TRUE(swapLadder(v, step));
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(warming, step, 4);
+  v.phase = SwapPhase::READY;
+  const uint8_t ready[4] = {0, 0, 0, 0};
+  TEST_ASSERT_TRUE(swapLadder(v, step));
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(ready, step, 4);
+  v.phase = SwapPhase::IDLE;
+  TEST_ASSERT_FALSE(swapLadder(v, step));
+  v.phase = SwapPhase::FAILED;
+  TEST_ASSERT_FALSE(swapLadder(v, step));
+  // The detail row.
+  char out[64];
+  v.phase = SwapPhase::LOADING;
+  v.minutes = 3;
+  strcpy(v.label, "Qwen3.8 27B");
+  swapDetail(v, out, sizeof out);
+  TEST_ASSERT_EQUAL_STRING("3m  Qwen3.8 27B", out);
+  v.label[0] = '\0';
+  swapDetail(v, out, sizeof out);
+  TEST_ASSERT_EQUAL_STRING("3m", out);
+  v.phase = SwapPhase::READY;
+  v.ttft_ms = 420;
+  v.tps10 = 412;
+  swapDetail(v, out, sizeof out);
+  TEST_ASSERT_EQUAL_STRING("41.2 tok/s  first token 0.42 s", out);
+  v.ttft_ms = 0;
+  v.tps10 = 0;
+  swapDetail(v, out, sizeof out);
+  TEST_ASSERT_EQUAL_STRING("not measured  first token not measured", out);
+  v.phase = SwapPhase::FAILED;
+  strcpy(v.why, "boom");
+  swapDetail(v, out, sizeof out);
+  TEST_ASSERT_EQUAL_STRING("boom", out);
+  v.why[0] = '\0';
+  swapDetail(v, out, sizeof out);
+  TEST_ASSERT_EQUAL_STRING("failed", out);
+  // A short buffer: cut, still NUL-terminated.
+  char tiny[6];
+  v.phase = SwapPhase::READY;
+  v.ttft_ms = 420;
+  v.tps10 = 412;
+  swapDetail(v, tiny, sizeof tiny);
+  TEST_ASSERT_LESS_THAN(6, strlen(tiny));
+  TEST_ASSERT_EQUAL('\0', tiny[strlen(tiny)]);
+}
+
+static void test_swap_page() {
+  ModelsView v;
+  TEST_ASSERT_TRUE(parseModelsPage(
+      "#M1|id=0123abcd|state=switching Qwen3.8 27B 3m loading-weights\n"
+      "1|Qwen3.8 27B|ready|C|chat\n", v));
+  TEST_ASSERT_TRUE(modelsSwapBusy(v));
+  // A tap on the row does nothing while it switches.
+  TEST_ASSERT_EQUAL(ModelsHit::NONE, modelsHit(30 * 10, 4 * 24 + 5, v).kind);
+  snprintf(v.state, sizeof v.state, "serving Qwen3.8 27B");
+  v.swap.phase = SwapPhase::IDLE;
+  ModelsHit h = modelsHit(30 * 10, 4 * 24 + 5, v);
+  TEST_ASSERT_EQUAL(ModelsHit::ROW, h.kind);
+  TEST_ASSERT_EQUAL(0, h.index);
+  TEST_ASSERT_FALSE(modelsSwapBusy(v));
+  v.swap.phase = SwapPhase::WARMING;
+  TEST_ASSERT_TRUE(modelsSwapBusy(v));
+  // The swap banner: the ladder and the detail row.
+  TEST_ASSERT_TRUE(parseSwap("#W1|phase=loading|label=Qwen3.8 27B|min=3|ttft=|tps=|why=\n", v.swap));
+  Grid g;
+  pages::models(g, v, "1:00");
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 15).c_str(), "stopping old"));
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 15).c_str(), "loading weights"));
+  TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 16).c_str(), "3m  Qwen3.8 27B"));
+}
+
 static void test_models_page() {
   ModelsView v;
   TEST_ASSERT_TRUE(parseModelsPage(MODELS_BODY, v));
@@ -2909,6 +3055,9 @@ int main() {
   RUN_TEST(test_models_hit_confirm);
   RUN_TEST(test_models_page);
   RUN_TEST(test_models_agents_and_poll);
+  RUN_TEST(test_swap_parse);
+  RUN_TEST(test_swap_logic);
+  RUN_TEST(test_swap_page);
   RUN_TEST(test_agents_readability);
   RUN_TEST(test_health_page_layout_and_colours);
   RUN_TEST(test_health_page_discrete_vram_and_alerts);

@@ -18,7 +18,7 @@ constexpr int STATE_ROW = 1, AGENTS_ROW = 2, RULE_ROW = 3;
 constexpr int FIRST_COL = 1, FIRST_ROW = 4, ROW_W = GRID_COLS - 2, ROW_H = 2, ROW_STEP = ROW_H + 1;
 constexpr int TEXT_COL = FIRST_COL + 2;              // icon at col 1, space at col 2, label/note from col 3
 constexpr int NOTE_MAX_COLS = FIRST_COL + ROW_W - TEXT_COL;  // 44 cols inside right margin
-constexpr int STATUS_ROW = 17, FOOT_ROW = GRID_ROWS - 2, MSG_ROW = 9;
+constexpr int SWAP_ROW = 15, SWAP_DETAIL_ROW = 16, STATUS_ROW = 17, FOOT_ROW = GRID_ROWS - 2, MSG_ROW = 9;
 // Pager (only with more than one page): the agents grid's (page_agents.cpp), cols 27-47 in thirds of 7.
 constexpr int PAGER_COL = 27, ARROW_W = 7, PAGER_W = 3 * ARROW_W;
 static_assert(TEXT_COL + sizeof(ModelsView::label[0]) - 1 + 1 + sizeof(ModelsView::st[0]) - 1 + 2 <= FIRST_COL + ROW_W,
@@ -274,10 +274,12 @@ ModelsHit modelsHit(int x, int y, const ModelsView& v) {
   }
   const int slot = (row - FIRST_ROW) / ROW_STEP, i = modelsPage(v.page, v.n, 0) * MODELS_PER_PAGE + slot;
   if (row < FIRST_ROW || (row - FIRST_ROW) % ROW_STEP >= ROW_H || slot >= MODELS_PER_PAGE || col < FIRST_COL ||
-      col >= FIRST_COL + ROW_W || i >= v.n || !v.act[i])
+      col >= FIRST_COL + ROW_W || i >= v.n || !v.act[i] || modelsSwapBusy(v))
     return {ModelsHit::NONE, -1};
   return {ModelsHit::ROW, i};
 }
+
+bool modelsSwapBusy(const ModelsView& v) { return swapRunning(v.swap) || strncmp(v.state, "switching", 9) == 0; }
 
 AgentsTap modelsConfirm(const ModelsView& v, const ModelsHit& h, uint32_t now_ms, KeysArm& arm) {
   return armTap(h.kind == ModelsHit::ROW && h.index >= 0 && h.index < v.n && v.act[h.index], true, h.index, v.id, now_ms, arm);
@@ -291,6 +293,28 @@ void modelsArmStatus(const ModelsView& v, const KeysArm& arm, char* out, size_t 
   if (arm.index < 0 || arm.index >= v.n) snprintf(out, len, "tap again to confirm");
   else if (v.force[arm.index]) snprintf(out, len, "FORCE: agents working - tap again");
   else snprintf(out, len, "tap again: %s", v.label[arm.index]);
+}
+
+// Rows 15-16: the swap as it stands. Running or ready: the four steps (done green, current orange and bold, to come
+// dim) over a detail line (minutes and model, or the first reply's speed); failed: the reason in red.
+void drawSwap(Grid& g, const ModelsView& v) {
+  static const char* const STEPS[4] = {"stopping old", "loading weights", "warming up", "ready"};
+  uint8_t step[4];
+  char detail[48];
+  swapDetail(v.swap, detail, sizeof detail);
+  if (v.swap.phase == SwapPhase::FAILED) {
+    g.text(FIRST_COL, SWAP_ROW, "swap failed", theme::STATE_BAD, ATTR_BOLD);
+    g.text(FIRST_COL, SWAP_DETAIL_ROW, detail, theme::STATE_BAD, ATTR_NONE, GRID_COLS - 1);
+  } else if (swapLadder(v.swap, step)) {
+    int col = FIRST_COL;
+    for (int i = 0; i < 4; i++) {
+      if (i) col = g.text(col, SWAP_ROW, "\xC2\xB7", theme::DIM);  // ·
+      col = g.text(col, SWAP_ROW, STEPS[i], step[i] == 0 ? theme::STATE_OK : step[i] == 1 ? theme::STATE_WAIT : theme::DIM,
+                   step[i] == 1 ? ATTR_BOLD : ATTR_NONE);
+    }
+    g.text(FIRST_COL, SWAP_DETAIL_ROW, detail, v.swap.phase == SwapPhase::READY ? theme::VALUE : theme::LABEL,
+           v.swap.phase == SwapPhase::READY ? ATTR_BOLD : ATTR_NONE, GRID_COLS - 1);
+  }
 }
 
 void pages::models(Grid& g, const ModelsView& v, const char* clock) {
@@ -350,7 +374,10 @@ void pages::models(Grid& g, const ModelsView& v, const char* clock) {
     drawClippedNote(g, TEXT_COL, row + 1, v.note[i], n_role);
   }
 
-  if (v.status[0]) {
+  drawSwap(g, v);
+  if (!v.status[0] && modelsSwapBusy(v)) {
+    g.text(FIRST_COL, STATUS_ROW, "swap running - one at a time", theme::LABEL, ATTR_NONE, GRID_COLS - 1);
+  } else if (v.status[0]) {
     if (v.prompt) {
       const bool forced = strncmp(v.status, "FORCE:", 6) == 0;
       g.text(FIRST_COL, STATUS_ROW, v.status, forced ? theme::STATE_WAIT : theme::TITLE, ATTR_BOLD, GRID_COLS - 1);
