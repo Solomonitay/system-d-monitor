@@ -15,7 +15,7 @@ static const char* GOLDEN_OVERVIEW = R"GOLDEN(╭─┐SYSTEM-D┌────�
 │                                         live │
 │ run 2/4 · wait 1 · pref ▁▁▁█▇▆▆▇▇████ ▆▆▇███ │
 ╰──────────────────────────────────────────────╯
-╭─┐Throughput┌─────────────────────────────────╮
+╭─┐Throughput┌───────┐boot 892K tok · 112 req┌─╮
 │ Today    １４２Ｋ tok              １８ req  │
 │                                              │
 ╰──────────────────────────────────────────────╯

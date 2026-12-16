@@ -170,6 +170,47 @@ static void test_overview_throughput_without_clock() {
   TEST_ASSERT_EQUAL_INT(GRID_ROWS, rows);
 }
 
+// The Throughput top edge carries the compact since-boot line once the clock is
+// set (the 2x totals then read Today), and the "clock not set" note while it is
+// not — the two never share the edge. A missing boot value shows "-" (the
+// cell() dash pattern), never the 7-char "no data".
+static void test_overview_throughput_since_boot_edge() {
+  // Clock set: the edge shows the since-boot totals, not "clock not set".
+  std::string dump = render(pages::Page::OVERVIEW, demoView());
+  TEST_ASSERT_TRUE_MESSAGE(dump.find("boot 892K tok \xC2\xB7 112 req") != std::string::npos,
+                           dump.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(dump.find("clock not set") == std::string::npos, dump.c_str());
+
+  // A missing boot value falls back to "-", never "no data" on the edge.
+  View v = demoView();
+  v.tokens_boot = NAN;
+  v.reqs_boot = NAN;
+  dump = render(pages::Page::OVERVIEW, v);
+  TEST_ASSERT_TRUE_MESSAGE(dump.find("boot - tok \xC2\xB7 - req") != std::string::npos,
+                           dump.c_str());
+  // The top edge row (row 9) carries it and stays 48 columns.
+  std::istringstream in(dump);
+  std::string line;
+  int rows = 0;
+  while (std::getline(in, line)) {
+    if (rows == 9) {
+      TEST_ASSERT_TRUE_MESSAGE(line.find("boot - tok") != std::string::npos, line.c_str());
+      TEST_ASSERT_EQUAL_INT_MESSAGE(GRID_COLS, displayCols(line), line.c_str());
+    }
+    rows++;
+  }
+  TEST_ASSERT_EQUAL_INT(GRID_ROWS, rows);
+
+  // Clock unset: the edge reverts to "clock not set" and drops the boot line.
+  v = demoView();
+  v.has_today = false;
+  v.tokens_today = NAN;
+  v.reqs_today = NAN;
+  dump = render(pages::Page::OVERVIEW, v);
+  TEST_ASSERT_TRUE_MESSAGE(dump.find("clock not set") != std::string::npos, dump.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(dump.find("boot 892K") == std::string::npos, dump.c_str());
+}
+
 static void test_empty_view_says_no_data() {
   View v;  // nothing received yet
   std::string ov = render(pages::Page::OVERVIEW, v);
@@ -2871,6 +2912,7 @@ int main() {
   RUN_TEST(test_kv_row_and_graphs_peak);
   RUN_TEST(test_overview_activity_states_and_stuck_hook);
   RUN_TEST(test_overview_throughput_without_clock);
+  RUN_TEST(test_overview_throughput_since_boot_edge);
 
   RUN_TEST(test_settings_screen);
   RUN_TEST(test_brightness_duty);
