@@ -2,7 +2,7 @@
 
 **Unreleased**
 
-- Alert band: when the server on screen is DOWN, the header's status row shows `SERVER DOWN` in the bad colour; no alert keeps the header as before
+- Alert band: the header's status row shows the most important active alert — server **DOWN** (bad), a **stuck request** (`STUCK_AFTER_S` with no token progress, warning), or **GPU / hottest-zone temperature** past the Health page's `HEALTH_TEMP_*` thresholds (warning, critical in the bad colour); no alert keeps the header as before
 - Optional per-server GPU & machine health monitoring via [`nv-monitor`](https://github.com/wentbackward/nv-monitor) Prometheus `/metrics` (`health_host`, `health_port`, optional Bearer `health_token` in `SERVERS`; empty = off, shows nothing)
 - Dedicated **Health** page (`Overview → Graphs → Health`) with 2× hero GPU temperature (°C) and GPU die power (`GPU W`), GPU utilization bar, hottest thermal zone (`Zone`, catching CPU hotspots on DGX Spark), ConnectX NIC temp, discrete VRAM or GB10 unified RAM, CPU, disk, optional throttle flag, and low-power + high-util + 0 tok/s `STUCK?` hint
 - Compact GPU health status notch on Overview's Throughput border when health is enabled, with configurable warning/critical thresholds (`HEALTH_*` in `config.h`)

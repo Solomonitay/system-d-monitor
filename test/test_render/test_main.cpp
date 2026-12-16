@@ -278,13 +278,15 @@ static void test_state_colours_in_every_theme() {
     v.state = w.state;
     Grid g;
     pages::overview(g, v);
-    if (w.state == ServerState::DOWN) {
-      // The alert band replaces the state on row 2 (SPEC.md §7.1).
+    if (w.state == ServerState::DOWN || w.state == ServerState::STUCK) {
+      // The alert band replaces the state on row 2 (SPEC.md §7.1.1).
       std::istringstream in(g.dump());
       std::string line;
       std::getline(in, line);
       std::getline(in, line);
-      TEST_ASSERT_TRUE_MESSAGE(line.find("SERVER DOWN") != std::string::npos, line.c_str());
+      TEST_ASSERT_TRUE_MESSAGE(
+          line.find(w.state == ServerState::DOWN ? "SERVER DOWN" : "REQUEST STUCK") != std::string::npos,
+          line.c_str());
     } else {
       TEST_ASSERT_EQUAL_UINT8(w.role, g.at(GRID_COLS - 3, 1).fg);  // last letter of the state, row 2
     }
@@ -3058,8 +3060,66 @@ static void test_alert_band() {
   TEST_ASSERT_TRUE_MESSAGE(line.find("SERVER DOWN") == std::string::npos, line.c_str());
 }
 
-// A WARN-level alert is drawn in the theme's warning colour. No current rule
-// produces one, so the band is drawn through a synthetic alert.
+// Stuck request and hot GPU rules (SPEC.md §7.1.1): the deriver's STUCK
+// state shows a WARN alert; the Health page's temperature thresholds drive
+// a WARN / CRIT GPU or ZONE alert, only while the health poll is fresh.
+static void test_alert_stuck_and_hot_rules() {
+  // STUCK (requests running, no token progress for STUCK_AFTER_S) → WARN.
+  View v = demoView();
+  v.state = ServerState::STUCK;
+  v.activity = Activity::STUCK;
+  alerts::Alert a = alerts::top(v);
+  TEST_ASSERT_EQUAL_UINT8(alerts::WARN, a.level);
+  TEST_ASSERT_EQUAL_STRING("REQUEST STUCK", a.text);
+  // Down beats stuck: the DOWN rule is first.
+  v.state = ServerState::DOWN;
+  a = alerts::top(v);
+  TEST_ASSERT_EQUAL_UINT8(alerts::CRIT, a.level);
+  TEST_ASSERT_EQUAL_STRING("SERVER DOWN", a.text);
+
+  // Cool health (demoHealthView: GPU 72°C under the 85°C warn, zone 86°C
+  // over it) alerts on the zone at WARN; the hotter reading wins.
+  v = demoHealthView();
+  v.state = ServerState::BUSY;
+  a = alerts::top(v);
+  TEST_ASSERT_EQUAL_UINT8(alerts::WARN, a.level);
+  TEST_ASSERT_EQUAL_STRING("ZONE 86\xC2\xB0" "C", a.text);
+  // Past warn on the GPU, hotter than the zone → WARN "GPU …".
+  v.health.gpu_temp_c = 88.0f;
+  a = alerts::top(v);
+  TEST_ASSERT_EQUAL_UINT8(alerts::WARN, a.level);
+  TEST_ASSERT_EQUAL_STRING("GPU 88\xC2\xB0" "C", a.text);
+  // Past crit → CRIT, same text.
+  v.health.gpu_temp_c = 96.0f;
+  a = alerts::top(v);
+  TEST_ASSERT_EQUAL_UINT8(alerts::CRIT, a.level);
+  TEST_ASSERT_EQUAL_STRING("GPU 96\xC2\xB0" "C", a.text);
+  // The hotter reading wins: a 97°C zone under a 72°C GPU alerts on ZONE.
+  v.health.gpu_temp_c = 72.0f;
+  v.health.zone_temp_c = 97.0f;
+  a = alerts::top(v);
+  TEST_ASSERT_EQUAL_UINT8(alerts::CRIT, a.level);
+  TEST_ASSERT_EQUAL_STRING("ZONE 97\xC2\xB0" "C", a.text);
+  // Stale health data never alerts on temperature.
+  v.health.stale = true;
+  v.health.ok = false;
+  TEST_ASSERT_EQUAL_UINT8(alerts::NONE, alerts::top(v).level);
+  // No health configured at all → no temperature alert.
+  v = demoView();
+  TEST_ASSERT_EQUAL_UINT8(alerts::NONE, alerts::top(v).level);
+  // The stuck alert is drawn across the row in the warning colour.
+  v = demoView();
+  v.state = ServerState::STUCK;
+  Grid g;
+  pages::overview(g, v);
+  const int start = widgets::CONTENT_COL +
+                    (widgets::CONTENT_END - widgets::CONTENT_COL - utf8Columns("REQUEST STUCK")) / 2;
+  for (int i = 0; i < utf8Columns("REQUEST STUCK"); i++)
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(theme::WARN, g.at(start + i, 1).fg, "REQUEST STUCK");
+}
+
+// A WARN-level alert is drawn in the theme's warning colour (the synthetic
+// alert also covers levels no current rule produces).
 static void test_alert_warn_colour() {
   Grid g;
   const alerts::Alert warn = alerts::alertForTest(alerts::WARN, demoView());
@@ -3139,6 +3199,7 @@ int main() {
   RUN_TEST(test_ask_result_and_hits);
   RUN_TEST(test_ask_page_draws);
   RUN_TEST(test_alert_band);
+  RUN_TEST(test_alert_stuck_and_hot_rules);
   RUN_TEST(test_alert_warn_colour);
   return UNITY_END();
 }
