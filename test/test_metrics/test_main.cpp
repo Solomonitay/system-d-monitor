@@ -429,12 +429,9 @@ static void test_prefilling_and_per_request_pp() {
   TEST_ASSERT_TRUE(std::isnan(v.prefilling_s));
   TEST_ASSERT_FLOAT_WITHIN(1, 3342.1, v.pp_last);                 // 127000 / 38 s
   TEST_ASSERT_FLOAT_WITHIN(1, 3342.1, v.pp_hist[RING_LEN - 1]);   // per-request point
-  // PP last/hist are deriver-level (asserted above); the overview Engine box
-  // is KV-only (owner decision, option B), so PP is no longer rendered there.
   Grid g;
   pages::overview(g, v);
-  TEST_ASSERT_TRUE(g.dump().find("KV  25.0%") != std::string::npos ||
-                   g.dump().find("KV  ") != std::string::npos);
+  TEST_ASSERT_TRUE(g.dump().find("PP last 3,342/s") != std::string::npos);
 }
 
 // --- TensorFold with tensorfold_health:* (dgx042 capture, 2026-11-03) ------
