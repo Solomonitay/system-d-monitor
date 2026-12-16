@@ -118,14 +118,14 @@ static void expect48x20(const std::string& stripped) {
 void setUp() {}
 void tearDown() {}
 
-// Both pages from the demo view render as a clean 20 x 48 grid.
-static void test_ansi_overview_and_graphs_are_48x20() {
-  for (auto p : {pages::Page::OVERVIEW, pages::Page::GRAPHS}) {
+// Every dashboard page from the demo view renders as a clean 20 x 48 grid.
+static void test_ansi_dashboard_pages_are_48x20() {
+  for (auto p : {pages::Page::OVERVIEW, pages::Page::GRAPHS, pages::Page::THROUGHPUT}) {
     std::string coloured = ansiFor(p, demoView(), true);
     std::string stripped = stripAnsi(coloured);
 
     // 24-bit SGR present in the raw coloured output.
-    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(coloured.c_str(), "\x1b[38;2;"), p == pages::Page::OVERVIEW ? "overview" : "graphs");
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(coloured.c_str(), "\x1b[38;2;"), "colour output");
 
     // Exactly 20 lines, each 48 display columns wide.
     expect48x20(stripped);
@@ -220,7 +220,7 @@ static void test_control_codes_are_neutralised() {
 
 int main() {
   UNITY_BEGIN();
-  RUN_TEST(test_ansi_overview_and_graphs_are_48x20);
+  RUN_TEST(test_ansi_dashboard_pages_are_48x20);
   RUN_TEST(test_plain_has_no_escapes);
   RUN_TEST(test_poller_fixture_vllm);
   RUN_TEST(test_poller_down);

@@ -57,7 +57,9 @@ void boxTop(Grid& g, int row, uint8_t box, const char* title, const char* right,
   edgeEnd(g, row, col, Edge::TOP, box, right, right_role);
 }
 
-void boxBottom(Grid& g, int row, uint8_t box) { edgeEnd(g, row, edgeStart(g, row, Edge::BOTTOM, box), Edge::BOTTOM, box); }
+void boxBottom(Grid& g, int row, uint8_t box, const char* right, uint8_t right_role) {
+  edgeEnd(g, row, edgeStart(g, row, Edge::BOTTOM, box), Edge::BOTTOM, box, right, right_role);
+}
 
 void boxRow(Grid& g, int row, uint8_t box) {
   g.put(0, row, V_LINE, box);

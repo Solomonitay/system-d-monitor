@@ -24,8 +24,8 @@ as worked examples throughout. Decisions are in §12.
 - Started with one server (`dgx042`, TensorFold 1.1.8). Since 2026-11-01
   it monitors two: `dgx042` (TensorFold) and `dick6000` (vLLM 0.33). Tap
   left or right to switch between them.
-- Two pages: **overview** (the sketch layout, §7.1) and **graphs**
-  (120 s braille charts).
+- Pages: **overview** (the sketch layout, §7.1), **graphs** (120 s braille
+  charts) and **throughput** (rates & totals, §7.1b, 2026-12-16).
 - Honest numbers: anything unavailable reads **`no data`** (§5), never a
   fake 0. Restarts and outages show as gaps, not spikes.
 - Survives Wi-Fi drops, server restarts and server downtime without a
@@ -490,37 +490,41 @@ Values are illustrative, and assume TensorFold already exports Appendix A.
 
 ### 7.1 Overview
 
+The 2026-12-16 owner decision restored the pre-#3 activity look (no 2×
+activity hero, no live tok/s box), moved everything rate/total-related onto
+the new **Throughput page** (§7.1b), and spent the freed rows on more stream
+rows (4, the pre-#3 norm). Stuck detection is kept: the header's state label
+carries a `· no tok Nm` suffix while stuck.
+
 ```
 ╭─┐SYSTEM-D┌─────┐11-02-26 12:47:33 PM┌─┐⣀⣤⣶⣿┌─╮
 │ gpu-box · 192.168.1.50               OK BUSY │
 │ TensorFold · deepseek-v4.1-flash-1017        │
 ╰──────────────────────────────────────────────╯
-╭─┐Activity┌────────────────────────────┐120s┌─╮
-│ ＧＥＮＥＲＡＴＩＮＧ        １０１．３ tok/s │
-│                                         live │
-│ run 2/4 · wait 1           █▆▄▄▅▆███▇ ▄▄▆███ │
-│ prefilling 12s          ▁▁▁██████████ ██████ │
-╰──────────────────────────────────────────────╯
 ╭─┐Throughput┌─────────────────────────────────╮
-│ Today    １４２Ｋ tok              １８ req  │
-│                   gen                   done │
-│ Since boot  892K tok · 112 req               │
+│ PP last 3,354/s · prefilling 12s             │
+│ run 2/4 · wait 1 · TG avg 95.1 · max 104.2   │
+│ KV  31.4% ██████▒▒▒▓▒▒▒▒▓▒▒▒▒  329K/1.0M tok │
 ╰──────────────────────────────────────────────╯
-╭─┐Engine┌─────────────────────────────────────╮
-│ KV  31.4% ██████░░░░░░░░░░░░░  329K/1.0M tok │
-│ PP last 3,354/s · TTFT 1.85s                 │
-│ MTP 48.9% · cache-hit 75.4%                  │
+╭─┐Streams┌────────ctx─tokens───TTFT──────TG───╮
+│  0  decoding   31.4%   329K   1.2s  62.7/s   │
+│  1  prefill     2.0%    21K  no data         │
+│  2  idle        0.0%      0                  │
+│  3  idle        0.0%      0                  │
+│                                              │
+╰──────────────────────────────────────────────╯
+╭─┐Averages┌───────────────────────────────────╮
+│ TTFT 1.85s · MTP 48.9% · cache-hit 75.4%     │
+╰──────────────────────────────────────────────╯
 ╰─┘≡└─┘poll 2s · ok 0.4s ago└────┘tap: graphs└─╯
 ```
 
-(The 2× hero glyphs `ＧＥＮＥＲＡＴＩＮＧ`, `１０１．３`, `１４２Ｋ`, `１８` are written in fullwidth characters to show their width. On the device each character is drawn at 2× and spans 2 columns × 2 rows.)
-
 | Rows | Box | Content |
 |---|---|---|
-| 1–4 | header (BORDER) | top edge: `┐SYSTEM-D┌─────┐11-02-26 7:42:10 PM┌─┐` (two notches; the border between them is the divider, 5–6 columns; the date is **MM-DD-YY** and the date + time notch sits one `─` from the Wi-Fi notch; user request, 2026-11-02) and the Wi-Fi strength as braille bars `┐⣀⣤⣶⣿┌` in the top-right notch (RSSI ≥ −55/−67/−75/−85 dBm → 4/3/2/1 lit; lit bars in the fixed state colours: 3–4 green, 2 orange, 1 red, unlit dim; user request, 2026-11-08); row 2: **server name · IP** (the resolved address), state right-aligned (§8); row 3: **engine · model**; bottom edge |
-| 5–10 | Activity (BOX2) | top-right notch shows the sparkline span (`120s`, `60s`, `5m`, …); rows 6–7: 2× prominent activity state (`GENERATING` good, `PREFILLING` prefill, `QUEUED` title, `STUCK` warn, `IDLE` dim) on the left and 2× live decode speed (`tok/s` / `live`) on the right; rows 8–9: `run x/max · wait n` and contextual sub-line (`no tok 1m14s` [plus `· 22W` if `gpu_power_w` hook is populated] in warn when `STUCK`, `prefilling Ns` in prefill, `waiting in queue` when `QUEUED`, blank when `IDLE`) beside the 2-row 60-sample pixel-bar speed trend |
-| 11–15 | Throughput (BOX3) | rows 12–13: 2× tokens generated and requests finished **Today** (reset at local midnight via NTP); row 14: **Since boot** totals. When the NTP clock is not set, rows 12–13 promote **Since boot** to the 2× row and row 14 reads `clock not set · counting since boot` |
-| 16–20 | Engine (BOX4) | row 17: KV cache % with wide dynamic bar (3–22 cells) and `used/cap tok` (`KV peak` lives on Graphs); row 18: `PP last … · TTFT …`; row 19: `MTP … · cache-hit …`; bottom edge = footer: `┘≡└` settings notch, `┘poll 2s · ok 0.4s ago└` (or the problem, §8), `┘tap: graphs└` or `┘1/2└` |
+| 1–4 | header (BORDER) | top edge: `┐SYSTEM-D┌─────┐11-02-26 7:42:10 PM┌─┐` (two notches; the border between them is the divider, 5–6 columns; the date is **MM-DD-YY** and the date + time notch sits one `─` from the Wi-Fi notch; user request, 2026-11-02) and the Wi-Fi strength as braille bars `┐⣀⣤⣶⣿┌` in the top-right notch (RSSI ≥ −55/−67/−75/−85 dBm → 4/3/2/1 lit; lit bars in the fixed state colours: 3–4 green, 2 orange, 1 red, unlit dim; user request, 2026-11-08); row 2: **server name · IP** (the resolved address), state right-aligned (§8; while `STUCK` it reads `STUCK · no tok 1m14s` — the stuck hook, owner decision 2026-12-16); row 3: **engine · model**; bottom edge |
+| 4–8 | Throughput (BOX2) | row 5: `PP last 3,354/s · prefilling 12s` (or `PP …/s · avg …` when the engine counts prompt tokens live); row 6: `run x/max · wait n · TG avg … · max …`; row 7: KV cache % with wide dynamic bar (3–22 cells) and `used/cap tok` (`KV peak` lives on Graphs); bottom edge |
+| 9–15 | Streams (BOX3) | column labels in the top edge (`ctx`, `tokens`, `TTFT`, `TG`), over their columns; rows 10–14: 5 stream rows (`id · state · ctx% · tokens · TTFT · TG`; `-` for a missing cell, one `no data` when a whole pair is missing); bottom edge |
+| 16–19 | Averages (BOX4) | top edge: `Averages`, and the compact GPU health badge rides it when `health_host` is configured (`GPU 72°C · 48W · 84%`, `ZONE …`, `THROTTLE …`, `STUCK? …`); row 17: `TTFT … · MTP … · cache-hit …` (one `no data` when all three are missing); bottom edge = footer: `┘≡└` settings notch, `┘poll 2s · ok 0.4s ago└` (or the problem, §8), `┘tap: graphs└` or `┘1/2└` |
 
 **Decode ≠ prefill:** the decode (TG) and prefill (PP) numbers and graphs
 always use two distinct colours (`decode`, `prefill` in §6), so the two
@@ -547,6 +551,40 @@ the Health page's temperature thresholds (`HEALTH_TEMP_WARN_C` /
 `HEALTH_TEMP_CRIT_C`) → WARN `GPU 87°C` / `ZONE 96°C`, CRIT with the value
 in the bad colour. The alert replaces the state on row 2; the footer keeps
 the reason.
+### 7.1b Throughput (own page, 2026-12-16)
+
+Reached by the tap cycle overview → graphs → **throughput** → health (when
+configured). The pre-#3 Throughput box's content, plus the cumulative totals
+and the KV bar:
+
+```
+╭─┐SYSTEM-D┌─────┐11-02-26 12:47:33 PM┌─┐⣀⣤⣶⣿┌─╮
+│ gpu-box · 192.168.1.50               OK BUSY │
+│ TensorFold · deepseek-v4.1-flash-1017        │
+╰──────────────────────────────────────────────╯
+╭─┐Throughput┌───────────────────────┐120s┌─╮
+│ TG １０１．３ tok/s      ▁▁▁█▇▆▆▇▇████ ▆▆▇███ │
+│                 live                │
+│ TG avg 95.1 · max 104.2             │
+│ PP last 3,354/s · prefilling 12s    │
+│ run 2/4 · wait 1                    │
+╰──────────────────────────────────────────╯
+╭─┐Cumulative┌──────────────────────────┐today┌─╮
+│ Today    １４２Ｋ tok              １８ req  │
+│                                              │
+╰────────────┘boot 892K tok · 112 req─────────╯
+╭─┐KV cache┌───────────────────────────────────╮
+│ KV  31.4% ██████▒▒▒▓▒▒▒▒▓▒▒▒▒  329K/1.0M tok │
+│                                              │
+╰─┘≡└─┘poll 2s · ok 0.4s ago└──┘tap: overview└─╯
+```
+
+| Rows | Box | Content |
+|---|---|---|
+| 1–4 | header (BORDER) | as §7.1 |
+| 4–10 | Throughput (BOX2) | top-right notch: the sparkline span; rows 5–6: `TG` + 2× live decode speed + 2-row 60-sample pixel-bar trend; row 7: `TG avg … · max …`; row 8: `PP last … · prefilling Ns` (or `PP …/s · avg …`); row 9: `run x/max · wait n`; bottom edge |
+| 11–14 | Cumulative (BOX3) | top edge: `today` once the NTP clock is set, else `clock not set` (the 2× totals then read **Since boot**); rows 12–13: 2× tokens generated and requests finished **Today** (reset at local midnight via NTP); bottom edge keeps the compact since-boot line (`boot 892K tok · 112 req`, PR #11) while the clock is set; a missing value shows `-`, never `no data` |
+| 15–19 | KV cache (BOX4) | row 16: KV cache % with wide dynamic bar (3–22 cells) and `used/cap tok`, `· peak …` from the history window; bottom edge = footer (`┘tap: overview└`) |
 
 ### 7.2 Graphs
 
@@ -663,10 +701,10 @@ When `AGENTS_HOST` is configured in `include/config.h`, tapping through pages cy
 
 ### 7.6 Health (optional, per server)
 
-Shown in the centre-tap cycle (`overview → graphs → health → …`) only for
-servers with `health_host` configured in `SERVERS`. Switching to a server
-without a health source returns to `overview`. When enabled, Overview's
-`Throughput` top border also shows a compact right-hand health notch
+Shown in the centre-tap cycle (`overview → graphs → throughput → health → …`)
+only for servers with `health_host` configured in `SERVERS`. Switching to a
+server without a health source returns to `overview`. When enabled,
+Overview's `Averages` top edge also shows a compact right-hand health notch
 (`GPU 72°C · 48W · 84%`, or `ZONE 95°C · 48W`, `THROTTLE …`, `STUCK? …`,
 `GPU offline`); when disabled, Overview and Graphs are unchanged.
 
@@ -744,7 +782,7 @@ the new baseline (so it can trigger restart detection).
 |---|---|
 | tap left third (x < 160) | previous server (with > 1 server) |
 | tap right third (x ≥ 320) | next server (with > 1 server) |
-| tap centre (anywhere with 1 server) | overview ↔ graphs |
+| tap centre (anywhere with 1 server) | page cycle: overview → graphs → throughput → health (when configured) → agents… → overview |
 | tap bottom-left corner (`≡`, row 20, x < 120) | Settings (§7.3) |
 | hold 0.7–2.2 s | nothing (it used to cycle the theme; with 42 themes that moved to Settings) |
 | hold ≥ 2.2 s, without dragging | **screen off** (`SLEEP_HOLD_MS`; the README says "3 s" on purpose, so counting to three always works): the backlight goes off as soon as the 2.2 s pass (finger still down; lifting it doesn't wake). Only the backlight: polling continues, so history and averages are current on wake; redraws and auto-rotate pause. Not saved, so a reboot comes back on (user request, 2026-11-02) |

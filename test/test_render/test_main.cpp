@@ -58,7 +58,7 @@ static void test_graphs_matches_golden() {
 }
 
 static void test_every_row_is_48_columns() {
-  for (auto p : {pages::Page::OVERVIEW, pages::Page::GRAPHS}) {
+  for (auto p : {pages::Page::OVERVIEW, pages::Page::GRAPHS, pages::Page::THROUGHPUT}) {
     std::istringstream in(render(p));
     std::string line;
     int rows = 0;
@@ -70,11 +70,12 @@ static void test_every_row_is_48_columns() {
   }
 }
 
-// Row 17 of the dump (index 16: the KV row in the Engine box) as a string.
+// Row 7 of the dump (index 6: the KV row in the overview's Throughput box) as
+// a string.
 static std::string kvRow(const View& v) {
   std::istringstream in(render(pages::Page::OVERVIEW, v));
   std::string line;
-  for (int r = 0; r <= 18 && std::getline(in, line); r++) {}
+  for (int r = 0; r <= 7 && std::getline(in, line); r++) {}
   return line;
 }
 
@@ -98,69 +99,21 @@ static void test_kv_row_and_graphs_peak() {
   TEST_ASSERT_TRUE_MESSAGE(row.find("1.0M/1.0M tok \xE2\x94\x82") != std::string::npos, row.c_str());
 }
 
-static void test_overview_activity_states_and_stuck_hook() {
-  const struct { Activity act; ServerState st; uint8_t role; } cases[] = {
-      {Activity::IDLE, ServerState::IDLE, theme::DIM},
-      {Activity::GENERATING, ServerState::BUSY, theme::GOOD},
-      {Activity::PREFILLING, ServerState::BUSY, theme::PREFILL},
-      {Activity::QUEUED, ServerState::BUSY, theme::TITLE},
-      {Activity::STUCK, ServerState::STUCK, theme::WARN},
-  };
-  for (const auto& c : cases) {
-    View v = demoView();
-    v.activity = c.act;
-    v.state = c.st;
-    if (c.act == Activity::STUCK) {
-      v.tg_live = 0;
-      v.prefilling_s = NAN;
-      v.stuck_s = 74;
-    }
-    Grid g;
-    pages::overview(g, v);
-    TEST_ASSERT_EQUAL_UINT8(c.role, g.at(2, 5).fg);  // 2× state hero colour
-    std::string dump = g.dump();
-    TEST_ASSERT_TRUE(dump.find("nan") == std::string::npos);
-    std::istringstream in(dump);
-    std::string line;
-    int rows = 0;
-    while (std::getline(in, line)) {
-      TEST_ASSERT_EQUAL_INT_MESSAGE(GRID_COLS, displayCols(line), line.c_str());
-      rows++;
-    }
-    TEST_ASSERT_EQUAL_INT(GRID_ROWS, rows);
-    if (c.act == Activity::STUCK) {
-      TEST_ASSERT_TRUE_MESSAGE(dump.find("no tok 1m14s") != std::string::npos, dump.c_str());
-      TEST_ASSERT_EQUAL_UINT8(theme::WARN, g.at(2, 7).fg);  // stuck timer in warning colour
-      TEST_ASSERT_TRUE(dump.find("W") == std::string::npos || dump.find("22W") == std::string::npos);
-    }
-  }
-  // Optional GPU power hook: when populated while STUCK, annotates the stuck line.
+// The stuck hook lives on the header state now (owner decision, 2026-12-16:
+// the pre-#3 look is back, no activity hero). The header's right-aligned state
+// shows "STUCK" plus the compact time without token progress; the GPU health
+// badge keeps its own "STUCK?" hint on the Streams edge.
+static void test_overview_stuck_hook_in_header() {
   View v = demoView();
-  v.activity = Activity::STUCK;
   v.state = ServerState::STUCK;
+  v.activity = Activity::STUCK;
   v.tg_live = 0;
   v.prefilling_s = NAN;
   v.stuck_s = 74;
-  v.gpu_power_w = 22.0f;
   Grid g;
   pages::overview(g, v);
   std::string dump = g.dump();
-  TEST_ASSERT_TRUE_MESSAGE(dump.find("no tok 1m14s \xC2\xB7 22W") != std::string::npos, dump.c_str());
-  std::istringstream in(dump);
-  std::string line;
-  while (std::getline(in, line)) TEST_ASSERT_EQUAL_INT_MESSAGE(GRID_COLS, displayCols(line), line.c_str());
-}
-
-static void test_overview_throughput_without_clock() {
-  View v = demoView();
-  v.clock[0] = '\0';
-  v.has_today = false;
-  v.tokens_today = NAN;
-  v.reqs_today = NAN;
-  std::string dump = render(pages::Page::OVERVIEW, v);
-  TEST_ASSERT_TRUE_MESSAGE(dump.find("Today") == std::string::npos, dump.c_str());
-  TEST_ASSERT_TRUE_MESSAGE(dump.find("Since") != std::string::npos, dump.c_str());
-  TEST_ASSERT_TRUE_MESSAGE(dump.find("clock not set") != std::string::npos, dump.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(dump.find("STUCK \xC2\xB7 no tok 1m14s") != std::string::npos, dump.c_str());
   TEST_ASSERT_TRUE(dump.find("nan") == std::string::npos);
   std::istringstream in(dump);
   std::string line;
@@ -170,32 +123,48 @@ static void test_overview_throughput_without_clock() {
     rows++;
   }
   TEST_ASSERT_EQUAL_INT(GRID_ROWS, rows);
+
+  // A stuck view with no timer yet: the plain "STUCK" label, nothing appended.
+  v.stuck_s = NAN;
+  pages::overview(g, v);
+  dump = g.dump();
+  TEST_ASSERT_TRUE_MESSAGE(dump.find("STUCK \xC2\xB7") == std::string::npos, dump.c_str());
+  TEST_ASSERT_TRUE(dump.find("STUCK") != std::string::npos);
+
+  // Non-stuck states never grow a timer suffix.
+  v = demoView();  // BUSY, no stuck
+  v.stuck_s = 74;
+  pages::overview(g, v);
+  dump = g.dump();
+  TEST_ASSERT_TRUE_MESSAGE(dump.find("no tok") == std::string::npos, dump.c_str());
 }
 
-// The Throughput top edge carries the compact since-boot line once the clock is
-// set (the 2x totals then read Today), and the "clock not set" note while it is
-// not — the two never share the edge. A missing boot value shows "-" (the
-// cell() dash pattern), never the 7-char "no data".
-static void test_overview_throughput_since_boot_edge() {
-  // Clock set: the edge shows the since-boot totals, not "clock not set".
-  std::string dump = render(pages::Page::OVERVIEW, demoView());
+// The Throughput page carries the PR #11 since-boot data: the compact boot
+// line on the Cumulative box's bottom edge once the clock is set (the 2×
+// totals then read Today), the "clock not set" note while it is not, and "-"
+// (the cell() dash pattern) for a missing boot value, never the 7-char
+// "no data".
+static void test_throughput_page_totals_and_boot_line() {
+  // Clock set: the bottom edge shows the since-boot totals, not "clock not set".
+  std::string dump = render(pages::Page::THROUGHPUT, demoView());
   TEST_ASSERT_TRUE_MESSAGE(dump.find("boot 892K tok \xC2\xB7 112 req") != std::string::npos,
                            dump.c_str());
   TEST_ASSERT_TRUE_MESSAGE(dump.find("clock not set") == std::string::npos, dump.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(dump.find("Today") != std::string::npos, dump.c_str());
 
   // A missing boot value falls back to "-", never "no data" on the edge.
   View v = demoView();
   v.tokens_boot = NAN;
   v.reqs_boot = NAN;
-  dump = render(pages::Page::OVERVIEW, v);
+  dump = render(pages::Page::THROUGHPUT, v);
   TEST_ASSERT_TRUE_MESSAGE(dump.find("boot - tok \xC2\xB7 - req") != std::string::npos,
                            dump.c_str());
-  // The top edge row (row 9) carries it and stays 48 columns.
+  // The bottom edge row (row 14) carries it and stays 48 columns.
   std::istringstream in(dump);
   std::string line;
   int rows = 0;
   while (std::getline(in, line)) {
-    if (rows == 9) {
+    if (rows == 14) {
       TEST_ASSERT_TRUE_MESSAGE(line.find("boot - tok") != std::string::npos, line.c_str());
       TEST_ASSERT_EQUAL_INT_MESSAGE(GRID_COLS, displayCols(line), line.c_str());
     }
@@ -203,13 +172,16 @@ static void test_overview_throughput_since_boot_edge() {
   }
   TEST_ASSERT_EQUAL_INT(GRID_ROWS, rows);
 
-  // Clock unset: the edge reverts to "clock not set" and drops the boot line.
+  // Clock unset: the totals promote Since boot, the top note says "clock not
+  // set", and the boot line drops off the edge.
   v = demoView();
   v.has_today = false;
   v.tokens_today = NAN;
   v.reqs_today = NAN;
-  dump = render(pages::Page::OVERVIEW, v);
+  dump = render(pages::Page::THROUGHPUT, v);
   TEST_ASSERT_TRUE_MESSAGE(dump.find("clock not set") != std::string::npos, dump.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(dump.find("Since") != std::string::npos, dump.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(dump.find("Today") == std::string::npos, dump.c_str());
   TEST_ASSERT_TRUE_MESSAGE(dump.find("boot 892K") == std::string::npos, dump.c_str());
 }
 
@@ -3057,7 +3029,7 @@ static void test_overview_health_badge_only_when_enabled() {
   pages::graphs(g, v);
   TEST_ASSERT_TRUE(g.dump().find("tap: health") != std::string::npos);
   pages::graphs(g, demoView());
-  TEST_ASSERT_TRUE(g.dump().find("tap: overview") != std::string::npos);
+  TEST_ASSERT_TRUE(g.dump().find("tap: throughput") != std::string::npos);
 }
 
 
@@ -3189,9 +3161,8 @@ int main() {
   RUN_TEST(test_every_row_is_48_columns);
   RUN_TEST(test_empty_view_says_no_data);
   RUN_TEST(test_kv_row_and_graphs_peak);
-  RUN_TEST(test_overview_activity_states_and_stuck_hook);
-  RUN_TEST(test_overview_throughput_without_clock);
-  RUN_TEST(test_overview_throughput_since_boot_edge);
+  RUN_TEST(test_overview_stuck_hook_in_header);
+  RUN_TEST(test_throughput_page_totals_and_boot_line);
 
   RUN_TEST(test_settings_screen);
   RUN_TEST(test_brightness_duty);
