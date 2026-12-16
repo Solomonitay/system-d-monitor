@@ -18,6 +18,7 @@
 #include "fetch.h"
 #include "gfx/grid.h"
 #include "gfx/theme.h"
+#include "mirror_config.h"
 #include "poll.h"
 #include "ui/demo_view.h"
 #include "ui/pages.h"
@@ -204,6 +205,197 @@ static void test_poller_down() {
   TEST_ASSERT_TRUE_MESSAGE(stripped.find("DOWN") != std::string::npos, stripped.c_str());
 }
 
+// Health endpoint (nv-monitor /metrics on the health host): the same Deriver path as the board, so
+// the overview badge and the health page render from the fixture's values.
+static void test_poller_health_fixture() {
+  std::string metrics = readVllm("metrics.txt");
+  std::string version = readVllm("version.json");
+  std::string models  = readVllm("v1_models.json");
+  std::string health  = readVllm("health.txt");
+  std::string nv = readFixtureIn("nv-monitor-dgx-spark", "metrics.txt");
+
+  MirrorPoller poller(
+      [&](const std::string& path) -> Reply {
+        Reply r;
+        r.curl_rc = 0;
+        r.status = 200;
+        if (path == "/metrics")      r.body = metrics;
+        else if (path == "/version") r.body = version;
+        else if (path == "/v1/models") r.body = models;
+        else if (path == "/health")  { r.body = health; }
+        else { r.curl_rc = 0; r.status = 404; r.body = ""; }
+        return r;
+      },
+      [&](const std::string& path) -> Reply {
+        Reply r;
+        r.curl_rc = 0;
+        r.status = path == "/metrics" ? 200 : 404;
+        r.body = path == "/metrics" ? nv : "";
+        return r;
+      });
+
+  poller.poll(10000);
+  poller.poll(12000);
+  View v;
+  poller.snapshot(v, 12500, 2000);
+  strcpy(v.server, "spark");
+
+  TEST_ASSERT_TRUE(v.health.enabled);
+  TEST_ASSERT_TRUE(v.health.ok);
+  TEST_ASSERT_EQUAL_STRING("NVIDIA GB10", v.health.gpu_name);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 72.0f, v.health.gpu_temp_c);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 48.5f, v.health.gpu_power_w);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 84.0f, v.health.gpu_util_pct);
+
+  std::string stripped = stripAnsi(ansiFor(pages::Page::OVERVIEW, v, true));
+  expect48x20(stripped);
+  // The badge on the Engine box's top edge: the fixture's CPU zone (86°C) is past the 85°C warn
+  // threshold and hotter than the GPU (72°C), so the board's zone-hotspot badge shows instead:
+  // "ZONE 86°C · 48W".
+  TEST_ASSERT_TRUE_MESSAGE(stripped.find("ZONE 86\xC2\xB0" "C \xC2\xB7 48W") != std::string::npos,
+                           stripped.c_str());
+  std::string low = lower(stripped);
+  TEST_ASSERT_TRUE_MESSAGE(low.find("nan") == std::string::npos, stripped.c_str());
+
+  // The health page renders from the same view.
+  std::string hstripped = stripAnsi(ansiFor(pages::Page::HEALTH, v, true));
+  expect48x20(hstripped);
+  TEST_ASSERT_TRUE_MESSAGE(hstripped.find("NVIDIA GB10") != std::string::npos, hstripped.c_str());
+}
+
+// Health endpoint down: the badge says offline (error text), and after 3 failures the next attempt
+// backs off 10 s (as src/net/poller.cpp's task does) instead of hammering the dead endpoint.
+static void test_poller_health_down_backoff() {
+  std::string metrics = readVllm("metrics.txt");
+  std::string version = readVllm("version.json");
+  std::string models  = readVllm("v1_models.json");
+  std::string health  = readVllm("health.txt");
+
+  int health_calls = 0;
+  MirrorPoller poller(
+      [&](const std::string& path) -> Reply {
+        Reply r;
+        r.curl_rc = 0;
+        r.status = 200;
+        if (path == "/metrics")      r.body = metrics;
+        else if (path == "/version") r.body = version;
+        else if (path == "/v1/models") r.body = models;
+        else if (path == "/health")  { r.body = health; }
+        else { r.curl_rc = 0; r.status = 404; r.body = ""; }
+        return r;
+      },
+      [&](const std::string&) -> Reply {
+        health_calls++;
+        Reply r;
+        r.curl_rc = 7;  // connection refused
+        r.status = 0;
+        return r;
+      });
+
+  poller.poll(10000);
+  TEST_ASSERT_EQUAL_INT(1, health_calls);
+  poller.poll(12000);
+  TEST_ASSERT_EQUAL_INT(2, health_calls);
+  poller.poll(14000);
+  TEST_ASSERT_EQUAL_INT(3, health_calls);  // third failure: back off from here
+  poller.poll(16000);
+  TEST_ASSERT_EQUAL_INT(3, health_calls);  // backed off: no attempt
+  poller.poll(24500);
+  TEST_ASSERT_EQUAL_INT(4, health_calls);  // backoff elapsed: retried
+
+  View v;
+  poller.snapshot(v, 25000, 2000);
+  TEST_ASSERT_TRUE(v.health.enabled);
+  TEST_ASSERT_FALSE(v.health.ok);
+  TEST_ASSERT_TRUE_MESSAGE(v.health.error[0] != '\0', "error text for the badge");
+  std::string stripped = stripAnsi(ansiFor(pages::Page::OVERVIEW, v, true));
+  TEST_ASSERT_TRUE_MESSAGE(stripped.find("GPU offline") != std::string::npos, stripped.c_str());
+}
+
+// A health reply that parses to nothing (not nv-monitor) counts as a failure, like the board's.
+static void test_poller_health_not_nv_monitor() {
+  std::string metrics = readVllm("metrics.txt");
+  std::string version = readVllm("version.json");
+  std::string models  = readVllm("v1_models.json");
+  std::string health  = readVllm("health.txt");
+
+  MirrorPoller poller(
+      [&](const std::string& path) -> Reply {
+        Reply r;
+        r.curl_rc = 0;
+        r.status = 200;
+        if (path == "/metrics")      r.body = metrics;
+        else if (path == "/version") r.body = version;
+        else if (path == "/v1/models") r.body = models;
+        else if (path == "/health")  { r.body = health; }
+        else { r.curl_rc = 0; r.status = 404; r.body = ""; }
+        return r;
+      },
+      [](const std::string&) -> Reply {
+        Reply r;
+        r.curl_rc = 0;
+        r.status = 200;
+        r.body = "# engine metrics, no nv_ lines\nengine_tokens 42\n";
+        return r;
+      });
+
+  poller.poll(10000);
+  View v;
+  poller.snapshot(v, 10500, 2000);
+  TEST_ASSERT_TRUE(v.health.enabled);
+  TEST_ASSERT_FALSE(v.health.ok);
+  TEST_ASSERT_EQUAL_STRING("not nv-monitor", v.health.error);
+}
+
+// readMirrorServers: the SERVERS macro from a config file, with the health fields the mirror needs.
+static void test_read_mirror_servers() {
+  const char* path = "/tmp/sdm_test_mirror_servers.h";
+  FILE* f = fopen(path, "w");
+  TEST_ASSERT_NOT_NULL(f);
+  fputs("// comment line\n"
+        "#define SERVERS {                                            \\\n"
+        "    {nullptr, \"gpu-box.lan\", 8000},     /* e.g. vLLM */     \\\n"
+        "    /* {\"spark\", \"dgx.lan\", 40000, \"dgx.lan\", 9101, \"tok\"}, */  \\\n"
+        "    {\"spark\", \"10.0.0.232\", 30002, \"10.0.0.232\", 9101, \"abc123\"},  /* live */ \\\n"
+        "}\n"
+        "#define AGENTS_HOST \"10.0.0.232\"\n",
+        f);
+  fclose(f);
+
+  MirrorServerCfg s;
+  TEST_ASSERT_TRUE(readMirrorServers(path, s));
+  TEST_ASSERT_EQUAL_STRING("spark", s.name.c_str());
+  TEST_ASSERT_EQUAL_STRING("10.0.0.232", s.host.c_str());
+  TEST_ASSERT_EQUAL_INT(30002, s.port);
+  TEST_ASSERT_TRUE(s.hasHealth());
+  TEST_ASSERT_EQUAL_STRING("10.0.0.232", s.health_host.c_str());
+  TEST_ASSERT_EQUAL_INT(9101, s.healthPort());
+  TEST_ASSERT_EQUAL_STRING("abc123", s.health_token.c_str());
+  remove(path);
+
+  // A config without SERVERS: nothing found, no health.
+  f = fopen(path, "w");
+  TEST_ASSERT_NOT_NULL(f);
+  fputs("#define AGENTS_HOST \"x\"\n", f);
+  fclose(f);
+  MirrorServerCfg s2;
+  TEST_ASSERT_TRUE(readMirrorServers(path, s2));
+  TEST_ASSERT_FALSE(s2.hasHealth());
+  remove(path);
+
+  // health_port 0 defaults to 9101; nullptr health fields stay empty.
+  f = fopen(path, "w");
+  TEST_ASSERT_NOT_NULL(f);
+  fputs("#define SERVERS { {\"spark\", \"10.0.0.232\", 30002, \"10.0.0.232\", 0, nullptr} }\n", f);
+  fclose(f);
+  MirrorServerCfg s3;
+  TEST_ASSERT_TRUE(readMirrorServers(path, s3));
+  TEST_ASSERT_TRUE(s3.hasHealth());
+  TEST_ASSERT_EQUAL_INT(9101, s3.healthPort());
+  TEST_ASSERT_TRUE(s3.health_token.empty());
+  remove(path);
+}
+
 // Control codes in server text (a model name with ESC) never reach the terminal.
 static void test_control_codes_are_neutralised() {
   Grid g;
@@ -224,6 +416,10 @@ int main() {
   RUN_TEST(test_plain_has_no_escapes);
   RUN_TEST(test_poller_fixture_vllm);
   RUN_TEST(test_poller_down);
+  RUN_TEST(test_poller_health_fixture);
+  RUN_TEST(test_poller_health_down_backoff);
+  RUN_TEST(test_poller_health_not_nv_monitor);
+  RUN_TEST(test_read_mirror_servers);
   RUN_TEST(test_control_codes_are_neutralised);
   return UNITY_END();
 }

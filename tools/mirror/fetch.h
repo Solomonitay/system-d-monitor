@@ -3,6 +3,8 @@
 #include <string>
 
 // One HTTP GET through the curl binary (no shell: fork + execvp, so a host name cannot inject anything).
+// `token` is an optional Bearer token, passed to curl as an argument array element: it never appears
+// in the URL, the command line as one string, or a log.
 struct Reply {
   int curl_rc = -1;    // curl's exit status; 0 = a reply arrived. -1: curl could not be run
   int status = 0;      // HTTP status, 0 if none
@@ -13,7 +15,7 @@ struct Reply {
 };
 
 // url like "http://100.88.219.66:30002/metrics". timeout_s caps the whole request. Never throws.
-Reply httpGet(const std::string& url, int timeout_s);
+Reply httpGet(const std::string& url, int timeout_s, const std::string& token = "");
 
 // Short reason for the footer, as the board words it: "dns", "refused", "timeout", "http 404", "no reply".
 // Empty if r.ok().

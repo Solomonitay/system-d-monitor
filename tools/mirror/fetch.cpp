@@ -7,6 +7,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 namespace {
 
@@ -61,9 +62,12 @@ void parseHeaders(const std::string& headers, Reply& r) {
 
 }  // namespace
 
-Reply httpGet(const std::string& url, int timeout_s) {
+Reply httpGet(const std::string& url, int timeout_s, const std::string& token) {
   Reply r;  // curl_rc = -1
   if (!validUrl(url)) return r;
+  // A Bearer token must be printable ASCII with no space (a CR or LF would let it add headers).
+  for (unsigned char c : token)
+    if (c <= ' ' || c >= 0x7f) return r;
 
   int fds[2];
   if (pipe(fds) != 0) return r;
@@ -79,20 +83,26 @@ Reply httpGet(const std::string& url, int timeout_s) {
     dup2(fds[1], STDOUT_FILENO);
     close(fds[1]);
     const std::string timeout = std::to_string(timeout_s);
-    char* args[] = {
-        const_cast<char*>("curl"),
-        const_cast<char*>("-q"),  // first: no curlrc
-        const_cast<char*>("-s"),
-        const_cast<char*>("-i"),
-        const_cast<char*>("-m"),
-        const_cast<char*>(timeout.c_str()),
-        const_cast<char*>("--connect-timeout"),
-        const_cast<char*>(timeout.c_str()),
-        const_cast<char*>("--noproxy"),
-        const_cast<char*>("*"),
-        const_cast<char*>(url.c_str()),
-        nullptr};
-    execvp("curl", args);
+    const std::string auth = token.empty() ? std::string() : "Authorization: Bearer " + token;
+    // argv is built as a list so an empty token adds no element (a nullptr in the middle would end it).
+    std::vector<const char*> args = {
+        "curl",
+        "-q",  // first: no curlrc
+        "-s",
+        "-i",
+        "-m",
+        timeout.c_str(),
+        "--connect-timeout",
+        timeout.c_str(),
+        "--noproxy",
+        "*"};
+    if (!token.empty()) {
+      args.push_back("-H");
+      args.push_back(auth.c_str());
+    }
+    args.push_back(url.c_str());
+    args.push_back(nullptr);
+    execvp("curl", const_cast<char**>(args.data()));
     _exit(127);  // exec failed
   }
 
