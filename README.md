@@ -205,19 +205,24 @@ the time it was on screen. A server that's down is retried every 9 s at most.
 `tools/mirror` shows the same dashboard in a Mac or Linux terminal, from live data, refreshed every 2 s. It
 is built from the firmware's own parser, derive code and page drawing (the code `pio test -e native` already
 builds), so the 48×20 grid and the theme colours (24-bit ANSI) match the board. Read-only: it only GETs the
-metrics endpoints and the bridge's `/agents` and `/keys`, and never sends a tap.
+metrics endpoints, the nv-monitor health endpoint and the bridge's `/agents` and `/keys`, and never sends a tap.
 
 ```sh
-pio run -e mirror && .pio/build/mirror/program        # q quits; 1-4 or ←/→ switch pages
+pio run -e mirror && .pio/build/mirror/program        # q quits; 1-5 or ←/→ switch pages
 ```
 
 - **Source:** `100.88.219.66:30002` (the Spark shim's Tailscale address, so it works away from home; at home
   `--host spark:30002` works too). Change it with `--host H[:PORT]` or `SDM_HOST`. Other flags: `--name`,
   `--theme NAME`, `--poll SECONDS`, `--page N`, `--once` (print one plain-text frame and exit).
-- **Pages:** overview, graphs, agents, keys. Agents and keys need the bridge key: the mirror reads
+- **Pages:** overview, graphs, health, agents, keys. Agents and keys need the bridge key: the mirror reads
   `AGENTS_TOKEN` (and `AGENTS_PORT`) from `include/config.h` (`--config PATH` or `SDM_CONFIG`) and signs
   requests exactly as the board does; the key is never printed or logged. The bridge is assumed to run on the
   metrics host (`--bridge H[:PORT]` to change). Without a key those pages say "needs bridge key".
+- **GPU health:** the mirror reads the same `SERVERS` config as the firmware and, for the first server with a
+  `health_host`, GETs nv-monitor's `/metrics` (`health_host:health_port`, default port 9101, optional bearer
+  `health_token`) on its own cadence, backed off 10 s after 3 failures, exactly like the board. The overview
+  then shows the same GPU health badge as the board, and page 3 is the board's full health page. The health
+  token is never printed or logged.
 - Needs a terminal of at least 48×21; a dead source shows the board's DOWN state; Ctrl-C restores the terminal.
 
 ## Reading the screen

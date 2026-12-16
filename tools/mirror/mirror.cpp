@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Terminal mirror of the SYSTEM-D screen: the firmware's own parser, derive code and page drawing,
 // shown as 24-bit ANSI text. Read-only: it only ever GETs /metrics, /health, /version, /v1/models,
-// /agents and /keys; it never sends a tap or an action.
-//   build: pio run -e mirror        run: .pio/build/mirror/program [--host H[:P]] [--page 1-4] [--once]
+// /agents and /keys, and the nv-monitor /metrics health endpoint from the config's SERVERS; it never
+// sends a tap or an action.
+//   build: pio run -e mirror        run: .pio/build/mirror/program [--host H[:P]] [--page 1-5] [--once]
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/select.h>
@@ -23,6 +24,7 @@
 #include "fetch.h"
 #include "gfx/grid.h"
 #include "gfx/theme.h"
+#include "metrics/derive.h"
 #include "mirror_config.h"
 #include "poll.h"
 #include "ui/agents.h"
@@ -33,8 +35,8 @@
 
 namespace {
 
-constexpr int NPAGES = 4;
-const char* const kPageName[NPAGES] = {"overview", "graphs", "agents", "keys"};
+constexpr int NPAGES = 5;
+const char* const kPageName[NPAGES] = {"overview", "graphs", "health", "agents", "keys"};
 constexpr int NEED_COLS = GRID_COLS, NEED_ROWS = GRID_ROWS + 1;  // the grid and a hint line
 
 std::atomic<bool> g_quit{false};
@@ -84,6 +86,74 @@ struct Bridge {
   BridgeCfg cfg;  // holds the signing key: only handed to sign::, never printed
 };
 
+// The nv-monitor health endpoint from the config's SERVERS (first server with a health_host). The
+// health token is a bearer secret: only handed to httpGet as an Authorization header, never printed.
+struct Health {
+  bool configured = false;
+  std::string host;
+  int port = 0;
+  std::string token;
+};
+
+// The health thresholds the board would use, from the config's HEALTH_* defines (defaults when
+// unset), so the badge colours match the firmware.
+HealthThresholds healthThresholds() {
+  HealthThresholds t;
+#ifndef HEALTH_TEMP_WARN_C
+#define HEALTH_TEMP_WARN_C 85
+#endif
+#ifndef HEALTH_TEMP_CRIT_C
+#define HEALTH_TEMP_CRIT_C 95
+#endif
+#ifndef HEALTH_POWER_WARN_W
+#define HEALTH_POWER_WARN_W 90
+#endif
+#ifndef HEALTH_POWER_CRIT_W
+#define HEALTH_POWER_CRIT_W 115
+#endif
+#ifndef HEALTH_MEM_WARN_PCT
+#define HEALTH_MEM_WARN_PCT 80
+#endif
+#ifndef HEALTH_MEM_CRIT_PCT
+#define HEALTH_MEM_CRIT_PCT 92
+#endif
+#ifndef HEALTH_CPU_WARN_PCT
+#define HEALTH_CPU_WARN_PCT 85
+#endif
+#ifndef HEALTH_CPU_CRIT_PCT
+#define HEALTH_CPU_CRIT_PCT 95
+#endif
+#ifndef HEALTH_DISK_WARN_PCT
+#define HEALTH_DISK_WARN_PCT 80
+#endif
+#ifndef HEALTH_DISK_CRIT_PCT
+#define HEALTH_DISK_CRIT_PCT 90
+#endif
+#ifndef HEALTH_STUCK_UTIL_PCT
+#define HEALTH_STUCK_UTIL_PCT 80
+#endif
+#ifndef HEALTH_STUCK_POWER_W
+#define HEALTH_STUCK_POWER_W 30
+#endif
+#ifndef HEALTH_STUCK_S
+#define HEALTH_STUCK_S 15
+#endif
+  t.temp_warn_c = (float)HEALTH_TEMP_WARN_C;
+  t.temp_crit_c = (float)HEALTH_TEMP_CRIT_C;
+  t.power_warn_w = (float)HEALTH_POWER_WARN_W;
+  t.power_crit_w = (float)HEALTH_POWER_CRIT_W;
+  t.mem_warn_pct = (float)HEALTH_MEM_WARN_PCT;
+  t.mem_crit_pct = (float)HEALTH_MEM_CRIT_PCT;
+  t.cpu_warn_pct = (float)HEALTH_CPU_WARN_PCT;
+  t.cpu_crit_pct = (float)HEALTH_CPU_CRIT_PCT;
+  t.disk_warn_pct = (float)HEALTH_DISK_WARN_PCT;
+  t.disk_crit_pct = (float)HEALTH_DISK_CRIT_PCT;
+  t.stuck_util_pct = (float)HEALTH_STUCK_UTIL_PCT;
+  t.stuck_power_w = (float)HEALTH_STUCK_POWER_W;
+  t.stuck_s = (uint16_t)HEALTH_STUCK_S;
+  return t;
+}
+
 // One signed GET to the bridge, with the board's own checks (clock, MAC). Returns the reply, status
 // text in `why` when it is unusable.
 bool bridgeGet(const Bridge& b, const char* path, Reply& r, const char** why) {
@@ -109,10 +179,17 @@ bool bridgeGet(const Bridge& b, const char* path, Reply& r, const char** why) {
   return false;
 }
 
-void worker(const Options& o, const Bridge& b, Shared& sh) {
-  MirrorPoller poller([&](const std::string& path) {
-    return httpGet("http://" + o.host + ":" + std::to_string(o.port) + path, 3);
-  });
+void worker(const Options& o, const Bridge& b, const Health& h, Shared& sh) {
+  MirrorPoller::Getter health;
+  if (h.configured)
+    health = [&](const std::string& path) {
+      return httpGet("http://" + h.host + ":" + std::to_string(h.port) + path, 3, h.token);
+    };
+  MirrorPoller poller(
+      [&](const std::string& path) {
+        return httpGet("http://" + o.host + ":" + std::to_string(o.port) + path, 3);
+      },
+      std::move(health), healthThresholds());
   char hostname[24];
   snprintf(hostname, sizeof hostname, "%.23s", o.name.c_str());
   const auto period = std::chrono::milliseconds((int)(o.poll_s * 1000));
@@ -129,7 +206,7 @@ void worker(const Options& o, const Bridge& b, Shared& sh) {
     AgentsView av;
     KeysView kv;
     const int page = g_page;
-    if (b.configured && page == 2) {
+    if (b.configured && page == 3) {
       Reply r;
       const char* why = "";
       if (bridgeGet(b, "/agents?o=0&f=all", r, &why)) {
@@ -139,7 +216,7 @@ void worker(const Options& o, const Bridge& b, Shared& sh) {
         snprintf(av.status, sizeof av.status, "%s", why);
       }
     }
-    if (b.configured && page == 3) {
+    if (b.configured && page == 4) {
       Reply r;
       const char* why = "";
       if (!(bridgeGet(b, "/keys", r, &why) && parseKeys(r.body.c_str(), kv))) {
@@ -152,8 +229,8 @@ void worker(const Options& o, const Bridge& b, Shared& sh) {
       std::lock_guard<std::mutex> lock(sh.m);
       sh.view = v;
       sh.have_view = true;
-      if (b.configured && page == 2) sh.agents = av;
-      if (b.configured && page == 3) sh.keys = kv;
+      if (b.configured && page == 3) sh.agents = av;
+      if (b.configured && page == 4) sh.keys = kv;
       sh.version++;
     }
     for (auto left = period - (std::chrono::steady_clock::now() - started);
@@ -173,14 +250,16 @@ void drawNeedsKey(Grid& g, const char* title) {
 
 void drawPage(Grid& g, int page, const Bridge& b, Shared& sh, const char* clock) {
   std::lock_guard<std::mutex> lock(sh.m);
-  if (page < 2) {
+  if (page < 2 || page == 2) {
     View v = sh.view;
     if (!sh.have_view) snprintf(v.status, sizeof v.status, "connecting");
     snprintf(v.clock, sizeof v.clock, "%s", clock);
-    pages::draw(page == 0 ? pages::Page::OVERVIEW : pages::Page::GRAPHS, g, v);
+    pages::draw(page == 0 ? pages::Page::OVERVIEW : page == 1 ? pages::Page::GRAPHS
+                                                              : pages::Page::HEALTH,
+                g, v);
   } else if (!b.configured) {
-    drawNeedsKey(g, page == 2 ? "AGENTS" : "KEYS");
-  } else if (page == 2) {
+    drawNeedsKey(g, page == 3 ? "AGENTS" : "KEYS");
+  } else if (page == 3) {
     pages::agents(g, sh.agents, clock, -1, (int)(time(nullptr) % 2));
   } else {
     pages::keys(g, sh.keys, clock);
@@ -297,7 +376,7 @@ int main(int argc, char** argv) {
     else {
       fprintf(stderr,
               "usage: %s [--host H[:PORT]] [--name N] [--bridge H[:PORT]] [--config PATH] [--theme NAME]\n"
-              "          [--poll SECONDS] [--page 1-4] [--once]\n"
+              "          [--poll SECONDS] [--page 1-5] [--once]\n"
               "  default host 100.88.219.66:30002 (env SDM_HOST); --once prints one plain-text frame and exits\n",
               argv[0]);
       return 2;
@@ -315,8 +394,17 @@ int main(int argc, char** argv) {
     b.configured = !b.host.empty();
   }
 
+  Health h;
+  MirrorServerCfg sc;
+  if (readMirrorServers(o.config.c_str(), sc) && sc.hasHealth()) {
+    h.host = sc.health_host;
+    h.port = sc.healthPort();
+    h.token = sc.health_token;
+    h.configured = true;
+  }
+
   Shared sh;
-  std::thread t(worker, std::cref(o), std::cref(b), std::ref(sh));
+  std::thread t(worker, std::cref(o), std::cref(b), std::cref(h), std::ref(sh));
   int rc = 0;
   if (o.once) {  // two polls give the rates something to difference; the second is poll_s later
     uint32_t seen = 0;
