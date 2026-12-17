@@ -258,7 +258,11 @@ void overview(Grid& g, const View& v) {
 
   // Streams (box 3): column labels sit in the top edge, over their columns.
   const uint8_t str_box = theme::BOX3;
-  boxTop(g, 11, str_box, "Streams");
+  // "Streams (n)": every slot the server reports (n_streams), though only 4 rows
+  // fit. Ends by col 15 even at 99, clear of the "ctx" label ending at col 22.
+  char str_title[16] = "Streams";
+  if (v.n_streams > 0) snprintf(str_title, sizeof str_title, "Streams (%u)", (unsigned)v.n_streams);
+  boxTop(g, 11, str_box, str_title);
   g.textRight(22, 11, "ctx", theme::DIM);
   g.textRight(29, 11, "tokens", theme::DIM);
   g.textRight(36, 11, "TTFT", theme::DIM);

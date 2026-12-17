@@ -17,7 +17,7 @@ static const char* GOLDEN_OVERVIEW = R"GOLDEN(╭─┐SYSTEM-D┌────�
 │ run 2/4 · wait 1 · TG avg 95.1 · max 104.2   │
 │ KV 31.4% ██▒▒▓▒ · peak 31.4% · 329K/1.0M tok │
 ╰──────────────────────────────────────────────╯
-╭─┐Streams┌────────ctx─tokens───TTFT──────TG───╮
+╭─┐Streams (4)┌────ctx─tokens───TTFT──────TG───╮
 │  0  decoding   31.4%   329K   1.2s  62.7/s   │
 │  1  prefill     2.0%    21K  no data         │
 │  2  idle        0.0%      0                  │

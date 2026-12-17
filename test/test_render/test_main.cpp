@@ -96,6 +96,26 @@ static void test_kv_row_and_graphs_peak() {
   TEST_ASSERT_TRUE_MESSAGE(row.find("peak 100.0% \xC2\xB7 1.0M/1.0M tok \xE2\x94\x82") != std::string::npos, row.c_str());
 }
 
+// "Streams (n)" counts every reported slot (not just the 4 rows drawn) and
+// never touches the right-aligned "ctx" label.
+static void test_overview_streams_count_title() {
+  const struct { int n; const char* title; } cases[] = {{0, "\xE2\x94\x90Streams\xE2\x94\x8C"},
+                                                      {4, "Streams (4)"}, {7, "Streams (7)"}, {8, "Streams (8)"}};
+  for (const auto& c : cases) {
+    View v = demoView();
+    v.n_streams = (uint8_t)c.n;
+    for (int i = 4; i < c.n; i++) v.streams[i] = v.streams[2];
+    const std::string d = render(pages::Page::OVERVIEW, v);
+    TEST_ASSERT_TRUE_MESSAGE(d.find(c.title) != std::string::npos, d.c_str());
+    if (c.n == 0) TEST_ASSERT_TRUE_MESSAGE(d.find("Streams (") == std::string::npos, d.c_str());
+    std::istringstream in(d);
+    std::string line;
+    for (int r = 0; r <= 11 && std::getline(in, line); r++) {}
+    TEST_ASSERT_EQUAL_INT_MESSAGE(GRID_COLS, displayCols(line), line.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(line.find("ctx") != std::string::npos, line.c_str());
+  }
+}
+
 // Overview keeps the stuck alert band (PR #12) and the dash cells (PR #8) on
 // the upstream tokens/second layout.
 static void test_overview_stuck_band_and_dash_cells() {
@@ -3101,6 +3121,7 @@ int main() {
   RUN_TEST(test_empty_view_says_no_data);
   RUN_TEST(test_kv_row_and_graphs_peak);
   RUN_TEST(test_overview_stuck_band_and_dash_cells);
+  RUN_TEST(test_overview_streams_count_title);
 
   RUN_TEST(test_settings_screen);
   RUN_TEST(test_brightness_duty);
