@@ -2,6 +2,9 @@
 
 **Unreleased**
 
+- **OTA safety guard:** `[env:ota]` defines `OTA_BUILD`, and `src/app_config.h` stops the build (`#error` / `static_assert`) when `include/config.h` is missing or `WIFI_SSID` is empty; `tools/ota-upload.sh` also refuses to run without `include/config.h` holding a non-empty `WIFI_SSID` and `OTA_PASSWORD`, so a fresh worktree can't flash Wi-Fi-less firmware. `board`, `mirror` and `native` still build without `config.h`
+- Removed the dead Today / Since-boot token and request totals (`View::has_today`, `tokens_today`, `reqs_today`, `tokens_boot`, `reqs_boot`), the `local_day` argument of `Deriver::onSample` / `fill`, and `net::localDay()`; the NTP clock, night dimming, bridge time fallback and `TG avg` / `TG max` are unchanged
+- Docs: SPEC.md and this changelog now describe the restored upstream Overview (Throughput / Streams `(n)` / Averages), the alert band, GPU health and the eight firmware pages; the 2026-12-13 Activity/Throughput-totals Overview entries below were reverted by PR #15
 - Alert band: the header's status row shows the most important active alert — server **DOWN** (bad), a **stuck request** (`STUCK_AFTER_S` with no token progress, warning), or **GPU / hottest-zone temperature** past the Health page's `HEALTH_TEMP_*` thresholds (warning, critical in the bad colour); no alert keeps the header as before
 - Optional per-server GPU & machine health monitoring via [`nv-monitor`](https://github.com/wentbackward/nv-monitor) Prometheus `/metrics` (`health_host`, `health_port`, optional Bearer `health_token` in `SERVERS`; empty = off, shows nothing)
 - Dedicated **Health** page (`Overview → Graphs → Health`) with 2× hero GPU temperature (°C) and GPU die power (`GPU W`), GPU utilization bar, hottest thermal zone (`Zone`, catching CPU hotspots on DGX Spark), ConnectX NIC temp, discrete VRAM or GB10 unified RAM, CPU, disk, optional throttle flag, and low-power + high-util + 0 tok/s `STUCK?` hint
@@ -14,11 +17,11 @@
 - Clock sync every hour by default (`NTP_SYNC_H 1`, was 12)
 - When the agents bridge refuses a request as "clock off", the screen asks for an NTP sync at once (at most once a minute, still sent in the gap after a poll) and shows how far its clock is from the bridge's (`bridge: clock off +42s`)
 - If that NTP query gets no answer, the clock is set from the bridge's own time, taken only from a reply whose MAC verifies
-- Prominent 2× live activity state (`IDLE`, `GENERATING`, `PREFILLING`, `QUEUED`, `STUCK`) alongside live tok/s, running/waiting counts, and the 120 s speed trend on the overview
+- *(reverted by PR #15)* Prominent 2× live activity state (`IDLE`, `GENERATING`, `PREFILLING`, `QUEUED`, `STUCK`) alongside live tok/s, running/waiting counts, and the 120 s speed trend on the overview
 - Stuck detection from token progress (`STUCK_AFTER_S` in `config.h`, default 60 s, `0` = off; shown in the theme warning colour and orange `STUCK` in the header, with an optional `View::gpu_power_w` hook for future GPU power telemetry)
-- Cumulative work throughput totals (tokens generated and requests finished) for **Today** (reset at local midnight via NTP) and **Since boot** (promoting **Since boot** when the clock is not set)
-- Since-boot totals are back on the Overview **Throughput** box: a compact `boot 892K tok · 112 req` line rides the box's top edge once the clock is set (the 2× totals then read **Today**); while the clock is unset the edge keeps `clock not set` and the 2× totals show **Since boot**. A missing value shows `-`, never `no data`
-- Overview readability pass: 2× hero state, live speed, and throughput totals; wider KV bar; uncramped `Engine` section; session `boot` avg and `peak` moved to the `TG live` graph
+- *(reverted by PR #15)* Cumulative work throughput totals (tokens generated and requests finished) for **Today** (reset at local midnight via NTP) and **Since boot** (promoting **Since boot** when the clock is not set)
+- *(reverted by PR #15)* Since-boot totals are back on the Overview **Throughput** box: a compact `boot 892K tok · 112 req` line rides the box's top edge once the clock is set (the 2× totals then read **Today**); while the clock is unset the edge keeps `clock not set` and the 2× totals show **Since boot**. A missing value shows `-`, never `no data`
+- *(reverted by PR #15)* Overview readability pass: 2× hero state, live speed, and throughput totals; wider KV bar; uncramped `Engine` section; session `boot` avg and `peak` moved to the `TG live` graph
 
 **v0.1.8 - 2026-11-15**
 

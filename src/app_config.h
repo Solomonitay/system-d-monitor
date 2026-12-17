@@ -13,6 +13,14 @@
 #define CONFIG_PRESENT 0
 #endif
 
+// An OTA build with no Wi-Fi config would flash firmware that can't be reached again over OTA.
+#ifdef OTA_BUILD
+#if !CONFIG_PRESENT
+#error "OTA build needs include/config.h (copy include/config.example.h, set WIFI_SSID and OTA_PASSWORD)."
+#endif
+static_assert(sizeof(WIFI_SSID) > 1, "OTA build: WIFI_SSID in include/config.h is empty");
+#endif
+
 // One monitored server. name == nullptr → SERVER host up to the first dot.
 // Optional nv-monitor health endpoint: empty/nullptr health_host disables it.
 struct ServerCfg {

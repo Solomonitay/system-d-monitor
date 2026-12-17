@@ -154,12 +154,6 @@ struct View {
   float prefilling_s = NAN;   // seconds the current prefill has run, NaN = none
   float running = NAN, max_batch = NAN, waiting = NAN;
 
-  // Cumulative work observed by this monitor: today (reset at local midnight
-  // using NTP; NaN and has_today=false when the clock isn't set) and since boot.
-  bool has_today = false;
-  float tokens_today = NAN, reqs_today = NAN;
-  float tokens_boot = NAN, reqs_boot = NAN;
-
   // Cache. kv_capacity: tokens behind 100 % (vLLM: KV pool size; TensorFold:
   // the context window, as its KV ratio is per stream). ctx_window sizes the
   // per-stream token counts.

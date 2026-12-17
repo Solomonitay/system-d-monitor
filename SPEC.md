@@ -24,8 +24,10 @@ as worked examples throughout. Decisions are in §12.
 - Started with one server (`dgx042`, TensorFold 1.1.8). Since 2026-11-01
   it monitors two: `dgx042` (TensorFold) and `dick6000` (vLLM 0.33). Tap
   left or right to switch between them.
-- Two pages: **overview** (the sketch layout, §7.1) and **graphs**
-  (120 s braille charts).
+- Eight firmware pages: **overview** (§7.1) and **graphs** (§7.2, 120 s
+  braille charts) on every server, **health** (§7.6, per server with
+  `health_host`), **settings** (§7.3), and the bridge pages **agents**,
+  **keys**, **models** and **ask** (§7.5, when `AGENTS_HOST` is set).
 - Honest numbers: anything unavailable reads **`no data`** (§5), never a
   fake 0. Restarts and outages show as gaps, not spikes.
 - Survives Wi-Fi drops, server restarts and server downtime without a
@@ -311,7 +313,7 @@ response end) plus the values above. `prev` is the previous good sample and
 | Shown as | Formula |
 |---|---|
 | **Activity** | prominent live server state when healthy: **STUCK** (`running > 0` with zero generated-token progress for `>= STUCK_AFTER_S` s across `>= 2` samples, never from GPU utilization; optional `View::gpu_power_w` hook annotates low power when populated), **GENERATING** (`running > 0` and `tg_live > 0`), **PREFILLING** (`running > 0` and no tokens yet, `< STUCK_AFTER_S`), **QUEUED** (`running == 0` and `waiting > 0`), **IDLE** (`running == waiting == 0`), or `no data` when unreachable / gauges absent |
-| **Today / Since boot** | tokens generated (`genLive`) and requests finished (`e2e_request_latency_seconds_count`, fallback `request_success_total` / `tensorfold_health:requests_total`) accumulated via per-server monotonic high-water marks so restarts never wipe or spike totals and gauge jitter can't double-count. **Today** resets at local midnight using the NTP clock (`net::localDay()`); until NTP syncs, `Today` is omitted (`NaN`) and the UI shows **Since boot** |
+| **TG avg / TG max** | average (over generating polls) and peak of live TG since the monitor started or the server restarted (`tg_sum_`, `tg_peak_`); shown on the Overview `run … · TG avg … · max …` row and as `boot` / `peak` on Graphs. The Today / Since-boot token and request totals (and the `net::localDay()` midnight rollover behind them) were removed 2026-12-16: nothing on screen used them. The NTP clock stays for the header and night dimming |
 | **TG live** (hero) | Δ(`generation_tokens_total` + `generation_tokens_running`) / Δt, so in-flight tokens count. Verified under load (§12 Q1). Builds with `tensorfold_health:completion_tokens_total` (§4.1): Δ of that counter, which already includes running replies |
 | TG eng ("engine-time"; **serial log only**, removed from the screen 2026-11-01 because it was confusing) | Δ finished-request tokens / Δ`request_decode_time_seconds_sum`: tokens per second of the engine's own decode time for the requests that finished this poll, i.e. roughly single-request speed. Finished-request tokens = `request_generation_tokens_sum` (vLLM) or `generation_tokens_total` (TensorFold, which only counts finished requests). vLLM's `generation_tokens_total` moves live, so pairing it with the finish-time decode sum would mix timings |
 | PP live | Δ`prompt_tokens_total` / Δt. **Not shown on either engine:** TensorFold counts prompt tokens at request end (§12 Q2), vLLM when the prefill completes, so it reads 0 during a prefill and then spikes |
@@ -495,43 +497,39 @@ Values are illustrative, and assume TensorFold already exports Appendix A.
 │ gpu-box · 192.168.1.50               OK BUSY │
 │ TensorFold · deepseek-v4.1-flash-1017        │
 ╰──────────────────────────────────────────────╯
-╭─┐Activity┌────────────────────────────┐120s┌─╮
-│ ＧＥＮＥＲＡＴＩＮＧ        １０１．３ tok/s │
-│                                         live │
-│ run 2/4 · wait 1           █▆▄▄▅▆███▇ ▄▄▆███ │
-│ prefilling 12s          ▁▁▁██████████ ██████ │
-╰──────────────────────────────────────────────╯
 ╭─┐Throughput┌─────────────────────────────────╮
-│ Today    １４２Ｋ tok              １８ req  │
-│                   gen                   done │
-│ Since boot  892K tok · 112 req               │
+│ TG １０１．３ tok/s   █▆▄▄▅▆███▇ ▄▄▆███        │
+│           live      ▁▁▁██████████ ██████     │
+│ PP last 3,354/s · prefilling 12s             │
+│ run 2/4 · wait 1 · TG avg 95.1 · max 104.2   │
+│ KV 31.4% ██████░░░ · peak 40.1% · 329K/1.0M  │
 ╰──────────────────────────────────────────────╯
-╭─┐Engine┌─────────────────────────────────────╮
-│ KV  31.4% ██████░░░░░░░░░░░░░  329K/1.0M tok │
-│ PP last 3,354/s · TTFT 1.85s                 │
-│ MTP 48.9% · cache-hit 75.4%                  │
+╭─┐Streams (4)┌────────────ctx─tokens─TTFT───TG─╮
+│ #1  decoding   …                             │
+╰──────────────────────────────────────────────╯
+╭─┐Averages┌────────────────────────────────────╮
+│ TTFT 1.85s · MTP 48.9% · cache-hit 75.4%     │
 ╰─┘≡└─┘poll 2s · ok 0.4s ago└────┘tap: graphs└─╯
 ```
 
-(The 2× hero glyphs `ＧＥＮＥＲＡＴＩＮＧ`, `１０１．３`, `１４２Ｋ`, `１８` are written in fullwidth characters to show their width. On the device each character is drawn at 2× and spans 2 columns × 2 rows.)
+(Illustrative; the hero speed is drawn at 2×. Header rows as in the table. With `health_host` set, a GPU health notch rides the **Averages** top border, §7.6.)
 
 | Rows | Box | Content |
 |---|---|---|
-| 1–4 | header (BORDER) | top edge: `┐SYSTEM-D┌─────┐11-02-26 7:42:10 PM┌─┐` (two notches; the border between them is the divider, 5–6 columns; the date is **MM-DD-YY** and the date + time notch sits one `─` from the Wi-Fi notch; user request, 2026-11-02) and the Wi-Fi strength as braille bars `┐⣀⣤⣶⣿┌` in the top-right notch (RSSI ≥ −55/−67/−75/−85 dBm → 4/3/2/1 lit; lit bars in the fixed state colours: 3–4 green, 2 orange, 1 red, unlit dim; user request, 2026-11-08); row 2: **server name · IP** (the resolved address), state right-aligned (§8); row 3: **engine · model**; bottom edge |
-| 5–10 | Activity (BOX2) | top-right notch shows the sparkline span (`120s`, `60s`, `5m`, …); rows 6–7: 2× prominent activity state (`GENERATING` good, `PREFILLING` prefill, `QUEUED` title, `STUCK` warn, `IDLE` dim) on the left and 2× live decode speed (`tok/s` / `live`) on the right; rows 8–9: `run x/max · wait n` and contextual sub-line (`no tok 1m14s` [plus `· 22W` if `gpu_power_w` hook is populated] in warn when `STUCK`, `prefilling Ns` in prefill, `waiting in queue` when `QUEUED`, blank when `IDLE`) beside the 2-row 60-sample pixel-bar speed trend |
-| 11–15 | Throughput (BOX3) | rows 12–13: 2× tokens generated and requests finished **Today** (reset at local midnight via NTP); row 14: **Since boot** totals. When the NTP clock is not set, rows 12–13 promote **Since boot** to the 2× row and row 14 reads `clock not set · counting since boot` |
-| 16–20 | Engine (BOX4) | row 17: KV cache % with wide dynamic bar (3–22 cells) and `used/cap tok` (`KV peak` lives on Graphs); row 18: `PP last … · TTFT …`; row 19: `MTP … · cache-hit …`; bottom edge = footer: `┘≡└` settings notch, `┘poll 2s · ok 0.4s ago└` (or the problem, §8), `┘tap: graphs└` or `┘1/2└` |
+| 0–3 | header (BORDER) | top edge: `┐SYSTEM-D┌─────┐11-02-26 7:42:10 PM┌─┐` (the date is **MM-DD-YY**) and the Wi-Fi strength as braille bars `┐⣀⣤⣶⣿┌` in the top-right notch (RSSI ≥ −55/−67/−75/−85 dBm → 4/3/2/1 lit; lit bars in the fixed state colours); row 1: **server name · IP**, state right-aligned (§8), replaced by the alert band when something is wrong (§7.1.1); row 2: **engine · model** |
+| 4–10 | Throughput (BOX2) | rows 5–6: `TG` 2× live decode speed (`tok/s` / `live`) and the 120 s speed trend; row 7: `PP last … · prefilling Ns` (or `PP live … avg …`); row 8: `run x/max · wait n · TG avg … · max …`; row 9: `KV …% bar · peak … · used/cap tok` |
+| 11–16 | Streams (BOX3) | title `Streams (n)` (n = every slot the server reports; 4 rows fit), column labels `ctx` / `tokens` / `TTFT` / `TG` in the top edge, up to 4 stream rows, `no data` when the server reports none |
+| 17–19 | Averages (BOX4) | `TTFT … · MTP … · cache-hit …`; the optional GPU health badge sits in the top edge; the bottom edge is the footer: `┘≡└` settings notch, `┘poll 2s · ok 0.4s ago└` (or the problem, §8), `┘tap: graphs└` or `┘1/2└` |
 
 **Decode ≠ prefill:** the decode (TG) and prefill (PP) numbers and graphs
 always use two distinct colours (`decode`, `prefill` in §6), so the two
 rates can't be confused at a glance.
 
-**Readability pass (2026-12-13):** `TG avg` / `TG max` since boot moved to
-the Graphs page (`boot` / `peak` in the TG box), `KV peak` already lives on
-Graphs (`KV % max`), and the 6-row per-slot `Streams` table was retired from
-the Overview (it showed `no data` on vLLM and on TensorFold builds without
-Appendix A; `StreamView` / linger derivation stays intact in `Deriver`). See
-`docs/plans/2026-12-13-live-activity-and-throughput-design.md`.
+**History:** a 2026-12-13 rework (Activity state box, Today / Since boot
+totals, no Streams table) was reverted on this fork by PR #15, which restored
+the upstream tokens/second Overview above plus the `Streams (n)` count. The
+`Deriver` stuck detection (`STUCK_AFTER_S`) still drives the alert band, and
+`TG avg` / `TG max` stay on both Overview and Graphs.
 
 ### 7.1.1 Alert band
 
@@ -646,7 +644,7 @@ opens anyway after 10 s, in the matching state (§8).
 ### 7.5 Agents, Keys & Models
 
 When `AGENTS_HOST` is configured in `include/config.h`, tapping through pages cycles:
-`OVERVIEW → GRAPHS → AGENTS → KEYS → MODELS → OVERVIEW`. All three pages talk to the LAN hub bridge (`AGENTS_HOST:AGENTS_PORT`) via a single `agents` task on core 0 (`src/net/agents.cpp`).
+`OVERVIEW → GRAPHS → AGENTS → KEYS → MODELS → OVERVIEW` (`HEALTH` joins after `GRAPHS` for servers with `health_host`; `ASK` is reached from the bridge pages). The bridge pages talk to the LAN hub bridge (`AGENTS_HOST:AGENTS_PORT`) via a single `agents` task on core 0 (`src/net/agents.cpp`).
 
 - **Signing & reply authentication (`src/ui/sign.cpp`):** Requests carry `&ts=<unix>&s=<32-hex HMAC-SHA256>` and replies carry `X-Mac` over `sig\nstatus\nbody`. Every non-403 status (including 409/503) requires a valid MAC. An unsigned `403` (missing `X-Mac`, e.g. wrong token) is allowed through `sign::replyTrusted()` **only** to distinguish a bad token from a corrupted reply: `fetch()` discards its body immediately, and `agentsTapStatus()`, `keysError()`, and `/text` errors map unsigned `403` replies to the fixed string `"bridge: wrong token"` so an unauthenticated LAN peer can never inject text onto the screen.
 - **Clock-off recovery:** A MAC-verified `403` `"clock off <unix>"` shows the signed offset (`clock off +42s`), asks the poller for an immediate NTP sync (rate-limited to once a minute), and falls back to the bridge's monotonic signed time if that NTP query fails.
@@ -666,7 +664,7 @@ When `AGENTS_HOST` is configured in `include/config.h`, tapping through pages cy
 Shown in the centre-tap cycle (`overview → graphs → health → …`) only for
 servers with `health_host` configured in `SERVERS`. Switching to a server
 without a health source returns to `overview`. When enabled, Overview's
-`Throughput` top border also shows a compact right-hand health notch
+`Averages` top border also shows a compact right-hand health notch
 (`GPU 72°C · 48W · 84%`, or `ZONE 95°C · 48W`, `THROTTLE …`, `STUCK? …`,
 `GPU offline`); when disabled, Overview and Graphs are unchanged.
 
@@ -942,16 +940,11 @@ third_party/terminus/  ter-u20n.bdf ter-u20b.bdf OFL.TXT
 ## 12. Decisions & open questions
 
 **Decided (2026-12-13)**
-- **Live activity + stuck detection + throughput totals on the Overview**
-  (`docs/plans/2026-12-13-live-activity-and-throughput-design.md`): replaced the
-  cramped overview + 6-row Streams box with three clear boxes: **Activity**
-  (2× state `IDLE`/`GENERATING`/`PREFILLING`/`QUEUED`/`STUCK` + 2× live
-  tok/s + `run`/`wait` + 2-row 60-sample sparkline), **Throughput** (2×
-  tokens generated and requests finished Today, reset at local midnight via
-  NTP, plus Since boot — promoting Since boot when the clock isn't set), and
-  **Engine** (wide KV bar, PP + TTFT, MTP + cache-hit). `TG avg` / `TG max`
-  since boot moved to rows 5–6 of the Graphs TG box (`boot` / `peak`); `KV
-  peak` already lives on Graphs (`KV % max`).
+- **Live activity + throughput-totals Overview (superseded 2026-12-16):**
+  PR #15 restored the upstream Overview (Throughput / Streams / Averages);
+  the Today / Since-boot totals and their NTP day rollover were then removed
+  as dead code. `docs/plans/2026-12-13-live-activity-and-throughput-design.md`
+  is historical.
 - **Stuck defined strictly from token progress (`STUCK_AFTER_S`, default
   60 s, 0 = off):** never from GPU utilization (hung local engines on DGX
   Spark can report ~95% GPU util while power drops to 16–27 W). `View::gpu_power_w`

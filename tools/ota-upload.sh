@@ -10,6 +10,18 @@ HOST="${1:-${SDM_OTA_HOST:-10.0.0.110}}"
 VIA="${2:-${SDM_OTA_VIA:-mini}}"
 PASS_FILE="${SDM_OTA_PASSWORD_FILE:-$HOME/.config/agent-grid/ota-password}"
 ESPOTA="$HOME/.platformio/packages/framework-arduinoespressif32/tools/espota.py"
+# Refuse to flash a build that has no Wi-Fi/OTA settings: it would cut off every later OTA update.
+CFG=include/config.h
+if [ ! -f "$CFG" ]; then
+  echo "error: $CFG is missing; copy include/config.example.h to $CFG and set WIFI_SSID and OTA_PASSWORD." >&2
+  exit 1
+fi
+for K in WIFI_SSID OTA_PASSWORD; do
+  if ! grep -Eq "^[[:space:]]*#[[:space:]]*define[[:space:]]+$K[[:space:]]+\"[^\"]+\"" "$CFG"; then
+    echo "error: $K is missing or empty in $CFG; OTA needs it." >&2
+    exit 1
+  fi
+done
 SDM_OTA_HOST=unused SDM_OTA_PASSWORD=unused pio run -e ota >/dev/null
 scp -q .pio/build/ota/firmware.bin "$VIA:/tmp/sdm-ota.bin"
 scp -q "$ESPOTA" "$VIA:/tmp/sdm-espota.py"
