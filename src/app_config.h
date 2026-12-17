@@ -115,6 +115,31 @@ static_assert(SERIAL_LOG == 0 || SERIAL_LOG == 1, "SERIAL_LOG: 0 or 1");
 #define AGENTS_TOKEN ""
 #endif
 
+// Page cycle (local addition): 0 hides a page from the swipe / tap cycle and the footer dots.
+// Overview is always there, Settings is reached with the ≡ corner. A page that needs
+// something not configured (Health: health_host; Agents, Keys, Ask, Models: AGENTS_HOST)
+// is hidden anyway. All 1 = the order and pages of every earlier build.
+#ifndef ENABLE_PAGE_GRAPHS
+#define ENABLE_PAGE_GRAPHS 1
+#endif
+#ifndef ENABLE_PAGE_HEALTH
+#define ENABLE_PAGE_HEALTH 1
+#endif
+#ifndef ENABLE_PAGE_AGENTS
+#define ENABLE_PAGE_AGENTS 1
+#endif
+#ifndef ENABLE_PAGE_KEYS
+#define ENABLE_PAGE_KEYS 1
+#endif
+#ifndef ENABLE_PAGE_ASK
+#define ENABLE_PAGE_ASK 1
+#endif
+#ifndef ENABLE_PAGE_MODELS
+#define ENABLE_PAGE_MODELS 1
+#endif
+static_assert((ENABLE_PAGE_GRAPHS | ENABLE_PAGE_HEALTH | ENABLE_PAGE_AGENTS | ENABLE_PAGE_KEYS | ENABLE_PAGE_ASK |
+               ENABLE_PAGE_MODELS) <= 1, "ENABLE_PAGE_*: 0 or 1");
+
 // Over-the-air updates (local addition): empty password = OTA off, no listener.
 #ifndef OTA_PASSWORD
 #define OTA_PASSWORD ""

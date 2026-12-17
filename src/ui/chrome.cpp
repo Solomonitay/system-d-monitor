@@ -5,6 +5,7 @@
 
 #include "alerts.h"
 #include "fmt.h"
+#include "nav.h"
 #include "pages.h"
 #include "widgets.h"
 
@@ -121,26 +122,49 @@ int chrome(Grid& g, const View& v, const alerts::Alert* alert) {
   return 4;
 }
 
-// The last box's bottom edge: "╰─┘≡└─┘poll 2s · ok 0.4s ago└──┘tap: graphs└─╯".
-// The ≡ notch is the settings button (tap the bottom-left corner).
-void footer(Grid& g, const View& v, const char* hint, uint8_t box) {
+namespace {
+uint8_t g_cycle_mask = pageBit(Page::OVERVIEW) | pageBit(Page::GRAPHS) | pageBit(Page::HEALTH);
+}
+
+void setCycleMask(uint8_t mask) { g_cycle_mask = mask; }
+
+// The last box's bottom edge: "╰─┘≡└─┘poll 2s · ok 0.4s ago└●○○─┘tap: graphs└─╯".
+// The ≡ notch is the settings button (tap the bottom-left corner). The dots
+// are the page cycle (swipe or tap), the hint the page a tap opens.
+void footer(Grid& g, const View& v, uint8_t box, Page here) {
   const int row = GRID_ROWS - 1;
+  const uint8_t avail = v.health.enabled ? g_cycle_mask : (uint8_t)(g_cycle_mask & ~pageBit(Page::HEALTH));
+  static const char* const NAMES[] = {"overview", "graphs", "health", "settings", "agents", "keys", "models", "ask"};  // by Page value
   char pos[16];
   if (v.server_count > 1) {
     // Which server of how many. No ‹ › here: they aren't buttons (tap the
     // left / right third of the screen to switch), and a ‹ in the right
     // third would point the wrong way.
     snprintf(pos, sizeof pos, "%u/%u", v.server_index + 1u, (unsigned)v.server_count);
-    hint = pos;
+  } else {
+    snprintf(pos, sizeof pos, "tap: %s", NAMES[(uint8_t)cycleStep(here, +1, avail)]);
   }
+  char dots[32];
+  const int n_dots = cycleDots(here, avail, dots, sizeof dots);
   int col = edgeStart(g, row, Edge::BOTTOM, box);
   col = notch(g, row, col, Edge::BOTTOM, box, "\xE2\x89\xA1", theme::TITLE, ATTR_BOLD);  // ≡
   g.put(col++, row, 0x2500, box);
-  // Status, clipped so the right-hand notch always fits.
+  // Status, clipped so the dots and the right-hand notch always fit. The dots sit in
+  // the gap before the hint (flush after the status, no brackets); a hint that has to
+  // give way loses its "tap: " first, the status is cut only after that.
   char status[sizeof v.status + 4];
-  truncate(status, sizeof status, v.status[0] ? v.status : fmt::NO_DATA,
-           GRID_COLS - edgeTail(hint) - col - 3);
+  const char* st = v.status[0] ? v.status : fmt::NO_DATA;
+  const char* hint = pos;
+  const int dots_w = n_dots > 1 ? n_dots : 0;  // one dot says nothing: no indicator
+  if (utf8Columns(st) > GRID_COLS - edgeTail(hint) - col - 3 - dots_w && !strncmp(hint, "tap: ", 5)) hint += 5;
+  truncate(status, sizeof status, st, GRID_COLS - edgeTail(hint) - col - 3 - dots_w);
   col = notch(g, row, col, Edge::BOTTOM, box, status, theme::DIM);
+  if (dots_w) {
+    for (const char* p = dots; *p; p += 3) {
+      const bool on = !strncmp(p, "\xE2\x97\x8F", 3);
+      g.put(col++, row, on ? 0x25CF : 0x25CB, on ? theme::TITLE : theme::DIM);
+    }
+  }
   edgeEnd(g, row, col, Edge::BOTTOM, box, hint, theme::DIM);
 }
 

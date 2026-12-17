@@ -15,6 +15,10 @@ void begin(const char* ssid, const char* pass, const char* tz, const char* hostn
 
 bool up();
 
+// Tap-to-retry on NO WIFI: starts a reconnect now instead of waiting out the driver's own
+// retry timer. False (nothing done) when Wi-Fi is off or already up.
+bool reconnectNow();
+
 // True once the Wi-Fi driver has started (radio calibrated, config saved),
 // or when Wi-Fi is off. Joining the network comes later.
 bool started();

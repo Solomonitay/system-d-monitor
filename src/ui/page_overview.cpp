@@ -115,6 +115,13 @@ void throughputHero(Grid& g, int row, const View& v) {
   boxRow(g, row, theme::BOX2);
   boxRow(g, row + 1, theme::BOX2);
   g.text(CONTENT_COL, row, "TG", theme::DECODE, ATTR_BOLD);
+  // The TG heartbeat: one block glyph cycling in column 4 while the server
+  // generates or prefills (nothing drawn for any other activity).
+  static const uint32_t HEARTBEAT[6] = {0x2581, 0x2583, 0x2585, 0x2587, 0x2585, 0x2583};
+  if (v.activity == Activity::GENERATING || v.activity == Activity::PREFILLING) {
+    const uint8_t role = v.activity == Activity::GENERATING ? theme::DECODE : theme::PREFILL;
+    g.put(4, row, HEARTBEAT[widgets::animFrame() % 6], role);
+  }
   if (isnan(v.tg_live)) {
     g.text(5, row, fmt::NO_DATA, theme::DIM);
   } else {
@@ -248,6 +255,7 @@ void overview(Grid& g, const View& v) {
     Writer w(g, 9, CONTENT_COL);
     w.put("KV ", theme::LABEL).put(now, fillRole(v.kv_pct)).put(" ", theme::BG);
     bar(g, w.col(), 9, bar_w, v.kv_pct, fillRole(v.kv_pct));
+    peakMark(g, w.col(), 9, bar_w, v.kv_pct, peak);
     w.to(w.col() + bar_w);
     if (!isnan(peak)) w.put(SEP, theme::DIM).put("peak ", theme::LABEL).put(pk, fillRole(peak));
     w.put(SEP, theme::DIM);
@@ -288,7 +296,7 @@ void overview(Grid& g, const View& v) {
         .put(SEP, theme::DIM)
         .put("cache-hit ", theme::LABEL)
         .put(fmt::pct(v.cache_hit_pct), valueRole(v.cache_hit_pct, theme::VALUE));
-  footer(g, v, "tap: graphs", avg_box);
+  footer(g, v, avg_box, Page::OVERVIEW);
 }
 
 }  // namespace pages

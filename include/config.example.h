@@ -54,6 +54,16 @@
 // #define NIGHT_END_H   7
 // #define NIGHT_PCT     15
 
+// Page cycle (local addition): swipe left / right (or tap) steps through the pages and the
+// footer dots show where you are. Set a page to 0 to hide it; Overview always stays, Settings
+// is the ≡ corner. Health needs a health_host, Agents / Keys / Ask / Models need AGENTS_HOST.
+// #define ENABLE_PAGE_GRAPHS 1
+// #define ENABLE_PAGE_HEALTH 1
+// #define ENABLE_PAGE_AGENTS 1
+// #define ENABLE_PAGE_KEYS   1
+// #define ENABLE_PAGE_ASK    1
+// #define ENABLE_PAGE_MODELS 1
+
 // Over-the-air updates (local addition): set a password to allow
 // `pio run -e ota -t upload` over Wi-Fi (USB still works). Empty = OTA off.
 // #define OTA_PASSWORD "choose-a-password"

@@ -15,6 +15,8 @@
 #include "golden.h"
 #include "gfx/grid.h"
 #include "gfx/raster.h"
+#include "hw/backlight.h"
+#include "hw/touch_gt911.h"
 #include "ui/alerts.h"
 #include "ui/demo_view.h"
 #include "gfx/theme.h"
@@ -22,6 +24,7 @@
 #include "ui/ask.h"
 #include "ui/keys.h"
 #include "ui/models.h"
+#include "ui/nav.h"
 #include "ui/ota_ui.h"
 #include "ui/pages.h"
 #include "ui/swap.h"
@@ -87,6 +90,20 @@ static void test_kv_row_and_graphs_peak() {
   std::string row = kvRow(v);
   TEST_ASSERT_TRUE_MESSAGE(row.find("KV 0.0%") != std::string::npos, row.c_str());
   TEST_ASSERT_TRUE_MESSAGE(row.find("peak 12.6%") != std::string::npos, row.c_str());
+  // The peak marker: exactly one "│" over the bar, coloured by the peak.
+  {
+    Grid g;
+    pages::overview(g, v);
+    // The bar starts at col 2 + 8 ("KV 0.0% "); ignore the box borders.
+    int marks = 0;
+    for (int c = 10; c <= 46; c++) {
+      if (g.at(c, 9).ch == 0x2502) {
+        TEST_ASSERT_EQUAL_UINT8(widgets::fillRole(12.6f), g.at(c, 9).fg);
+        marks++;
+      }
+    }
+    TEST_ASSERT_EQUAL_INT(1, marks);
+  }
   // Worst case still fits in the box: the bar gives way.
   for (int i = 0; i < RING_LEN; i++) v.kv_hist[i] = 100;
   v.kv_pct = 100;
@@ -492,6 +509,12 @@ void test_agents_grid() {
   TEST_ASSERT_EQUAL(-1, agentIndex(v, "gone"));
 }
 
+// The strip's top row (16) is a lower-half block (▄) in the button colour on the plain background,
+// so a 12 px gap separates the buttons from the last tile row; row 17 is a solid shaded row.
+static uint8_t stripColour(const Grid& g, int col, int row) {
+  return row == 16 && g.at(col, row).ch == 0x2584 ? g.at(col, row).fg : g.at(col, row).bg;
+}
+
 // Age text, the grid's bulk buttons, and which taps need a second one.
 void test_agents_age_bulk_confirm() {
   char age[8];
@@ -525,22 +548,22 @@ void test_agents_age_bulk_confirm() {
   TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "STOP ALL"));
   TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "CLR DONE"));
   for (int row = 16; row < 18; row++) {
-    TEST_ASSERT_EQUAL(theme::BG, g.at(0, row).bg);
-    TEST_ASSERT_EQUAL(theme::VALUE, g.at(1, row).bg);  // + NEW: the CONTINUE button's colour
-    TEST_ASSERT_EQUAL(theme::VALUE, g.at(10, row).bg);
-    TEST_ASSERT_EQUAL(theme::BG, g.at(11, row).bg);  // the gaps between the buttons
-    TEST_ASSERT_EQUAL(theme::BG, g.at(12, row).bg);
-    TEST_ASSERT_EQUAL(theme::LABEL, g.at(13, row).bg);  // the filter: a neutral colour of its own
-    TEST_ASSERT_EQUAL(theme::LABEL, g.at(22, row).bg);
-    TEST_ASSERT_EQUAL(theme::BG, g.at(23, row).bg);
-    TEST_ASSERT_EQUAL(theme::BG, g.at(24, row).bg);
-    TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(25, row).bg);
-    TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(34, row).bg);
-    TEST_ASSERT_EQUAL(theme::BG, g.at(35, row).bg);
-    TEST_ASSERT_EQUAL(theme::BG, g.at(36, row).bg);
-    TEST_ASSERT_EQUAL(theme::DIM, g.at(37, row).bg);
-    TEST_ASSERT_EQUAL(theme::DIM, g.at(46, row).bg);
-    TEST_ASSERT_EQUAL(theme::BG, g.at(47, row).bg);
+    TEST_ASSERT_EQUAL(theme::BG, stripColour(g, 0, row));
+    TEST_ASSERT_EQUAL(theme::VALUE, stripColour(g, 1, row));  // + NEW: the CONTINUE button's colour
+    TEST_ASSERT_EQUAL(theme::VALUE, stripColour(g, 10, row));
+    TEST_ASSERT_EQUAL(theme::BG, stripColour(g, 11, row));  // the gaps between the buttons
+    TEST_ASSERT_EQUAL(theme::BG, stripColour(g, 12, row));
+    TEST_ASSERT_EQUAL(theme::LABEL, stripColour(g, 13, row));  // the filter: a neutral colour of its own
+    TEST_ASSERT_EQUAL(theme::LABEL, stripColour(g, 22, row));
+    TEST_ASSERT_EQUAL(theme::BG, stripColour(g, 23, row));
+    TEST_ASSERT_EQUAL(theme::BG, stripColour(g, 24, row));
+    TEST_ASSERT_EQUAL(theme::STATE_WAIT, stripColour(g, 25, row));
+    TEST_ASSERT_EQUAL(theme::STATE_WAIT, stripColour(g, 34, row));
+    TEST_ASSERT_EQUAL(theme::BG, stripColour(g, 35, row));
+    TEST_ASSERT_EQUAL(theme::BG, stripColour(g, 36, row));
+    TEST_ASSERT_EQUAL(theme::DIM, stripColour(g, 37, row));
+    TEST_ASSERT_EQUAL(theme::DIM, stripColour(g, 46, row));
+    TEST_ASSERT_EQUAL(theme::BG, stripColour(g, 47, row));
   }
   for (int col : {3, 15, 26, 38}) {  // first letter of each label: dark, bold
     TEST_ASSERT_EQUAL(theme::BG, g.at(col, 17).fg);
@@ -581,7 +604,7 @@ void test_agents_age_bulk_confirm() {
   TEST_ASSERT_NULL(strstr(d.c_str(), "STOP ALL"));
   TEST_ASSERT_NULL(strstr(d.c_str(), "CLR DONE"));
   TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "+ NEW"));
-  TEST_ASSERT_EQUAL(theme::VALUE, g.at(5, 16).bg);
+  TEST_ASSERT_EQUAL(theme::VALUE, stripColour(g, 5, 16));
   TEST_ASSERT_EQUAL(theme::BG, g.at(30, 16).bg);
   TEST_ASSERT_EQUAL(theme::BG, g.at(35, 16).bg);
   TEST_ASSERT_EQUAL_STRING("new", agentsHit(60, 16 * 24 + 5, q).action);
@@ -613,7 +636,7 @@ void test_agents_age_bulk_confirm() {
   check(g);
   TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "no agents running"));
   TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "+ NEW"));
-  TEST_ASSERT_EQUAL(theme::VALUE, g.at(1, 16).bg);
+  TEST_ASSERT_EQUAL(theme::VALUE, stripColour(g, 1, 16));
   TEST_ASSERT_EQUAL(theme::VALUE, g.at(10, 17).bg);
   h = agentsHit(60, 16 * 24 + 5, none);
   TEST_ASSERT_EQUAL(AgentsHit::ACT, h.kind);
@@ -2984,11 +3007,13 @@ static void test_overview_health_badge_only_when_enabled() {
   assert48x20(d);
   TEST_ASSERT_TRUE(d.find("STUCK? 22W \xC2\xB7 95%") != std::string::npos);
 
-  // Graphs footer hint switches to "tap: health" only when health enabled
+  // Graphs footer names the next page: health only when health is enabled. The
+  // three-dot indicator leaves no room for "tap: ", so only the name shows.
   pages::graphs(g, v);
-  TEST_ASSERT_TRUE(g.dump().find("tap: health") != std::string::npos);
+  TEST_ASSERT_TRUE(g.dump().find("\xE2\x97\x8B\xE2\x97\x8F\xE2\x97\x8B") != std::string::npos);  // ○●○
+  TEST_ASSERT_TRUE(g.dump().find("\xE2\x94\x98health\xE2\x94\x94") != std::string::npos);
   pages::graphs(g, demoView());
-  TEST_ASSERT_TRUE(g.dump().find("tap: overview") != std::string::npos);
+  TEST_ASSERT_TRUE(g.dump().find("\xE2\x94\x98overview\xE2\x94\x94") != std::string::npos);
 }
 
 
@@ -3055,23 +3080,23 @@ static void test_alert_stuck_and_hot_rules() {
   v.state = ServerState::BUSY;
   a = alerts::top(v);
   TEST_ASSERT_EQUAL_UINT8(alerts::WARN, a.level);
-  TEST_ASSERT_EQUAL_STRING("ZONE 86\xC2\xB0" "C", a.text);
+  TEST_ASSERT_EQUAL_STRING("ZONE HOT 86C", a.text);
   // Past warn on the GPU, hotter than the zone → WARN "GPU …".
   v.health.gpu_temp_c = 88.0f;
   a = alerts::top(v);
   TEST_ASSERT_EQUAL_UINT8(alerts::WARN, a.level);
-  TEST_ASSERT_EQUAL_STRING("GPU 88\xC2\xB0" "C", a.text);
+  TEST_ASSERT_EQUAL_STRING("GPU HOT 88C", a.text);
   // Past crit → CRIT, same text.
   v.health.gpu_temp_c = 96.0f;
   a = alerts::top(v);
   TEST_ASSERT_EQUAL_UINT8(alerts::CRIT, a.level);
-  TEST_ASSERT_EQUAL_STRING("GPU 96\xC2\xB0" "C", a.text);
+  TEST_ASSERT_EQUAL_STRING("GPU HOT 96C", a.text);
   // The hotter reading wins: a 97°C zone under a 72°C GPU alerts on ZONE.
   v.health.gpu_temp_c = 72.0f;
   v.health.zone_temp_c = 97.0f;
   a = alerts::top(v);
   TEST_ASSERT_EQUAL_UINT8(alerts::CRIT, a.level);
-  TEST_ASSERT_EQUAL_STRING("ZONE 97\xC2\xB0" "C", a.text);
+  TEST_ASSERT_EQUAL_STRING("ZONE HOT 97C", a.text);
   // Stale health data never alerts on temperature.
   v.health.stale = true;
   v.health.ok = false;
@@ -3088,6 +3113,108 @@ static void test_alert_stuck_and_hot_rules() {
                     (widgets::CONTENT_END - widgets::CONTENT_COL - utf8Columns("REQUEST STUCK")) / 2;
   for (int i = 0; i < utf8Columns("REQUEST STUCK"); i++)
     TEST_ASSERT_EQUAL_UINT8_MESSAGE(theme::WARN, g.at(start + i, 1).fg, "REQUEST STUCK");
+}
+
+// The stuck alert names the actionable number (fmt::durWhole), the temperature
+// alerts read "GPU/ZONE HOT <temp>C", and no dump ever shows a raw "nan".
+static void test_alert_band_numbers() {
+  // stuck_s known → the elapsed time rides along.
+  View v = demoView();
+  v.state = ServerState::STUCK;
+  v.activity = Activity::STUCK;
+  v.stuck_s = 74;
+  alerts::Alert a = alerts::top(v);
+  TEST_ASSERT_EQUAL_UINT8(alerts::WARN, a.level);
+  TEST_ASSERT_EQUAL_STRING("REQUEST STUCK 1m14s", a.text);
+  // Same on the overview page, every line still 48 columns wide.
+  Grid g;
+  pages::overview(g, v);
+  const std::string d = g.dump();
+  TEST_ASSERT_TRUE_MESSAGE(d.find("REQUEST STUCK 1m14s") != std::string::npos, d.c_str());
+  assert48x20(d);
+  TEST_ASSERT_TRUE_MESSAGE(d.find("nan") == std::string::npos, d.c_str());
+  // stuck_s NaN → the plain text.
+  v.stuck_s = NAN;
+  a = alerts::top(v);
+  TEST_ASSERT_EQUAL_UINT8(alerts::WARN, a.level);
+  TEST_ASSERT_EQUAL_STRING("REQUEST STUCK", a.text);
+  // Temperature alerts: the hotter reading wins, no degree sign.
+  v = demoHealthView();
+  v.state = ServerState::BUSY;  // demoHealthView: GPU 72°C, zone 86°C
+  v.health.gpu_temp_c = 86.0f;
+  v.health.zone_temp_c = 70.0f;
+  a = alerts::top(v);
+  TEST_ASSERT_EQUAL_UINT8(alerts::WARN, a.level);
+  TEST_ASSERT_EQUAL_STRING("GPU HOT 86C", a.text);
+  v.health.gpu_temp_c = 72.0f;
+  v.health.zone_temp_c = 91.0f;
+  a = alerts::top(v);
+  TEST_ASSERT_EQUAL_UINT8(alerts::WARN, a.level);
+  TEST_ASSERT_EQUAL_STRING("ZONE HOT 91C", a.text);
+  // Neither dump ever prints a raw "nan".
+  pages::overview(g, v);
+  TEST_ASSERT_TRUE_MESSAGE(g.dump().find("nan") == std::string::npos, g.dump().c_str());
+  v.state = ServerState::STUCK;
+  pages::overview(g, v);
+  TEST_ASSERT_TRUE_MESSAGE(g.dump().find("nan") == std::string::npos, g.dump().c_str());
+}
+
+// The TG heartbeat cycles through the six block glyphs while the server
+// generates or prefills; column 4 stays blank for any other activity.
+static void test_tg_heartbeat() {
+  static const uint32_t TABLE[6] = {0x2581, 0x2583, 0x2585, 0x2587, 0x2585, 0x2583};
+  View v = demoView();
+  v.activity = Activity::GENERATING;
+  for (int frame = 0; frame <= 5; frame++) {
+    widgets::setAnimFrame((uint8_t)frame);
+    Grid g;
+    pages::overview(g, v);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(TABLE[frame], g.at(4, 5).ch, "heartbeat frame");
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(theme::DECODE, g.at(4, 5).fg, "heartbeat colour");
+  }
+  // Frame 6 wraps to the first glyph.
+  widgets::setAnimFrame(6);
+  Grid g;
+  pages::overview(g, v);
+  TEST_ASSERT_EQUAL_UINT32(TABLE[0], g.at(4, 5).ch);
+  // Prefilling draws the same cycle in the prefill colour.
+  v.activity = Activity::PREFILLING;
+  widgets::setAnimFrame(0);
+  pages::overview(g, v);
+  TEST_ASSERT_EQUAL_UINT32(TABLE[0], g.at(4, 5).ch);
+  TEST_ASSERT_EQUAL_UINT8(theme::PREFILL, g.at(4, 5).fg);
+  // Any other activity: nothing in column 4.
+  v.activity = Activity::IDLE;
+  pages::overview(g, v);
+  TEST_ASSERT_EQUAL_CHAR(' ', g.at(4, 5).ch);
+  widgets::setAnimFrame(0);
+}
+
+// The KV row marks the peak with a bold "│" over the bar when the peak is
+// above the live fill; nothing is marked when peak == kv_pct.
+static void test_kv_peak_marker() {
+  View v = demoView();
+  v.kv_pct = 0;
+  for (int i = 0; i < RING_LEN; i++) v.kv_hist[i] = 0;
+  v.kv_hist[20] = 12.6f;  // like test_kv_row_and_graphs_peak
+  Grid g;
+  pages::overview(g, v);
+  // The bar starts at col 2 + 8 ("KV 0.0% ") and is clamped to 3..16 wide;
+  // search past its end too, ignoring the box borders at cols 0 and 47.
+  int marks = 0;
+  for (int c = 3; c <= 46; c++) {
+    if (g.at(c, 9).ch == 0x2502) {
+      TEST_ASSERT_EQUAL_UINT8(widgets::fillRole(12.6f), g.at(c, 9).fg);
+      TEST_ASSERT_EQUAL_UINT8(ATTR_BOLD, g.at(c, 9).attr);
+      marks++;
+    }
+  }
+  TEST_ASSERT_EQUAL_INT(1, marks);
+  // peak == kv_pct (demoView unchanged): no marker inside the box.
+  Grid g2;
+  pages::overview(g2, demoView());
+  for (int c = 3; c <= 46; c++)
+    TEST_ASSERT_NOT_EQUAL_MESSAGE((uint32_t)0x2502, g2.at(c, 9).ch, "no peak mark when peak == kv_pct");
 }
 
 // A WARN-level alert is drawn in the theme's warning colour (the synthetic
@@ -3111,6 +3238,178 @@ static void test_alert_warn_colour() {
   pages::chrome(g2, demoView(), &crit);
   const int start2 = widgets::CONTENT_COL + (widgets::CONTENT_END - widgets::CONTENT_COL - width) / 2;
   TEST_ASSERT_EQUAL_UINT8_MESSAGE(theme::BAD, g2.at(start2, 1).fg, crit.text);
+}
+
+// Gesture classification thresholds (touch_gt911.h): taps are short still
+// presses; swipes need ≥60 px of dominant horizontal travel within 600 ms.
+static void test_gesture_classify() {
+  using touch::Gesture;
+  TEST_ASSERT_TRUE(touch::classify(3, 2, 120) == Gesture::TAP);
+  TEST_ASSERT_TRUE(touch::classify(-80, 10, 300) == Gesture::SWIPE_LEFT);
+  TEST_ASSERT_TRUE(touch::classify(90, -20, 300) == Gesture::SWIPE_RIGHT);
+  TEST_ASSERT_TRUE(touch::classify(10, 90, 300) == Gesture::NONE);     // vertical
+  TEST_ASSERT_TRUE(touch::classify(70, 60, 300) == Gesture::NONE);     // diagonal, not > 1.5×
+  TEST_ASSERT_TRUE(touch::classify(50, 0, 300) == Gesture::NONE);      // too short
+  TEST_ASSERT_TRUE(touch::classify(80, 0, 700) == Gesture::NONE);      // too slow
+  TEST_ASSERT_TRUE(touch::classify(2, 2, 900) == Gesture::NONE);       // long still press
+  TEST_ASSERT_TRUE(touch::classify(60, 40, 300) == Gesture::SWIPE_RIGHT);  // exact threshold
+  TEST_ASSERT_TRUE(touch::classify(60, 41, 300) == Gesture::NONE);
+}
+
+// Page cycling (nav.h): SWIPE steps through the CYCLE pages (wrapping,
+// skipping unavailable ones; OVERVIEW always available); SETTINGS is not in
+// the cycle. cycleDots draws one ●/○ per available CYCLE page.
+static void test_page_cycle() {
+  using pages::Page;
+  TEST_ASSERT_TRUE(pages::cycleStep(Page::OVERVIEW, 1, pages::ALL_PAGES) == Page::GRAPHS);
+  TEST_ASSERT_TRUE(pages::cycleStep(Page::OVERVIEW, -1, pages::ALL_PAGES) == Page::MODELS);
+  TEST_ASSERT_TRUE(pages::cycleStep(Page::MODELS, 1, pages::ALL_PAGES) == Page::OVERVIEW);
+  TEST_ASSERT_TRUE(pages::cycleStep(Page::SETTINGS, 1, pages::ALL_PAGES) == Page::OVERVIEW);
+  const uint8_t avail = pages::pageBit(Page::GRAPHS) | pages::pageBit(Page::MODELS);
+  TEST_ASSERT_TRUE(pages::cycleStep(Page::OVERVIEW, 1, avail) == Page::GRAPHS);
+  TEST_ASSERT_TRUE(pages::cycleStep(Page::GRAPHS, 1, avail) == Page::MODELS);
+  TEST_ASSERT_TRUE(pages::cycleStep(Page::MODELS, 1, avail) == Page::OVERVIEW);
+  TEST_ASSERT_TRUE(pages::cycleStep(Page::OVERVIEW, -1, avail) == Page::MODELS);
+  TEST_ASSERT_TRUE(pages::cycleStep(Page::OVERVIEW, 1, 0) == Page::OVERVIEW);
+  TEST_ASSERT_TRUE(pages::cycleStep(Page::GRAPHS, 1, 0) == Page::OVERVIEW);
+  char dots[32];  // 7 dots × 3 bytes + NUL
+  TEST_ASSERT_EQUAL_INT(7, pages::cycleDots(Page::GRAPHS, pages::ALL_PAGES, dots, sizeof(dots)));
+  TEST_ASSERT_EQUAL_STRING("\xE2\x97\x8B\xE2\x97\x8F\xE2\x97\x8B\xE2\x97\x8B\xE2\x97\x8B\xE2\x97\x8B\xE2\x97\x8B", dots);
+  TEST_ASSERT_EQUAL_INT(2, pages::cycleDots(Page::OVERVIEW, pages::pageBit(Page::GRAPHS), dots, sizeof(dots)));
+  TEST_ASSERT_EQUAL_STRING("\xE2\x97\x8F\xE2\x97\x8B", dots);
+  char small[6];  // never overflows: stops with room for glyph + NUL
+  pages::cycleDots(Page::GRAPHS, pages::ALL_PAGES, small, sizeof(small));
+  TEST_ASSERT_TRUE(strlen(small) < 6);
+}
+
+// The footer's page dots and "tap: <next>" hint: every row stays 48 columns on every
+// dashboard page, for every mask, with 1 and 2 servers and long status text.
+static void test_footer_dots_fit_every_page() {
+  using pages::Page;
+  const uint8_t masks[] = {pages::pageBit(Page::OVERVIEW), pages::ALL_PAGES,
+                           (uint8_t)(pages::pageBit(Page::GRAPHS) | pages::pageBit(Page::HEALTH)),
+                           pages::pageBit(Page::HEALTH) | pages::pageBit(Page::MODELS), 0};
+  for (uint8_t mask : masks) {
+    pages::setCycleMask(mask);
+    for (int servers : {1, 2}) {
+      for (bool health : {false, true}) {
+        for (const char* status : {"poll 2s \xC2\xB7 ok 0.4s ago", "no data", "connect failed: connection refused by host 192.168.100.200"}) {
+          View v = health ? demoHealthView() : demoView();
+          v.server_count = (uint8_t)servers;
+          snprintf(v.status, sizeof v.status, "%s", status);
+          for (Page p : {Page::OVERVIEW, Page::GRAPHS, Page::HEALTH}) {
+            const std::string d = render(p, v);
+            assert48x20(d);
+            TEST_ASSERT_TRUE(d.find("nan") == std::string::npos);
+            // The last row is the footer: its ≡ notch stays first.
+            const std::string foot = d.substr(d.rfind('\n', d.size() - 2) + 1);
+            TEST_ASSERT_TRUE_MESSAGE(foot.find("\xE2\x89\xA1") != std::string::npos, foot.c_str());
+          }
+        }
+      }
+    }
+  }
+  pages::setCycleMask(pages::pageBit(Page::OVERVIEW) | pages::pageBit(Page::GRAPHS) | pages::pageBit(Page::HEALTH));
+}
+
+// Dots follow the mask: one per page, the filled one is the page shown; the hint names the
+// page a tap opens (a hidden page is skipped); one lone dot draws nothing.
+static void test_footer_dots_follow_cycle() {
+  using pages::Page;
+  const std::string hollow = "\xE2\x97\x8B", solid = "\xE2\x97\x8F";
+  pages::setCycleMask(pages::pageBit(Page::GRAPHS) | pages::pageBit(Page::HEALTH) | pages::pageBit(Page::MODELS));
+  View v = demoHealthView();  // health enabled
+  std::string d = render(Page::GRAPHS, v);
+  TEST_ASSERT_TRUE_MESSAGE(d.find(hollow + solid + hollow + hollow + "\xE2\x94\x80") != std::string::npos, d.c_str());  // ○●○○
+  TEST_ASSERT_TRUE_MESSAGE(d.find("\xE2\x94\x98health\xE2\x94\x94") != std::string::npos, d.c_str());
+  // Health hidden by the view (no health_host): the dot and the hint skip it, on to Models.
+  d = render(Page::GRAPHS, demoView());
+  TEST_ASSERT_TRUE_MESSAGE(d.find(hollow + solid + hollow + "\xE2\x94\x80") != std::string::npos, d.c_str());  // ○●○
+  TEST_ASSERT_TRUE_MESSAGE(d.find("\xE2\x94\x98models\xE2\x94\x94") != std::string::npos, d.c_str());
+  // Only Overview left: one dot says nothing, so none is drawn.
+  pages::setCycleMask(pages::pageBit(Page::OVERVIEW));
+  d = render(Page::OVERVIEW, demoView());
+  TEST_ASSERT_TRUE(d.find(solid) == std::string::npos && d.find(hollow) == std::string::npos);
+  pages::setCycleMask(pages::pageBit(Page::OVERVIEW) | pages::pageBit(Page::GRAPHS) | pages::pageBit(Page::HEALTH));
+}
+
+// The footer's dots and hint colours: filled dot bright, others dim.
+static void test_footer_dot_colours() {
+  Grid g;
+  pages::overview(g, demoView());  // default mask, no health: ●○ on row 19
+  int solid = -1;
+  for (int c = 0; c < GRID_COLS; c++)
+    if (g.at(c, 19).ch == 0x25CF) solid = c;
+  TEST_ASSERT_TRUE(solid > 0);
+  TEST_ASSERT_EQUAL_UINT8(theme::TITLE, g.at(solid, 19).fg);
+  TEST_ASSERT_EQUAL_UINT32(0x25CB, g.at(solid + 1, 19).ch);
+  TEST_ASSERT_EQUAL_UINT8(theme::DIM, g.at(solid + 1, 19).fg);
+}
+
+// Quick-home zone, press feedback and the backlight ramp (all pure helpers).
+static void test_home_press_and_ramp() {
+  // "╭─┐SYSTEM-D┌" is columns 0-11 of row 0 and nothing else.
+  TEST_ASSERT_TRUE(pages::isHomeCorner(5, 5));
+  TEST_ASSERT_TRUE(pages::isHomeCorner(119, 23));
+  TEST_ASSERT_FALSE(pages::isHomeCorner(120, 5));
+  TEST_ASSERT_FALSE(pages::isHomeCorner(5, 24));
+  TEST_ASSERT_FALSE(pages::isSettingsCorner(5, 5));  // the two corners never overlap
+
+  // pressRun inverts the button under the finger and nothing else.
+  Grid g;
+  g.text(3, 5, "STOP ALL", theme::BG, ATTR_BOLD);
+  g.shade(3, 5, 8, theme::STATE_WAIT);
+  g.text(20, 5, "other", theme::VALUE);
+  TEST_ASSERT_TRUE(pages::pressRun(g, 6, 5));
+  TEST_ASSERT_EQUAL_UINT8(theme::STATE_WAIT, g.at(3, 5).fg);  // swapped
+  TEST_ASSERT_EQUAL_UINT8(theme::BG, g.at(3, 5).bg);
+  TEST_ASSERT_EQUAL_UINT32('S', g.at(3, 5).ch);
+  TEST_ASSERT_EQUAL_UINT8(theme::VALUE, g.at(20, 5).fg);      // the other text is untouched
+  TEST_ASSERT_EQUAL_UINT8(theme::BG, g.at(20, 5).bg);
+  Grid h;
+  h.text(3, 5, "plain", theme::VALUE);
+  TEST_ASSERT_FALSE(pages::pressRun(h, 30, 5));  // empty cell: no feedback
+  TEST_ASSERT_TRUE(pages::pressRun(h, 4, 5));
+  TEST_ASSERT_EQUAL_UINT8(theme::BG, h.at(4, 5).fg);
+  TEST_ASSERT_EQUAL_UINT8(theme::VALUE, h.at(4, 5).bg);
+  TEST_ASSERT_FALSE(pages::pressRun(h, 0, 5));    // the box border never counts
+  TEST_ASSERT_FALSE(pages::pressRun(h, 47, 5));
+
+  // Backlight ramp: linear, exact at both ends, clamped past the end, either direction.
+  TEST_ASSERT_EQUAL_UINT8(0, backlight::rampLevel(0, 200, 0, 250));
+  TEST_ASSERT_EQUAL_UINT8(100, backlight::rampLevel(0, 200, 125, 250));
+  TEST_ASSERT_EQUAL_UINT8(200, backlight::rampLevel(0, 200, 250, 250));
+  TEST_ASSERT_EQUAL_UINT8(200, backlight::rampLevel(0, 200, 9999, 250));
+  TEST_ASSERT_EQUAL_UINT8(150, backlight::rampLevel(200, 100, 125, 250));
+  TEST_ASSERT_EQUAL_UINT8(0, backlight::rampLevel(47, 0, 250, 250));
+  TEST_ASSERT_TRUE(backlight::FADE_MS >= 200 && backlight::FADE_MS <= 300);
+}
+
+// Agents grid: the strip's top row is a lower-half block so a gap separates it from the last
+// tile row; the hit rows stay 16-17 (rows 16 and 17 both still hit the buttons).
+static void test_agents_strip_separation() {
+  AgentsView v;
+  std::string body;
+  for (int i = 0; i < AGENT_TILES; i++) {
+    char l[64];
+    snprintf(l, sizeof l, "key%05d|%c|pi|n%d||%d||||\n", i, i == 3 ? 'D' : i == 7 ? 'W' : 'Q', i, i * 30);
+    body += l;
+  }
+  TEST_ASSERT_EQUAL(AGENT_TILES, pa(body.c_str(), v));
+  Grid g;
+  pages::agents(g, v, "3:04 PM");
+  for (int c : {1, 5, 10, 13, 22}) {
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(0x2584, g.at(c, 16).ch, "half block on the strip's top row");
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(theme::BG, g.at(c, 16).bg, "gap above it is plain background");
+  }
+  TEST_ASSERT_EQUAL_UINT8(theme::BG, g.at(0, 16).bg);   // outside the buttons nothing changes
+  TEST_ASSERT_EQUAL_UINT8(theme::BG, g.at(11, 16).bg);
+  // The last tile row (15) still ends in its state bar, one row above the strip's half block.
+  TEST_ASSERT_NOT_EQUAL((uint8_t)theme::BG, g.at(5, 15).bg);
+  // Hit-testing is unchanged: the whole of rows 16 and 17 is the button.
+  TEST_ASSERT_EQUAL_STRING("new", agentsHit(60, 16 * 24, v).action);
+  TEST_ASSERT_EQUAL_STRING("new", agentsHit(60, 17 * 24 + 23, v).action);
+  TEST_ASSERT_EQUAL(AgentsHit::OPEN, agentsHit(60, 15 * 24 + 23, v).kind);  // row 15 is still a tile
 }
 
 int main() {
@@ -3173,5 +3472,15 @@ int main() {
   RUN_TEST(test_alert_band);
   RUN_TEST(test_alert_stuck_and_hot_rules);
   RUN_TEST(test_alert_warn_colour);
+  RUN_TEST(test_gesture_classify);
+  RUN_TEST(test_page_cycle);
+  RUN_TEST(test_alert_band_numbers);
+  RUN_TEST(test_tg_heartbeat);
+  RUN_TEST(test_kv_peak_marker);
+  RUN_TEST(test_footer_dots_fit_every_page);
+  RUN_TEST(test_footer_dots_follow_cycle);
+  RUN_TEST(test_footer_dot_colours);
+  RUN_TEST(test_home_press_and_ramp);
+  RUN_TEST(test_agents_strip_separation);
   return UNITY_END();
 }
