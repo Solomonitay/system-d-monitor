@@ -120,9 +120,6 @@ View scenarioView(const char* mode) {
     v.waiting = 3;
   } else if (!strcmp(mode, "overview-noclock")) {
     v.clock[0] = '\0';
-    v.has_today = false;
-    v.tokens_today = NAN;
-    v.reqs_today = NAN;
   }
   return v;
 }

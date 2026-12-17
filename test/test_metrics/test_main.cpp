@@ -811,126 +811,6 @@ static void test_stuck_across_millis_wrap() {
   TEST_ASSERT_FLOAT_WITHIN(0.1f, 30.0f, v.stuck_s);
 }
 
-static void test_throughput_totals_and_midnight_reset() {
-  Rig r;
-  auto withReqs = [&](uint32_t t, float gen, float gen_run, float reqs_delta) {
-    Sample s = r.at(t, gen, gen_run, 0, 0, 0, gen_run > 0 ? 1 : 0);
-    s.v[F_E2E_COUNT] += reqs_delta;
-    return s;
-  };
-  auto viewDay = [&](uint32_t now, int32_t day) {
-    View v;
-    r.d.fill(v, now, 2000, WifiLink::UP, 0, day);
-    return v;
-  };
-
-  // Before NTP sync (day = -1): boot totals accumulate, today is NaN / has_today=false.
-  r.d.onSample(withReqs(0, 0, 0, 0), r.id, r.info, -1);
-  r.d.onSample(withReqs(2000, 500, 20, 2), r.id, r.info, -1);
-  View v = viewDay(2000, -1);
-  TEST_ASSERT_FALSE(v.has_today);
-  TEST_ASSERT_TRUE(std::isnan(v.tokens_today));
-  TEST_ASSERT_TRUE(std::isnan(v.reqs_today));
-  TEST_ASSERT_EQUAL_FLOAT(520, v.tokens_boot);
-  TEST_ASSERT_EQUAL_FLOAT(2, v.reqs_boot);
-
-  // Small downward gauge jitter (515 < 520, not a restart) doesn't double-count.
-  r.d.onSample(withReqs(4000, 500, 15, 2), r.id, r.info, -1);
-  r.d.onSample(withReqs(6000, 550, 0, 3), r.id, r.info, -1);  // +30 over high-water 520
-  v = viewDay(6000, -1);
-  TEST_ASSERT_EQUAL_FLOAT(550, v.tokens_boot);
-  TEST_ASSERT_EQUAL_FLOAT(3, v.reqs_boot);
-
-  // NTP syncs on 2026-12-13: adopts same-boot totals into today.
-  r.d.onSample(withReqs(8000, 650, 0, 4), r.id, r.info, 20261213);
-  v = viewDay(8000, 20261213);
-  TEST_ASSERT_TRUE(v.has_today);
-  TEST_ASSERT_EQUAL_FLOAT(650, v.tokens_today);
-  TEST_ASSERT_EQUAL_FLOAT(4, v.reqs_today);
-  TEST_ASSERT_EQUAL_FLOAT(650, v.tokens_boot);
-  TEST_ASSERT_EQUAL_FLOAT(4, v.reqs_boot);
-
-  // Server restarts mid-day: totals stay intact (no reset, no spike), new work adds on top.
-  Sample fresh = r.at(10000, 0, 0, 0, 0, 0, 0);
-  fresh.v[F_GEN_TOKENS] = 5;
-  fresh.v[F_PROMPT_TOKENS] = 10;
-  fresh.v[F_E2E_COUNT] = 1;
-  TEST_ASSERT_TRUE(r.d.onSample(fresh, r.id, r.info, 20261213));
-  Sample after = fresh;
-  after.t_ms = 12000;
-  after.v[F_GEN_TOKENS] = 105;
-  after.v[F_E2E_COUNT] = 3;
-  r.d.onSample(after, r.id, r.info, 20261213);
-  v = viewDay(12000, 20261213);
-  TEST_ASSERT_EQUAL_FLOAT(750, v.tokens_today);
-  TEST_ASSERT_EQUAL_FLOAT(6, v.reqs_today);
-  TEST_ASSERT_EQUAL_FLOAT(750, v.tokens_boot);
-  TEST_ASSERT_EQUAL_FLOAT(6, v.reqs_boot);
-
-  // Local midnight rollover (2026-12-14): even before the next poll, fill() shows 0 today.
-  v = viewDay(13000, 20261214);
-  TEST_ASSERT_TRUE(v.has_today);
-  TEST_ASSERT_EQUAL_FLOAT(0, v.tokens_today);
-  TEST_ASSERT_EQUAL_FLOAT(0, v.reqs_today);
-  TEST_ASSERT_EQUAL_FLOAT(750, v.tokens_boot);
-  TEST_ASSERT_EQUAL_FLOAT(6, v.reqs_boot);
-
-  // Next poll on 2026-12-14 accumulates into today (reset) and boot (continuous).
-  Sample day2 = after;
-  day2.t_ms = 14000;
-  day2.v[F_GEN_TOKENS] = 305;
-  day2.v[F_E2E_COUNT] = 5;
-  r.d.onSample(day2, r.id, r.info, 20261214);
-  v = viewDay(14000, 20261214);
-  TEST_ASSERT_EQUAL_FLOAT(200, v.tokens_today);
-  TEST_ASSERT_EQUAL_FLOAT(2, v.reqs_today);
-  TEST_ASSERT_EQUAL_FLOAT(950, v.tokens_boot);
-  TEST_ASSERT_EQUAL_FLOAT(8, v.reqs_boot);
-
-  // Off-screen pause across midnight (onResume): boot gets the delta, today resets cleanly.
-  r.d.onResume();
-  Sample day3 = day2;
-  day3.t_ms = 50000;
-  day3.v[F_GEN_TOKENS] = 505;
-  day3.v[F_E2E_COUNT] = 7;
-  r.d.onSample(day3, r.id, r.info, 20261215);
-  v = viewDay(50000, 20261215);
-  TEST_ASSERT_EQUAL_FLOAT(0, v.tokens_today);
-  TEST_ASSERT_EQUAL_FLOAT(0, v.reqs_today);
-  TEST_ASSERT_EQUAL_FLOAT(1150, v.tokens_boot);
-  TEST_ASSERT_EQUAL_FLOAT(10, v.reqs_boot);
-}
-
-static void test_finished_requests_fallback() {
-  // vLLM without e2e_request_latency_seconds_count still counts finished requests
-  // via request_success_total.
-  const char* body1 =
-      "vllm:num_requests_running{model_name=\"m\"} 0\n"
-      "vllm:num_requests_waiting{model_name=\"m\"} 0\n"
-      "vllm:generation_tokens_total{model_name=\"m\"} 100\n"
-      "vllm:request_success_total{finished_reason=\"stop\",model_name=\"m\"} 10\n"
-      "vllm:request_success_total{finished_reason=\"length\",model_name=\"m\"} 2\n";
-  const char* body2 =
-      "vllm:num_requests_running{model_name=\"m\"} 0\n"
-      "vllm:num_requests_waiting{model_name=\"m\"} 0\n"
-      "vllm:generation_tokens_total{model_name=\"m\"} 350\n"
-      "vllm:request_success_total{finished_reason=\"stop\",model_name=\"m\"} 14\n"
-      "vllm:request_success_total{finished_reason=\"length\",model_name=\"m\"} 3\n";
-  Sample a = parse(body1), b = parse(body2);
-  a.t_ms = 0;
-  b.t_ms = 2000;
-  Identity id = identify(a, "uvicorn", ServerInfo{});
-  Deriver d;
-  d.onSample(a, id, ServerInfo{}, 20261213);
-  d.onSample(b, id, ServerInfo{}, 20261213);
-  View v;
-  d.fill(v, 2000, 2000, WifiLink::UP, 0, 20261213);
-  TEST_ASSERT_EQUAL_FLOAT(250, v.tokens_today);
-  TEST_ASSERT_EQUAL_FLOAT(5, v.reqs_today);
-  TEST_ASSERT_EQUAL_FLOAT(250, v.tokens_boot);
-  TEST_ASSERT_EQUAL_FLOAT(5, v.reqs_boot);
-}
-
 static HealthSample parseHealthProm(const std::string& body, size_t chunk = 4096) {
   HealthSample hs;
   HealthPromParser p(hs);
@@ -1202,8 +1082,6 @@ int main() {
   RUN_TEST(test_prom_counter_keeps_single_tokens);
   RUN_TEST(test_stuck_with_huge_counters);
   RUN_TEST(test_stuck_across_millis_wrap);
-  RUN_TEST(test_throughput_totals_and_midnight_reset);
-  RUN_TEST(test_finished_requests_fallback);
   RUN_TEST(test_health_prom_dgx_spark_fixture);
   RUN_TEST(test_health_prom_discrete_multi_gpu_and_throttle);
   RUN_TEST(test_health_deriver_and_stuck_hint);

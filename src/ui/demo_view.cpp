@@ -41,12 +41,6 @@ View demoView() {
   v.max_batch = 4;
   v.waiting = 1;
 
-  v.has_today = true;
-  v.tokens_today = 142000.0f;
-  v.reqs_today = 18.0f;
-  v.tokens_boot = 892000.0f;
-  v.reqs_boot = 112.0f;
-
   v.kv_pct = 31.4f;
   v.ctx_window = 1048576.0f;
   v.kv_capacity = v.ctx_window;

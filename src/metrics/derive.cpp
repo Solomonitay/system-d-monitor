@@ -51,14 +51,6 @@ float prefillTokens(const Sample& s, Engine e) {
 }
 float reqGen(const Sample& s) { return s.has(F_REQ_GEN) ? s.get(F_REQ_GEN) : s.get(F_GEN_TOKENS); }
 
-// Finished request count: e2e histogram count is exported by both vLLM and
-// TensorFold; fall back to request_success_total / tensorfold_health:requests_total.
-float finishedReqs(const Sample& s) {
-  if (s.has(F_E2E_COUNT)) return s.get(F_E2E_COUNT);
-  if (s.has(F_REQ_FINISHED)) return s.get(F_REQ_FINISHED);
-  return NAN;
-}
-
 bool wentDown(const Sample& cur, const Sample& prev, Field f) {
   return cur.has(f) && prev.has(f) && cur.get(f) < prev.get(f);
 }
@@ -122,8 +114,7 @@ void Deriver::pushRings(float tg, float pp, float kv) {
   ring_head_ = (ring_head_ + 1) % RING_LEN;
 }
 
-bool Deriver::onSample(const Sample& s, const Identity& id, const ServerInfo& info, int32_t local_day) {
-  const bool was_resuming = resuming_;
+bool Deriver::onSample(const Sample& s, const Identity& id, const ServerInfo& info) {
   id_ = id;
   info_ = info;
   ever_ok_ = true;
@@ -153,53 +144,6 @@ bool Deriver::onSample(const Sample& s, const Identity& id, const ServerInfo& in
     last_running_ = NAN;
     stuck_tracking_ = false;
     for (int i = 0; i < SAMPLE_STREAMS; i++) was_active_[i] = lingering_[i] = false;
-  }
-
-  // Local calendar day rollover for "today" throughput totals (NTP clock).
-  bool crossed_day = false;
-  if (local_day >= 0) {
-    if (last_day_ < 0) {
-      last_day_ = local_day;
-    } else if (local_day != last_day_) {
-      tokens_today_ = 0;
-      reqs_today_ = 0;
-      last_day_ = local_day;
-      crossed_day = true;
-    }
-  }
-
-  // Accumulate generated tokens and finished requests via monotonic high-water
-  // marks so server restarts don't wipe or spike totals and gauge jitter can't
-  // double-count.
-  if (id.engine != Engine::UNKNOWN) {
-    const double cur_gen = genLive(s, id.engine);
-    if (!isnan(cur_gen)) {
-      if (!has_tok_total_) {
-        has_tok_total_ = true;
-        last_gen_mark_ = cur_gen;
-      } else if (restart) {
-        last_gen_mark_ = cur_gen;
-      } else if (cur_gen > last_gen_mark_) {
-        const double d = cur_gen - last_gen_mark_;
-        tokens_boot_ += d;
-        if (!(crossed_day && was_resuming)) tokens_today_ += d;
-        last_gen_mark_ = cur_gen;
-      }
-    }
-    const double cur_req = finishedReqs(s);
-    if (!isnan(cur_req)) {
-      if (!has_req_total_) {
-        has_req_total_ = true;
-        last_req_mark_ = cur_req;
-      } else if (restart) {
-        last_req_mark_ = cur_req;
-      } else if (cur_req > last_req_mark_) {
-        const double d = cur_req - last_req_mark_;
-        reqs_boot_ += d;
-        if (!(crossed_day && was_resuming)) reqs_today_ += d;
-        last_req_mark_ = cur_req;
-      }
-    }
   }
 
   win_[head_] = s;
@@ -347,7 +291,7 @@ void Deriver::updateStuck(uint32_t now_ms) {
 }
 
 void Deriver::fill(View& out, uint32_t now_ms, uint32_t poll_ms, WifiLink link,
-                   uint32_t retry_ms, int32_t local_day) const {
+                   uint32_t retry_ms) const {
   // Start from a fresh View so nothing from the previous poll lingers; the
   // header belongs to the caller.
   View v;
@@ -436,22 +380,6 @@ void Deriver::fill(View& out, uint32_t now_ms, uint32_t poll_ms, WifiLink link,
     const float prompt = cur.get(F_PROMPT_TOKENS);
     v.cache_hit_pct = (cur.has(F_CACHED_TOKENS) && prompt > 0)
                           ? cur.get(F_CACHED_TOKENS) / prompt * 100.0f : NAN;
-  }
-
-  // Throughput totals (today + since boot), preserved across server switches
-  // and server restarts; "today" is populated only once NTP has set the clock.
-  const bool clock_ok = (local_day >= 0) || (last_day_ >= 0);
-  const bool day_changed = (local_day >= 0 && last_day_ >= 0 && local_day != last_day_);
-  v.has_today = clock_ok;
-  if (id_.engine != Engine::UNKNOWN) {
-    if (has_tok_total_) {
-      v.tokens_boot = (float)tokens_boot_;
-      v.tokens_today = clock_ok ? (day_changed ? 0.0f : (float)tokens_today_) : NAN;
-    }
-    if (has_req_total_) {
-      v.reqs_boot = (float)reqs_boot_;
-      v.reqs_today = clock_ok ? (day_changed ? 0.0f : (float)reqs_today_) : NAN;
-    }
   }
 
   // Stuck condition: requests running with zero token progress for STUCK_AFTER_S
