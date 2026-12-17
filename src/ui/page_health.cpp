@@ -375,7 +375,7 @@ void health(Grid& g, const View& v) {
   // Box 4: Status (rows 17–19); bottom edge is the footer
   boxTop(g, 17, theme::BOX4, "Status");
   drawStatusRow(g, 18, h);
-  footer(g, v, "tap: overview", theme::BOX4);
+  footer(g, v, theme::BOX4, Page::HEALTH);
 }
 
 }  // namespace pages

@@ -59,6 +59,11 @@ inline void draw(Page p, Grid& g, const View& v) {
 // (rows 1–4) and returns the first free row; footer() draws the bottom edge
 // of the last box (row 20) with the ≡ settings notch, the status and the hint.
 int chrome(Grid& g, const View& v, const alerts::Alert* alert = nullptr);
-void footer(Grid& g, const View& v, const char* hint, uint8_t box);
+// `here` is the page being drawn. The footer shows one dot per page in the swipe cycle (the
+// filled one is `here`) and "tap: <next page>", both from setCycleMask() and nav.h.
+void footer(Grid& g, const View& v, uint8_t box, Page here);
+// Pages in the cycle (nav.h pageBit); default: overview, graphs, health. Health counts only
+// while the view has it enabled. main.cpp sets this from config + what the board can reach.
+void setCycleMask(uint8_t mask);
 
 }  // namespace pages

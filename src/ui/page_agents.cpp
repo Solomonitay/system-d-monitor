@@ -707,7 +707,12 @@ void pages::agents(Grid& g, const AgentsView& v, const char* clock, int sel, int
     g.text((GRID_COLS - (int)strlen(msg)) / 2, 7, msg, theme::DIM);
   }
   Btn bulk[4];
-  for (int i = 0, n = bulkButtons(v, bulk); i < n; i++) button(g, bulk[i]);
+  for (int i = 0, n = bulkButtons(v, bulk); i < n; i++) {
+    button(g, bulk[i]);
+    // Lift the strip off the last tile row: its top row is a lower-half block (▄), so 12 px of
+    // background separate the tiles' state bars from the buttons. The hit rows stay 16-17.
+    for (int c = 0; c < bulk[i].w; c++) g.put(bulk[i].col + c, bulk[i].row, 0x2584, bulk[i].bg);
+  }
   char line[GRID_COLS + 1];
   snprintf(line, sizeof line, "AGENTS %d", v.total);
   int col = g.text(1, FOOT_ROW, line, theme::BRAND, ATTR_BOLD);

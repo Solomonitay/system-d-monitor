@@ -7,6 +7,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "fmt.h"
+
 namespace alerts {
 
 namespace {
@@ -21,9 +23,9 @@ int tempLevel(float t, float warn, float crit) {
   return 0;
 }
 
-// "<label> <temp>°C" in the band's text buffer (fmt::temp's format).
+// "<label> HOT <temp>C" in the band's text buffer (no degree sign).
 void tempText(char* dst, size_t n, const char* label, float t) {
-  snprintf(dst, n, "%s %.0f\xC2\xB0" "C", label, t);
+  snprintf(dst, n, "%s HOT %.0fC", label, t);
 }
 
 }  // namespace
@@ -44,7 +46,8 @@ Alert top(const View& v) {
   // the header state and the overview activity show.
   if (v.state == ServerState::STUCK) {
     a.level = WARN;
-    strcpy(a.text, "REQUEST STUCK");
+    if (isnan(v.stuck_s)) strcpy(a.text, "REQUEST STUCK");
+    else snprintf(a.text, sizeof a.text, "REQUEST STUCK %s", fmt::durWhole(v.stuck_s).s);
     return a;
   }
 

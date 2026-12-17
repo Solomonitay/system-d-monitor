@@ -11,7 +11,7 @@ static const char* GOLDEN_OVERVIEW = R"GOLDEN(╭─┐SYSTEM-D┌────�
 │ TensorFold · deepseek-v4.1-flash-1017        │
 ╰──────────────────────────────────────────────╯
 ╭─┐Throughput┌─────────────────────────────────╮
-│ TG １０１．３ tok/s    █▆▄▄▅▆███▇ ▄▄▆███     │
+│ TG▁１０１．３ tok/s    █▆▄▄▅▆███▇ ▄▄▆███     │
 │                live ▁▁▁██████████ ██████     │
 │ PP last 3,354/s · prefilling 12s             │
 │ run 2/4 · wait 1 · TG avg 95.1 · max 104.2   │
@@ -25,7 +25,7 @@ static const char* GOLDEN_OVERVIEW = R"GOLDEN(╭─┐SYSTEM-D┌────�
 ╰──────────────────────────────────────────────╯
 ╭─┐Averages┌───────────────────────────────────╮
 │ TTFT 1.85s · MTP 48.9% · cache-hit 75.4%     │
-╰─┘≡└─┘poll 2s · ok 0.4s ago└────┘tap: graphs└─╯
+╰─┘≡└─┘poll 2s · ok 0.4s ago└●○──┘tap: graphs└─╯
 )GOLDEN";
 
 static const char* GOLDEN_GRAPHS = R"GOLDEN(╭─┐SYSTEM-D┌─────┐11-02-26 12:47:33 PM┌─┐⣀⣤⣶⣿┌─╮
@@ -47,5 +47,5 @@ static const char* GOLDEN_GRAPHS = R"GOLDEN(╭─┐SYSTEM-D┌─────�
 ╭─┐KV %┌────────────────────────────────┐120s┌─╮
 │ ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀ now  31.4%    │
 │ ⠀⠀⠀⠀⢀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣤⠀⠀⣤⣤⣤⣤⣤⣤⣤⣤⣴ max  31.4%    │
-╰─┘≡└─┘poll 2s · ok 0.4s ago└──┘tap: overview└─╯
+╰─┘≡└─┘poll 2s · ok 0.4s ago└○●─────┘overview└─╯
 )GOLDEN";

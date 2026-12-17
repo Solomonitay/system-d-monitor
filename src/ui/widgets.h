@@ -81,4 +81,13 @@ void braille(Grid& g, int col, int row, int rows, int cols, const float* data, f
 // Threshold colour for KV / context fill (SPEC.md §5).
 uint8_t fillRole(float pct);
 
+// The shared animation frame (default 0) the pages tick their animated
+// widgets with; main.cpp advances it.
+void setAnimFrame(uint8_t f);
+uint8_t animFrame();
+
+// A bold "│" at a bar's peak cell: does nothing unless both values are known
+// and peak > pct. col/row/width describe the bar exactly as bar().
+void peakMark(Grid& g, int col, int row, int width, float pct, float peak);
+
 }  // namespace widgets

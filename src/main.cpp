@@ -4,7 +4,9 @@
 // SYSTEM-D Monitor
 //
 //   tap left third / right third   previous / next server (with > 1 server)
-//   tap centre                     overview ↔ graphs (anywhere with 1 server)
+//   tap centre                     next page (anywhere with 1 server); on NO WIFI: retry now
+//   swipe left / right             next / previous page (footer dots show where you are)
+//   tap SYSTEM-D (top-left)        back to Overview (Graphs and Health pages)
 //   tap bottom-left corner (≡)     settings: refresh rate, brightness, theme
 //   hold 2.2 s anywhere            screen off (backlight); a tap turns it back on
 //   finger on the screen at boot   forget saved settings (back to config.h)
@@ -37,19 +39,21 @@
 #include "ui/ask.h"
 #include "ui/keys.h"
 #include "ui/models.h"
+#include "ui/nav.h"
 #include "ui/ota_ui.h"
 #include "ui/pages.h"
+#include "ui/widgets.h"
 
 namespace {
 
 constexpr char FW_VERSION[] = "v0.1.8";  // shown top-right in Settings; keep in step with CHANGELOG.md
 constexpr uint32_t TOUCH_POLL_MS = 33;  // ~30 Hz
-constexpr uint32_t TAP_MAX_MS = 500;    // SPEC.md §9
 constexpr uint32_t HOLD_MS = 700;
 // Hold this long: screen off. 2.2 s on the board; the README says "3 s" so a
 // user who counts to three is sure to get there (user request).
 constexpr uint32_t SLEEP_HOLD_MS = 2200;
-constexpr int TAP_MAX_MOVE = 24;
+// Tap / swipe thresholds: touch::classify() (touch_gt911.h); the sleep hold uses the tap's travel limit.
+constexpr int TAP_MAX_MOVE = touch::TAP_MAX_MOVE;
 constexpr uint32_t ROTATE_PAUSE_MS = 60000;  // a touch pauses auto-rotate (SPEC.md §9)
 // Local additions: the agent alert and night dimming.
 constexpr uint32_t JUMP_GUARD_MS = 1000;    // taps ignored after an alert's jump: the finger was aimed at the old page
@@ -57,6 +61,16 @@ constexpr uint32_t PULSE_MS = 1000;         // alert pulse: PULSE_DIPS backlight
 constexpr uint32_t PULSE_DIPS = 3, PULSE_DIM = 4;  // a dip is 1/PULSE_DIM of the duty
 constexpr uint32_t NIGHT_TOUCH_MS = 60000;  // a touch at night gives normal brightness this long
 constexpr uint32_t BACKLIGHT_MS = 30;       // how often the backlight level is re-evaluated
+constexpr uint32_t PRESS_MS = 120;          // tap feedback: how long a pressed button stays inverted
+constexpr uint32_t ANIM_MS = 280;           // TG heartbeat step (~3.5 Hz); 6 frames in widgets::animFrame()
+constexpr uint32_t RETRY_MIN_MS = 2000;     // tap-to-retry on NO WIFI: at most one per this, status shows for it
+// The pages the config leaves in the cycle (Overview is always there); what is reachable is checked live.
+constexpr uint8_t kPagesEnabled = (ENABLE_PAGE_GRAPHS ? pages::pageBit(pages::Page::GRAPHS) : 0) |
+                                  (ENABLE_PAGE_HEALTH ? pages::pageBit(pages::Page::HEALTH) : 0) |
+                                  (ENABLE_PAGE_AGENTS ? pages::pageBit(pages::Page::AGENTS) : 0) |
+                                  (ENABLE_PAGE_KEYS ? pages::pageBit(pages::Page::KEYS) : 0) |
+                                  (ENABLE_PAGE_ASK ? pages::pageBit(pages::Page::ASK) : 0) |
+                                  (ENABLE_PAGE_MODELS ? pages::pageBit(pages::Page::MODELS) : 0);
 
 Arduino_RGB_Display* gfx = nullptr;
 Preferences prefs;
@@ -173,6 +187,18 @@ void serverName(const ServerCfg& s, char* out, size_t len) {
   snprintf(out, len, "%.*s", dot ? (int)(dot - s.host) : (int)strlen(s.host), s.host);
 }
 
+uint32_t retry_ms = 0;  // when a tap last started a Wi-Fi reconnect (0 = none yet)
+
+// The pages a swipe or tap can reach on this server: the config's choice, minus what is not set up.
+uint8_t pageMask() {
+  uint8_t m = kPagesEnabled;
+  if (!hasHealth(kServers[server])) m &= (uint8_t)~pages::pageBit(pages::Page::HEALTH);
+  if (!agents::enabled())
+    m &= (uint8_t)~(pages::pageBit(pages::Page::AGENTS) | pages::pageBit(pages::Page::KEYS) |
+                    pages::pageBit(pages::Page::ASK) | pages::pageBit(pages::Page::MODELS));
+  return m;
+}
+
 void refreshView() {
   net::clock(view.clock, sizeof view.clock);
   serverName(kServers[server], view.server, sizeof view.server);
@@ -181,6 +207,7 @@ void refreshView() {
   view.server_count = (uint8_t)kServerCount;
   poller::snapshot(server, view, net::link());
   if (!CONFIG_PRESENT) snprintf(view.status, sizeof view.status, "no include/config.h");
+  if (retry_ms && millis() - retry_ms < RETRY_MIN_MS) snprintf(view.status, sizeof view.status, "retrying wifi\xE2\x80\xA6");
 }
 
 AgentsView agents_view;
@@ -213,6 +240,8 @@ void agentsQuery(uint8_t filter, int offset) {
 }
 
 pages::Settings settingsState() { return {poller::pollMs(), brightness_pct, theme_index, list_page, FW_VERSION}; }
+
+void trackAlertBand();  // below, with the backlight
 
 void redraw() {
   if (page == pages::Page::SETTINGS) {
@@ -285,24 +314,48 @@ void redraw() {
     pages::models(grid, models_view, clock);
   } else {
     refreshView();
+    pages::setCycleMask(pageMask());
     pages::draw(page, grid, view);
+    trackAlertBand();
   }
   screen::present(grid, theme::get(theme_index));
 }
 
 // The one place the backlight level is decided while awake: the user's setting,
 // capped at night, dipped by an alert pulse. Only writes the PWM on a change.
-uint8_t backlight_duty = 0;
+uint8_t backlight_duty = 0;  // the level asked for (a fade may still be on its way)
 bool pulsing = false;
 uint32_t pulse_ms = 0;
+uint32_t pulse_dips = PULSE_DIPS, pulse_div = PULSE_DIM;  // the agent alert: 3 deep dips; the alert band: 2 gentle ones
+void startPulse(uint32_t dips, uint32_t div) {
+  pulsing = true;
+  pulse_ms = millis();
+  pulse_dips = dips;
+  pulse_div = div;
+}
 void updateBacklight(uint32_t now) {
   // Settings shows the user's percentage, so the backlight matches it while that page is open.
   const bool user = page == pages::Page::SETTINGS || now - last_touch_ms < NIGHT_TOUCH_MS;
   const uint8_t pct = pages::nightBrightness(brightness_pct, net::hour(), user, NIGHT_START_H, NIGHT_END_H, NIGHT_PCT);
   uint8_t duty = pages::brightnessDuty(pct);
   if (pulsing && now - pulse_ms >= PULSE_MS) pulsing = false;
-  if (pulsing && (now - pulse_ms) * 2 * PULSE_DIPS / PULSE_MS % 2 == 0) duty /= PULSE_DIM;  // dip, back, dip, ...
-  if (duty != backlight_duty) backlight::set(backlight_duty = duty);
+  if (pulsing && (now - pulse_ms) * 2 * pulse_dips / PULSE_MS % 2 == 0) duty /= pulse_div;  // dip, back, dip, ...
+  // A pulse dips at once; every other change (wake, sleep, night, Settings) is a short ramp.
+  if (duty != backlight_duty) {
+    backlight_duty = duty;
+    if (pulsing) backlight::set(duty);
+    else backlight::fadeTo(duty);
+  }
+}
+
+// An alert band (REQUEST STUCK / GPU HOT / SERVER DOWN) that has just appeared: one gentle double
+// dip of the backlight, from the night-capped level, so it respects dimming. Never while asleep
+// (nothing redraws then), and an agent alert's pulse is left to finish.
+uint8_t band_level = alerts::NONE;
+void trackAlertBand() {
+  const uint8_t level = alerts::top(view).level;
+  if (level != alerts::NONE && band_level == alerts::NONE && !pulsing && !asleep) startPulse(2, 2);
+  band_level = level;
 }
 
 // Over-the-air update. ArduinoOTA's handle() blocks the whole loop while a transfer runs, so the progress
@@ -491,6 +544,37 @@ void showServer(int index) {
   redraw();
 }
 
+// Moves to a page of the cycle (swipe, tap, or a bridge page's NAV button): drops what the page
+// left behind (armed buttons, the preset list, the grid's page offset) and tells the bridge which
+// page it has to poll for.
+void gotoPage(pages::Page next) {
+  if (next == page) return redraw();
+  if (page == pages::Page::AGENTS) agentsQuery(agents_filter, 0);  // leaving: back to the first page
+  agents_presets_open = false;
+  agents_arm = {};
+  keys_arm = {};
+  models_arm = {};
+  ask_arm = {};
+  page = next;
+  auto_jumped = false;
+  agents::setActive(page == pages::Page::AGENTS);
+  agents::setKeys(page == pages::Page::KEYS);
+  agents::setAsk(page == pages::Page::ASK);
+  agents::setModels(page == pages::Page::MODELS);
+  markChanged();
+  redraw();
+}
+
+// A horizontal swipe: left = next page, right = previous. Not on Settings, and not while an agent's
+// detail or the preset list is open (their own BACK button leaves those).
+void onSwipe(int dir, uint32_t press_ms) {
+  LOGF("swipe %s\n", dir > 0 ? "left (next)" : "right (previous)");
+  if (auto_jumped && millis() - jump_ms < JUMP_GUARD_MS) return;
+  if (agentsTapTooEarly(press_ms, millis(), answered_ms, answered_advanced)) return;
+  if (page == pages::Page::SETTINGS || (page == pages::Page::AGENTS && (agentsSel() >= 0 || agents_presets_open))) return;
+  gotoPage(pages::cycleStep(page, dir, pageMask()));
+}
+
 void onTap(int x, int y, uint32_t press_ms) {
   LOGF("tap x=%d y=%d (col %d, row %d) on %s\n", x, y, x / 10, y / 24,
        page == pages::Page::SETTINGS ? "settings" : "dashboard");
@@ -542,26 +626,12 @@ void onTap(int x, int y, uint32_t press_ms) {
     if (h.kind == AgentsHit::FILTER) agentsQuery(agentsFilterNext(agents_filter), 0);
     if (h.kind == AgentsHit::PAGE) agentsQuery(agents_filter, agentsPageOffset(agents_offset, agents_view.total, h.index));
     if (h.kind != AgentsHit::NAV) return redraw();
-    agentsQuery(agents_filter, 0);  // leaving the page: back to the first
-    agents_presets_open = false;
-    page = pages::Page::KEYS;  // agents -> keys -> ask -> models -> overview
-    auto_jumped = false;
-    agents::setActive(false);
-    agents::setKeys(true);
-    markChanged();
-    return redraw();
+    return gotoPage(pages::cycleStep(page, +1, pageMask()));  // agents -> keys -> ask -> models -> overview
   }
   if (page == pages::Page::KEYS) {
     agents::keysSnapshot(keys_view);  // the page and id as they are now, not as last drawn
     const KeysHit h = keysHit(x, y, keys_view);
-    if (h.kind == KeysHit::NAV) {
-      keys_arm = {};
-      page = pages::Page::ASK;  // agents -> keys -> ask -> models -> overview
-      agents::setKeys(false);
-      agents::setAsk(true);
-      markChanged();
-      return redraw();
-    }
+    if (h.kind == KeysHit::NAV) return gotoPage(pages::cycleStep(page, +1, pageMask()));
     // Taps for a moment after the buttons changed under the finger were meant for the old ones.
     if (h.kind == KeysHit::KEY && keysTapGuard(millis(), keys_view.changed_ms)) {
       keys_arm = {};
@@ -575,14 +645,7 @@ void onTap(int x, int y, uint32_t press_ms) {
   if (page == pages::Page::ASK) {
     agents::askSnapshot(ask_view);  // the page and id as they are now, not as last drawn
     const AskHit h = askHit(x, y, ask_view);
-    if (h.kind == AskHit::NAV) {
-      ask_arm = {};
-      page = pages::Page::MODELS;  // agents -> keys -> ask -> models -> overview
-      agents::setAsk(false);
-      agents::setModels(true);
-      markChanged();
-      return redraw();
-    }
+    if (h.kind == AskHit::NAV) return gotoPage(pages::cycleStep(page, +1, pageMask()));
     if (h.kind == AskHit::BACK) {
       ask_arm = {};
       agents::askBack();
@@ -605,13 +668,7 @@ void onTap(int x, int y, uint32_t press_ms) {
   if (page == pages::Page::MODELS) {
     modelsRefresh();  // the list and id as they are now, not as last drawn
     const ModelsHit h = modelsHit(x, y, models_view);
-    if (h.kind == ModelsHit::NAV) {
-      models_arm = {};
-      page = pages::Page::OVERVIEW;
-      agents::setModels(false);
-      markChanged();
-      return redraw();
-    }
+    if (h.kind == ModelsHit::NAV) return gotoPage(pages::cycleStep(page, +1, pageMask()));
     // Taps for a moment after the rows changed under the finger were meant for the old ones.
     if (h.kind == ModelsHit::ROW && keysTapGuard(millis(), models_view.changed_ms)) {
       models_arm = {};
@@ -625,19 +682,21 @@ void onTap(int x, int y, uint32_t press_ms) {
     if (tap == AgentsTap::SEND) agents::modelTap(models_view.id, h.index + 1, models_view.force[h.index]);
     return redraw();
   }
+  // Quick-home: the SYSTEM-D logo goes back to Overview from the Graphs and Health pages.
+  if (page != pages::Page::OVERVIEW && pages::isHomeCorner(x, y)) return gotoPage(pages::Page::OVERVIEW);
   if (kServerCount > 1 && x < SCREEN_W / 3) return showServer(server - 1);
   if (kServerCount > 1 && x >= SCREEN_W * 2 / 3) return showServer(server + 1);
-  if (page == pages::Page::OVERVIEW) page = pages::Page::GRAPHS;
-  else if (page == pages::Page::GRAPHS)
-    page = hasHealth(kServers[server]) ? pages::Page::HEALTH
-                                       : agents::enabled() ? pages::Page::AGENTS : pages::Page::OVERVIEW;
-  else if (page == pages::Page::HEALTH)
-    page = agents::enabled() ? pages::Page::AGENTS : pages::Page::OVERVIEW;
-  else page = pages::Page::OVERVIEW;
-  agents::setActive(page == pages::Page::AGENTS);
-  auto_jumped = false;
-  markChanged();
-  redraw();
+  // No Wi-Fi: a tap in the main area asks for a reconnect now rather than waiting out the driver's
+  // retry timer (the footer says so for a moment); the page stays put, there is nothing to see.
+  if (view.state == ServerState::NO_WIFI) {
+    if ((!retry_ms || millis() - retry_ms >= RETRY_MIN_MS) && net::reconnectNow()) {
+      retry_ms = millis();
+      LOGLN("wifi: retry on tap");
+      redraw();
+    }
+    return;
+  }
+  gotoPage(pages::cycleStep(page, +1, pageMask()));
 }
 
 // More agents need the user than at the last poll: pulse the backlight, and
@@ -660,8 +719,7 @@ void onAgentsAlert(uint32_t now) {
     redraw();
     jump_ms = millis();
   }
-  pulsing = true;
-  pulse_ms = millis();  // after the redraw, so it does not eat the first dip
+  startPulse(PULSE_DIPS, PULSE_DIM);  // after the redraw, so it does not eat the first dip
 }
 
 void sleepScreen() {
@@ -670,7 +728,7 @@ void sleepScreen() {
   keys_arm = {};
   models_arm = {};
   agents::setPaused(true);
-  backlight::set(backlight_duty = 0);
+  backlight::fadeTo(backlight_duty = 0);  // loop() keeps ticking the ramp while asleep
   LOGLN("screen -> off");
 }
 
@@ -699,6 +757,21 @@ void logMemory(const char* when) {
        kb(heap_caps_get_total_size(MALLOC_CAP_SPIRAM)));
 }
 
+// Tap feedback: the pressed button or the ≡ corner is inverted for PRESS_MS, drawn on the finger-down
+// so the touch feels immediate; loop() redraws (or the tap's own redraw does) to put it back.
+uint32_t press_until = 0;  // 0 = nothing inverted
+void pressFeedback(int x, int y) {
+  const int col = x * GRID_COLS / pages::GRID_PX_W, row = y / pages::CELL_PX_H;
+  const bool tiles = page == pages::Page::SETTINGS || page == pages::Page::AGENTS || page == pages::Page::KEYS ||
+                     page == pages::Page::MODELS || page == pages::Page::ASK;
+  const bool detail = page == pages::Page::AGENTS && (agentsSel() >= 0 || agents_presets_open);  // BACK bar, no ≡
+  const bool corner = page != pages::Page::SETTINGS && !detail && pages::isSettingsCorner(x, y);
+  if (corner) pages::pressSpan(grid, GRID_ROWS - 1, tiles ? 1 : 2, tiles ? 2 : 4);  // the ≡ (dashboards: "┘≡└")
+  else if (!tiles || !pages::pressRun(grid, col, row)) return;
+  screen::present(grid, theme::get(theme_index));
+  press_until = (millis() + PRESS_MS) | 1;
+}
+
 void pollTouch(uint32_t now) {
   touch::Point p = touch::read();
   if (p.fresh && p.down) {
@@ -711,14 +784,17 @@ void pollTouch(uint32_t now) {
       press_y = p.y;
       swallow = asleep;
       if (asleep) wakeScreen();  // on touch-down, so it feels immediate
+      else pressFeedback(p.x, p.y);
     }
     last_x = p.x;
     last_y = p.y;
   } else if (p.fresh && pressed) {  // released
     pressed = false;
-    const int moved = abs(last_x - press_x) + abs(last_y - press_y);
-    if (!swallow && !hold_fired && now - press_ms <= TAP_MAX_MS && moved < TAP_MAX_MOVE)
-      onTap(press_x, press_y, press_ms);
+    if (!swallow && !hold_fired) {
+      const touch::Gesture gesture = touch::classify(last_x - press_x, last_y - press_y, now - press_ms);
+      if (gesture == touch::Gesture::TAP) onTap(press_x, press_y, press_ms);
+      else if (gesture != touch::Gesture::NONE) onSwipe(gesture == touch::Gesture::SWIPE_LEFT ? +1 : -1, press_ms);
+    }
   }
   if (pressed && !hold_fired && now - press_ms >= HOLD_MS) hold_fired = true;  // a hold isn't a tap
   // Sleep fires while the finger is still down, so it's clear it worked;
@@ -782,6 +858,7 @@ void setup() {
   page = saved_page == 3 ? pages::Page::HEALTH
          : saved_page == 2 ? pages::Page::AGENTS
          : saved_page ? pages::Page::GRAPHS : pages::Page::OVERVIEW;
+  if (!(pageMask() & pages::pageBit(page))) page = pages::Page::OVERVIEW;  // a page the config hides
 
   // Wi-Fi before the display: its start-up reads and writes flash (PHY
   // calibration, saved config), and a long flash operation while the RGB
@@ -840,9 +917,14 @@ void loop() {
     last_touch = now;
     pollTouch(now);
   }
+  backlight::tick(now);  // wake / sleep / dim ramps, also while asleep
   if (asleep) {  // nothing visible: skip auto-rotate and redraws
     delay(1);
     return;
+  }
+  if (press_until && (int32_t)(now - press_until) >= 0) {  // tap feedback over: draw the page again
+    press_until = 0;
+    redraw();
   }
   if (agents::alerts() != seen_alerts) {
     seen_alerts = agents::alerts();
@@ -866,9 +948,16 @@ void loop() {
     last_frame = now;
     agents_frame++;
   }
+  // The TG heartbeat on Overview ticks on its own beat (only while the server is generating or
+  // prefilling, and only then does it cost a redraw); the frame is set before every draw.
+  const uint8_t beat = (now / ANIM_MS) % 6;
+  const bool beating = page == pages::Page::OVERVIEW &&
+                       (view.activity == Activity::GENERATING || view.activity == Activity::PREFILLING);
+  const bool beat_step = beating && beat != widgets::animFrame();
+  widgets::setAnimFrame(beat);
   if (page == pages::Page::SETTINGS) {
     // static screen: only redraws on touch
-  } else if (gen != seen_gen || now - last_tick >= 1000 || step) {
+  } else if (gen != seen_gen || now - last_tick >= 1000 || step || beat_step) {
     seen_gen = gen;
     last_tick = now;
     redraw();

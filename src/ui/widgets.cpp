@@ -143,4 +143,20 @@ uint8_t fillRole(float pct) {
   return pct < 70 ? theme::GOOD : pct < 90 ? theme::WARN : theme::BAD;
 }
 
+static uint8_t s_anim_frame = 0;  // the shared animation frame, default 0
+
+uint8_t animFrame() { return s_anim_frame; }
+
+void setAnimFrame(uint8_t f) { s_anim_frame = f; }
+
+void peakMark(Grid& g, int col, int row, int width, float pct, float peak) {
+  if (isnan(peak) || isnan(pct) || peak <= pct) return;
+  const int filled = (int)lroundf(fminf(fmaxf(pct, 0.0f), 100.0f) / 100.0f * width);
+  if (filled > width - 1) return;
+  int cell = (int)floorf(fminf(fmaxf(peak, 0.0f), 100.0f) / 100.0f * width);
+  if (cell < filled) cell = filled;
+  if (cell > width - 1) cell = width - 1;
+  g.put(col + cell, row, 0x2502, fillRole(peak), ATTR_BOLD);
+}
+
 }  // namespace widgets
