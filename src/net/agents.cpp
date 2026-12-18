@@ -92,7 +92,11 @@ static_assert(sizeof g_models.status == sizeof g_keys.status, "one size for both
 
 // The token never goes on the wire: the bridge gets a timestamp and an HMAC of the path (sign.h). With no
 // clock yet (before the first NTP answer) nothing can be signed, so nothing is sent and the body says why.
-http::Result fetch(const char* path, Body& body, bool error_body = false, uint32_t extra_ms = 8000) {
+uint32_t g_clock_since = 0;  // millis() (|1) of the first refusal of a run of them; 0 = none (agents task only)
+constexpr uint32_t CLOCK_GRACE_MS = 30000;  // a refusal reads "syncing clock..." this long, then "clock off"
+
+http::Result fetch(const char* path, Body& body, bool error_body = false, uint32_t extra_ms = 8000, bool retried = false) {
+  const char* const wanted = path;  // not signed_path: a retry signs it again with the corrected clock
   body.len = 0;
   body.data[0] = '\0';
   static char signed_path[PATH_LEN + 50];  // one task calls this
@@ -124,22 +128,32 @@ http::Result fetch(const char* path, Body& body, bool error_body = false, uint32
     body.data[0] = '\0';
     body.len = 0;
   }
-  // A MAC-verified "clock off" refusal: the status lines show how far this clock is from the bridge's, asks for an
-  // NTP sync now (wifi.cpp, at most once a minute; the poller sends it in its next gap), and if the query asked for
-  // after an earlier refusal got no answer, the bridge's own time becomes the clock. Its MAC covers this request's
-  // signature, so an old refusal cannot be replayed to set the clock.
+  // A MAC-verified "clock off" refusal: the bridge's own time becomes the clock at once (its MAC covers this
+  // request's signature, so an old refusal cannot be replayed to set it), the request goes out again with it, and an
+  // NTP sync is asked for (wifi.cpp, at most once a minute; the poller sends it in its next gap) to refine it. The
+  // refusal only shows, as "syncing clock...", if that did not help, and as "clock off +Ns" once it lasts.
   char text[24];
   int32_t offset = 0;
-  if (r.err == http::Err::STATUS && r.status == 403 && r.mac[0] &&
-      agentsClockOff(body.data, true, ts, text, sizeof text, &offset)) {
-    snprintf(body.data, sizeof body.data, "%s", text);
-    body.len = strlen(body.data);
-    [[maybe_unused]] bool set = false;  // only the log line reads it
-    net::requestTimeSync();
-    set = clockFallback(net::timeSyncFailed(), true, offset) && net::setTimeFromBridge(ts - (uint32_t)offset);
-    LOGF("[agents] %s%s\n", body.data, set ? ": clock set from the bridge" : "");
+  const bool refused = r.err == http::Err::STATUS && r.status == 403 && r.mac[0] &&
+                       agentsClockOff(body.data, true, ts, text, sizeof text, &offset);
+  if (!refused) {
+    if (r.mac[0]) g_clock_since = 0;  // a verified answer of any other kind: the clock is fine
+    return r;
   }
+  if (!g_clock_since) g_clock_since = millis() | 1;
+  const bool syncing = millis() - g_clock_since < CLOCK_GRACE_MS;
+  snprintf(body.data, sizeof body.data, "%s", syncing ? "syncing clock..." : text);
+  body.len = strlen(body.data);
+  net::requestTimeSync();
+  const bool set = clockFallback(true, offset) && net::setTimeFromBridge(ts - (uint32_t)offset);
+  LOGF("[agents] %s%s\n", body.data, set ? ": clock set from the bridge" : "");
+  if (set && !retried) return fetch(wanted, body, error_body, extra_ms, true);
   return r;
+}
+
+// fetch() turned a verified clock refusal into "syncing clock..." or "clock off +Ns".
+bool clockRefusal(const http::Result& r, const char* text) {
+  return r.status == 403 && r.mac[0] && (strncmp(text, "syncing clock", 13) == 0 || strncmp(text, "clock off", 9) == 0);
 }
 
 // One /text page, kept only if it is still the page wanted (else the user moved on while it was in flight).
@@ -188,9 +202,14 @@ void fetchKeys(Body& body, const char* path = "/keys", KeysView& to = g_keys) {
   char was[sizeof to.id];
   memcpy(was, to.id, sizeof was);
   if (!(r.err == http::Err::OK && r.status == 200 && parseKeys(body.data, to))) {
+    if (clockRefusal(r, body.data) && to.id[0]) {  // keep the buttons (a tap carries id, so a stale one is refused)
+      snprintf(to.status, sizeof to.status, "%s", body.data);
+      to.status_ms = millis();
+    } else {
     char msg[sizeof to.msg];
     keysError(r.status, body.data, msg, sizeof msg, &to == &g_keys ? "keys unavailable" : "ask unavailable", r.mac[0] != '\0');
     keysClear(to, msg);
+    }
   }
   if (strcmp(was, to.id) != 0) to.changed_ms = millis();
   xSemaphoreGive(g_lock);
@@ -246,9 +265,14 @@ void fetchModels(Body& body) {
   char was[sizeof g_models.id];
   memcpy(was, g_models.id, sizeof was);
   if (!(r.err == http::Err::OK && r.status == 200 && parseModelsPage(body.data, g_models))) {
-    char msg[sizeof g_models.msg];
-    keysError(r.status, r.status == 200 ? "" : body.data, msg, sizeof msg, "models unavailable", r.mac[0] != '\0');
-    modelsClear(g_models, msg);
+    if (clockRefusal(r, body.data) && g_models.id[0]) {  // keep the rows; the problem goes on the status line
+      snprintf(g_models.status, sizeof g_models.status, "%s", body.data);
+      g_models.status_ms = millis();
+    } else {
+      char msg[sizeof g_models.msg];
+      keysError(r.status, r.status == 200 ? "" : body.data, msg, sizeof msg, "models unavailable", r.mac[0] != '\0');
+      modelsClear(g_models, msg);
+    }
   }
   if (strcmp(was, g_models.id) != 0) g_models.changed_ms = millis();
   xSemaphoreGive(g_lock);
@@ -290,7 +314,7 @@ void pollAgents(Body& body, AgentsView& parsed, int& need) {
       memcpy(g_view.health, parsed.health, sizeof g_view.health);
     }
     if (strcmp(g_view.status, "connecting") == 0 || strncmp(g_view.status, "bridge", 6) == 0 ||
-        strncmp(g_view.status, "waiting", 7) == 0)
+        strncmp(g_view.status, "waiting", 7) == 0 || strncmp(g_view.status, "syncing", 7) == 0)
       g_view.status[0] = '\0';
     xSemaphoreGive(g_lock);
     g_gen++;
@@ -305,6 +329,7 @@ void pollAgents(Body& body, AgentsView& parsed, int& need) {
     char clock_off[sizeof "bridge: clock off +99999s"];  // the refusal as fetch() worded it, offset included
     snprintf(clock_off, sizeof clock_off, "bridge: %.17s", body.data);  // 17: "clock off +99999s"
     setStatus(strcmp(body.data, "no clock") == 0 ? "waiting for clock"
+              : strncmp(body.data, "syncing", 7) == 0 ? "syncing clock..."
               : strcmp(body.data, "bad reply") == 0 ? "bad reply"
               : r.status == 403 ? (strncmp(body.data, "clock", 5) == 0 ? clock_off : "bridge: wrong token")
               : r.status == 503 ? "bridge: orca down" : "bridge unreachable");

@@ -116,14 +116,15 @@ void agentsTapStatus(int status, bool complete, const char* body, char* out, siz
 // A "clock off" refusal (a 403): the bridge tells a caller whose signature verified its own time ("clock off
 // 1796955596"; an older bridge says only "clock off"). True for one: out is "clock off +42s" and *offset is my_ts
 // (the time the request was signed with) minus the bridge's, in seconds, when that is known: the reply carried a
-// valid MAC (verified), the time is ten digits, and the two are within 99999 s of each other. Otherwise out is
+// valid MAC (verified), the time is ten digits, and the two differ by less than 2^31 s; out says "+42s" only up
+// to 99999 s (it would not fit the line), else plain "clock off" with *offset still set. Otherwise out is
 // "clock off" and *offset is 0. False, with out and *offset untouched, for any other body.
 bool agentsClockOff(const char* body, bool verified, uint32_t my_ts, char* out, size_t len, int32_t* offset);
 // The bridge refuses a timestamp further than this from its own clock.
 constexpr int32_t AGENTS_CLOCK_WINDOW_S = 30;
-// Set the clock from the bridge's time? Only as a last resort: the NTP query asked for after an earlier refusal got
-// no answer, this refusal was verified, and its offset is known and outside the window.
-bool clockFallback(bool ntp_failed_since_request, bool verified, int32_t offset);
+// Set the clock from the bridge's time? When this refusal was verified (its MAC covers our signature, so it cannot
+// be replayed) and its offset is known and outside the window. NTP still refines it at its next sync.
+bool clockFallback(bool verified, int32_t offset);
 // A tap result older than this gives way to the health line (only while there is one).
 constexpr uint32_t AGENTS_RESULT_MS = 5000;
 void agentsExpireResult(AgentsView& v, uint32_t now_ms);

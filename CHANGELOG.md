@@ -2,6 +2,7 @@
 
 **Unreleased**
 
+- **Clock skew heals itself:** a MAC-verified "clock off" refusal now sets the clock from the bridge's own time at once (it no longer waits for a failed NTP query, and a clock days off is set too) and the request is sent again, so the page usually never notices. If it still fails, the status line says `syncing clock...` for 30 s, then `clock off +Ns`; KEYS and MODELS keep their buttons and rows and show it on the status line instead of clearing the page
 - **Build SHA:** `tools/git_sha.py` bakes the git short SHA (a trailing `+` = uncommitted changes) into `GIT_SHA`; Settings shows it top-right beside the version (`v0.1.8 4c026c8`), and `tools/ota-upload.sh` prints the SHA it uploads, so an OTA flash can be verified on the screen
 - Agents tiles: status text is `WAIT` / `WORK` / `DONE` + age (`APPROVE?` alone), kept one column inside the bar; the age drops when it would not fit (`tests: test_agent_tile_labels`)
 - **OTA safety guard:** `[env:ota]` defines `OTA_BUILD`, and `src/app_config.h` stops the build (`#error` / `static_assert`) when `include/config.h` is missing or `WIFI_SSID` is empty; `tools/ota-upload.sh` also refuses to run without `include/config.h` holding a non-empty `WIFI_SSID` and `OTA_PASSWORD`, so a fresh worktree can't flash Wi-Fi-less firmware. `board`, `mirror` and `native` still build without `config.h`

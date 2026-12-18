@@ -559,15 +559,15 @@ bool agentsClockOff(const char* body, bool verified, uint32_t my_ts, char* out, 
     bridge = bridge * 10 + (p[i] - '0');
   }
   const int64_t d = (int64_t)my_ts - bridge;
-  timed = timed && d >= -99999 && d <= 99999;  // further off is not a drifting clock, and would not fit the line
-  *offset = timed ? (int32_t)d : 0;
-  if (timed) snprintf(out, len, "clock off %+ds", (int)d);
+  timed = timed && d >= INT32_MIN && d <= INT32_MAX;
+  *offset = timed ? (int32_t)d : 0;  // any distance: a board whose clock is days off must be set too
+  if (timed && d >= -99999 && d <= 99999) snprintf(out, len, "clock off %+ds", (int)d);  // else it would not fit the line
   else snprintf(out, len, "clock off");
   return true;
 }
 
-bool clockFallback(bool ntp_failed_since_request, bool verified, int32_t offset) {
-  return ntp_failed_since_request && verified && (offset > AGENTS_CLOCK_WINDOW_S || offset < -AGENTS_CLOCK_WINDOW_S);
+bool clockFallback(bool verified, int32_t offset) {
+  return verified && (offset > AGENTS_CLOCK_WINDOW_S || offset < -AGENTS_CLOCK_WINDOW_S);
 }
 
 void agentsExpireResult(AgentsView& v, uint32_t now_ms) {

@@ -1890,8 +1890,12 @@ static void test_agents_clock_off() {
   TEST_ASSERT_TRUE(agentsClockOff("clock off 1796955596", true, bridge - 99999, out, sizeof out, &off));
   TEST_ASSERT_EQUAL_STRING("clock off -99999s", out);
   TEST_ASSERT_EQUAL(-99999, off);
+  // A clock days off still gets its offset (it must be set), but the line stays short.
+  TEST_ASSERT_TRUE(agentsClockOff("clock off 1796955596", true, bridge + 100000, out, sizeof out, &off));
+  TEST_ASSERT_EQUAL_STRING("clock off", out);
+  TEST_ASSERT_EQUAL(100000, off);
   // No offset (0): an older bridge that says no time, a reply without a valid MAC whatever number follows,
-  // a number that is not ten digits, or an offset too far to be a drifting clock.
+  // or a number that is not ten digits.
   struct { const char* body; bool verified; uint32_t my_ts; } plain[] = {
       {"clock off", true, bridge + 42},
       {"clock off\n", true, bridge + 42},
@@ -1903,9 +1907,6 @@ static void test_agents_clock_off() {
       {"clock off  1796955596", true, bridge + 42},
       {"clock off -796955596", true, bridge + 42},
       {"clock off 9999999999", true, UINT32_MAX},          // past 32 bits: not wrapped into a small offset
-      {"clock off 1796955596", true, bridge + 100000},
-      {"clock off 1796955596", true, bridge - 100000},
-      {"clock off 1796955596", true, 0},
   };
   for (const auto& c : plain) {
     off = 7;
@@ -1938,18 +1939,16 @@ static void test_agents_clock_off() {
   TEST_ASSERT_EQUAL_STRING("bridge: wrong token", shown);
   keysError(403, "clock off -99999s", shown, 40, "models unavailable", true);
   TEST_ASSERT_EQUAL_STRING("clock off -99999s", shown);
-  // The bridge's time is used only when the NTP query asked for since the refusal failed, the reply was
-  // verified, and the clock really is outside the bridge's 30 s window.
-  TEST_ASSERT_TRUE(clockFallback(true, true, 42));
-  TEST_ASSERT_TRUE(clockFallback(true, true, -42));
-  TEST_ASSERT_TRUE(clockFallback(true, true, 31));
-  TEST_ASSERT_TRUE(clockFallback(true, true, -31));
-  TEST_ASSERT_FALSE(clockFallback(false, true, 42));  // NTP not tried yet, or it answered
-  TEST_ASSERT_FALSE(clockFallback(true, false, 42));
-  TEST_ASSERT_FALSE(clockFallback(true, true, 30));
-  TEST_ASSERT_FALSE(clockFallback(true, true, -30));
-  TEST_ASSERT_FALSE(clockFallback(true, true, 0));    // no offset known
-  TEST_ASSERT_TRUE(clockFallback(true, true, INT32_MIN));  // no overflow taking its size (agentsClockOff never gives one past 99999)
+  // The bridge's time is used when the reply was verified and the clock really is outside its 30 s window.
+  TEST_ASSERT_TRUE(clockFallback(true, 42));
+  TEST_ASSERT_TRUE(clockFallback(true, -42));
+  TEST_ASSERT_TRUE(clockFallback(true, 31));
+  TEST_ASSERT_TRUE(clockFallback(true, -31));
+  TEST_ASSERT_FALSE(clockFallback(false, 42));
+  TEST_ASSERT_FALSE(clockFallback(true, 30));
+  TEST_ASSERT_FALSE(clockFallback(true, -30));
+  TEST_ASSERT_FALSE(clockFallback(true, 0));    // no offset known
+  TEST_ASSERT_TRUE(clockFallback(true, INT32_MIN));  // no overflow taking its size
 }
 
 static const char* KEYS_BODY =
