@@ -46,7 +46,11 @@
 
 namespace {
 
-constexpr char FW_VERSION[] = "v0.1.8";  // shown top-right in Settings; keep in step with CHANGELOG.md
+#ifndef GIT_SHA
+#define GIT_SHA "unknown"  // set by tools/git_sha.py; a trailing "+" means uncommitted changes
+#endif
+// Shown top-right in Settings as "v0.1.8 abc1234"; keep the version in step with CHANGELOG.md.
+constexpr char FW_VERSION[] = "v0.1.8 " GIT_SHA;
 constexpr uint32_t TOUCH_POLL_MS = 33;  // ~30 Hz
 constexpr uint32_t HOLD_MS = 700;
 // Hold this long: screen off. 2.2 s on the board; the README says "3 s" so a

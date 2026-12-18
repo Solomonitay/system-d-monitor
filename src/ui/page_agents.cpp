@@ -94,11 +94,9 @@ void tile(Grid& g, int col, int row, const Agent& a, int frame) {
   if (a.remote) g.text(col + TILE_W - 1, row, "L", theme::DIM);  // laptop; the sprite spans cols 3-8
   centred(g, col, row + 2, a.name, a.state == 'D' ? theme::LABEL : theme::TITLE,
           a.state == 'D' ? ATTR_NONE : ATTR_BOLD);
-  // The age rides in the label only when both fit; the state word matters more.
-  char label[24], age[8];
-  agentAge(a.age_s, age, sizeof age);
-  snprintf(label, sizeof label, "%s %s", stateLabel(a.state), age);
-  centred(g, col, row + 3, (int)strlen(label) <= TILE_W - 2 ? label : stateLabel(a.state), theme::BG, ATTR_BOLD);
+  char label[24];
+  agentTileLabel(a.state, a.age_s, label, sizeof label);
+  centred(g, col, row + 3, label, theme::BG, ATTR_BOLD);
   g.shade(col + 1, row + 3, TILE_W - 2, role);
 }
 
@@ -463,6 +461,16 @@ int parsePresets(const char* body, AgentPresets& out) {
     p = *end ? end + 1 : end;
   }
   return out.n;
+}
+
+// Short state word + age, with a column of air each side inside the bar (bold glyphs touch the edge cell);
+// the age is dropped when it does not fit ("WORK 12h" is the worst that does).
+void agentTileLabel(char state, uint32_t age_s, char* out, size_t len) {
+  const char* w = state == 'B' ? "APPROVE?" : state == 'Q' ? "WAIT" : state == 'W' ? "WORK" : "DONE";
+  char age[8];
+  agentAge(age_s, age, sizeof age);
+  snprintf(out, len, "%s %s", w, age);
+  if ((int)strlen(out) > TILE_W - 4) snprintf(out, len, "%s", w);
 }
 
 void agentAge(uint32_t s, char* out, size_t len) {

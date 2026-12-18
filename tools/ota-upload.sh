@@ -23,6 +23,7 @@ for K in WIFI_SSID OTA_PASSWORD; do
   fi
 done
 SDM_OTA_HOST=unused SDM_OTA_PASSWORD=unused pio run -e ota >/dev/null
+echo "uploading build $(git rev-parse --short=7 HEAD)$(git status --porcelain --untracked-files=no | grep -q . && echo +) (Settings shows it beside the version)"
 scp -q .pio/build/ota/firmware.bin "$VIA:/tmp/sdm-ota.bin"
 scp -q "$ESPOTA" "$VIA:/tmp/sdm-espota.py"
 ssh "$VIA" "IFS= read -r P; python3 /tmp/sdm-espota.py -i '$HOST' -p 3232 -a \"\$P\" -f /tmp/sdm-ota.bin; rc=\$?; rm -f /tmp/sdm-ota.bin /tmp/sdm-espota.py; exit \$rc" < "$PASS_FILE"

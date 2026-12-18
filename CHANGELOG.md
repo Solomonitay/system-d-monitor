@@ -2,6 +2,8 @@
 
 **Unreleased**
 
+- **Build SHA:** `tools/git_sha.py` bakes the git short SHA (a trailing `+` = uncommitted changes) into `GIT_SHA`; Settings shows it top-right beside the version (`v0.1.8 4c026c8`), and `tools/ota-upload.sh` prints the SHA it uploads, so an OTA flash can be verified on the screen
+- Agents tiles: status text is `WAIT` / `WORK` / `DONE` + age (`APPROVE?` alone), kept one column inside the bar; the age drops when it would not fit (`tests: test_agent_tile_labels`)
 - **OTA safety guard:** `[env:ota]` defines `OTA_BUILD`, and `src/app_config.h` stops the build (`#error` / `static_assert`) when `include/config.h` is missing or `WIFI_SSID` is empty; `tools/ota-upload.sh` also refuses to run without `include/config.h` holding a non-empty `WIFI_SSID` and `OTA_PASSWORD`, so a fresh worktree can't flash Wi-Fi-less firmware. `board`, `mirror` and `native` still build without `config.h`
 - Removed the dead Today / Since-boot token and request totals (`View::has_today`, `tokens_today`, `reqs_today`, `tokens_boot`, `reqs_boot`), the `local_day` argument of `Deriver::onSample` / `fill`, and `net::localDay()`; the NTP clock, night dimming, bridge time fallback and `TG avg` / `TG max` are unchanged
 - Docs: SPEC.md and this changelog now describe the restored upstream Overview (Throughput / Streams `(n)` / Averages), the alert band, GPU health and the eight firmware pages; the 2026-12-13 Activity/Throughput-totals Overview entries below were reverted by PR #15

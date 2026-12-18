@@ -420,12 +420,12 @@ void test_agents_grid() {
   std::string d = g.dump();
   TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "APPROVE?"));
   TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "2 need you"));
-  // The age joins the state label only when both fit the tile's 10 columns.
+  // The age joins the short state word only when both fit the tile's 8 padded columns.
   TEST_ASSERT_NOT_NULL(strstr(d.c_str(), " APPROVE? "));
   TEST_ASSERT_NULL(strstr(d.c_str(), "12m"));
-  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), " WORKING 4m "));
+  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), " WORK 4m "));
   TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "DONE 3d"));
-  TEST_ASSERT_NULL(strstr(d.c_str(), "45s"));  // "WAITING 45s" is one too wide
+  TEST_ASSERT_NOT_NULL(strstr(d.c_str(), "WAIT 45s"));
   TEST_ASSERT_NULL(strstr(d.c_str(), "RISKY"));
   TEST_ASSERT_NULL(strstr(d.c_str(), "rm x"));
   TEST_ASSERT_TRUE(g.at(5, 1).attr & ATTR_SPRITE);  // creature in the agent's own colour
@@ -507,6 +507,57 @@ void test_agents_grid() {
   TEST_ASSERT_EQUAL(AgentsHit::BACK, agentsHit(20, 19 * 24 + 5, v, 0).kind);
   TEST_ASSERT_EQUAL(2, agentIndex(v, "cccc3333"));
   TEST_ASSERT_EQUAL(-1, agentIndex(v, "gone"));
+}
+
+// Tile labels: every state word fits the 8-character budget, the age survives when it fits,
+// and the grid never draws the long "WAITING"/"WORKING" words (stateLabel keeps them for the
+// detail header only).
+void test_agent_tile_labels() {
+  char label[16];
+  // Every state and every age bucket: at most 8 characters and it starts with the state word.
+  const char* const STATES = "BQWD";
+  const char* const WORDS[] = {"APPROVE?", "WAIT", "WORK", "DONE"};
+  const uint32_t AGES[] = {0, 5, 59, 60, 359, 3599, 3600, 43199, 86399, 86400, 999 * 86400u};
+  for (int i = 0; i < 4; i++) {
+    for (size_t a = 0; a < sizeof(AGES) / sizeof(AGES[0]); a++) {
+      agentTileLabel(STATES[i], AGES[a], label, sizeof label);
+      TEST_ASSERT_TRUE_MESSAGE(strlen(label) <= 8, "tile label fits the 12-column tile");
+      TEST_ASSERT_TRUE_MESSAGE(strncmp(label, WORDS[i], strlen(WORDS[i])) == 0, "label starts with the state word");
+    }
+  }
+  // The age rides along when it fits; "APPROVE? 0s" never does, so the age is dropped.
+  agentTileLabel('W', 43200, label, sizeof label);
+  TEST_ASSERT_EQUAL_STRING("WORK 12h", label);
+  agentTileLabel('Q', 59 * 60, label, sizeof label);
+  TEST_ASSERT_EQUAL_STRING("WAIT 59m", label);
+  agentTileLabel('Q', 0, label, sizeof label);
+  TEST_ASSERT_EQUAL_STRING("WAIT 0s", label);
+  agentTileLabel('B', 5, label, sizeof label);
+  TEST_ASSERT_EQUAL_STRING("APPROVE?", label);
+
+  // Render: a full grid of the four states and the age buckets keeps the short words only.
+  AgentsView v;
+  const char* const RENDER_STATES = "QWDB";
+  const uint32_t RENDER_AGES[] = {0, 59 * 60, 12 * 3600, 99 * 86400};
+  std::string body;
+  for (int i = 0; i < AGENT_TILES; i++) {
+    char l[64];
+    snprintf(l, sizeof l, "key%05d|%c|pi|n%d||%d||||\n", i, RENDER_STATES[i % 4], i,
+             RENDER_AGES[i % 4]);
+    body += l;
+  }
+  TEST_ASSERT_EQUAL(AGENT_TILES, pa(body.c_str(), v));
+  Grid g;
+  pages::agents(g, v, "3:04 PM");
+  const std::string d = g.dump();
+  TEST_ASSERT_NULL(strstr(d.c_str(), "WAITING"));
+  TEST_ASSERT_NULL(strstr(d.c_str(), "WORKING"));
+  // The text never touches the bar's end cells: the first and last cell of every bar stay blank.
+  for (int i = 0; i < AGENT_TILES; i++) {
+    const int col = (i % 4) * 12, row = (i / 4) * 4 + 3;
+    TEST_ASSERT_EQUAL_UINT16(' ', g.at(col + 1, row).ch);
+    TEST_ASSERT_EQUAL_UINT16(' ', g.at(col + 10, row).ch);
+  }
 }
 
 // The strip's top row (16) is a lower-half block (▄) in the button colour on the plain background,
@@ -3431,6 +3482,7 @@ int main() {
   RUN_TEST(test_settings_preview_state_colours);
   RUN_TEST(test_wifi_bar_colours);
   RUN_TEST(test_agents_grid);
+  RUN_TEST(test_agent_tile_labels);
   RUN_TEST(test_agents_age_bulk_confirm);
   RUN_TEST(test_agents_alert);
   RUN_TEST(test_agents_animation);

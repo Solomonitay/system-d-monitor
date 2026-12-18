@@ -136,6 +136,7 @@ bool agentsQuiet(const AgentsView& v, uint32_t now_ms);
 // (choices joined by ';') lines; returns the number of agents. Without a meta line total/need are counted here.
 int parseAgents(const char* body, AgentsView& v);
 void agentAge(uint32_t s, char* out, size_t len);  // "45s", "4m", "2h", "3d"
+void agentTileLabel(char state, uint32_t age_s, char* out, size_t len);  // the grid tile's status text: at most 8 characters
 int agentIndex(const AgentsView& v, const char* key);  // -1 if it is no longer listed
 int agentsNeed(const AgentsView& v);  // how many are B or Q (all pages): waiting on the user
 // Should this poll alert? prev_need is the count at the previous successful
