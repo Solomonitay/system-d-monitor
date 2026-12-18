@@ -19,6 +19,7 @@
 #include <string.h>
 
 #include "fmt.h"
+#include "nav.h"
 #include "pages.h"
 #include "widgets.h"
 
@@ -50,13 +51,31 @@ void themeCell(Grid& g, int row, int col, int index, bool current) {
 
 // "Label  ‹  value  ›": ‹ sits in the left half and › in the right half,
 // matching the tap zones (settingsHit): left half = less, right half = more.
-void stepper(Grid& g, int row, const char* label, const char* value) {
+// An arrow at the end of its range is dim (like prev/next below): the tap does nothing there.
+void stepper(Grid& g, int row, const char* label, const char* value, bool has_prev, bool has_next) {
   g.text(CONTENT_COL, row, label, theme::LABEL);
-  g.put(ARROW_PREV_COL, row, 0x2039, theme::TITLE, ATTR_BOLD);  // ‹
+  g.put(ARROW_PREV_COL, row, 0x2039, has_prev ? theme::TITLE : theme::DIM, ATTR_BOLD);  // ‹
   g.text(GRID_COLS / 2 - utf8Columns(value) / 2, row, value, theme::VALUE, ATTR_BOLD);
-  g.put(ARROW_NEXT_COL, row, 0x203A, theme::TITLE, ATTR_BOLD);  // ›
+  g.put(ARROW_NEXT_COL, row, 0x203A, has_next ? theme::TITLE : theme::DIM, ATTR_BOLD);  // ›
 }
 }  // namespace
+
+int pollStep(uint32_t poll_ms, int dir) {
+  int i = 0;
+  while (i < POLL_OPTION_COUNT && POLL_OPTIONS_MS[i] < poll_ms) i++;
+  // A value between two options (config.h, an old save) steps to the option beyond it, not past it.
+  const bool exact = i < POLL_OPTION_COUNT && POLL_OPTIONS_MS[i] == poll_ms;
+  return dir > 0 ? (exact ? i + 1 : i) : i - 1;
+}
+
+bool settingsPress(Grid& g, int x, int y, const Settings& s) {
+  const SettingsHit h = settingsHit(x, y, s);
+  const bool poll = h.kind == SettingsHit::POLL_PREV || h.kind == SettingsHit::POLL_NEXT;
+  if (!poll && h.kind != SettingsHit::BRIGHT_PREV && h.kind != SettingsHit::BRIGHT_NEXT) return false;
+  const int col = h.kind == SettingsHit::POLL_PREV || h.kind == SettingsHit::BRIGHT_PREV ? ARROW_PREV_COL : ARROW_NEXT_COL;
+  pressSpan(g, poll ? REFRESH_ROW : BRIGHT_ROW, col - 1, col + 1);  // the whole half is the button: flash its arrow
+  return true;
+}
 
 const uint32_t POLL_OPTIONS_MS[POLL_OPTION_COUNT] = {1000, 2000, 3000, 5000, 10000, 30000};
 // 5 % steps from 60 %: below that the panel is too dark to read (user).
@@ -86,10 +105,11 @@ void settings(Grid& g, const Settings& s) {
   char value[16];
   boxRow(g, REFRESH_ROW, box);
   snprintf(value, sizeof value, "%u s", (unsigned)(s.poll_ms / 1000));
-  stepper(g, REFRESH_ROW, "Refresh", value);
+  stepper(g, REFRESH_ROW, "Refresh", value, s.poll_ms > POLL_OPTIONS_MS[0], s.poll_ms < POLL_OPTIONS_MS[POLL_OPTION_COUNT - 1]);
   boxRow(g, BRIGHT_ROW, box);
   snprintf(value, sizeof value, "%u%%", (unsigned)s.brightness_pct);
-  stepper(g, BRIGHT_ROW, "Brightness", value);
+  stepper(g, BRIGHT_ROW, "Brightness", value, s.brightness_pct > BRIGHTNESS_OPTIONS_PCT[0],
+          s.brightness_pct < BRIGHTNESS_OPTIONS_PCT[BRIGHTNESS_OPTION_COUNT - 1]);
   // Live preview of the current theme's roles. The three state words use
   // the fixed state colours (green, orange, red), as in the header.
   boxRow(g, PREVIEW_ROW, box);
