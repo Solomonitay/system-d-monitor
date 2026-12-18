@@ -1930,6 +1930,10 @@ static void test_agents_clock_off() {
   TEST_ASSERT_TRUE(agentsClockOff("clock off 1796955596", true, bridge + 100000, out, sizeof out, &off));
   TEST_ASSERT_EQUAL_STRING("clock off", out);
   TEST_ASSERT_EQUAL(100000, off);
+  // A board with no clock signs with AGENTS_PROBE_TS: the refusal still gives the bridge's time back.
+  TEST_ASSERT_TRUE(agentsClockOff("clock off 1796955596", true, AGENTS_PROBE_TS, out, sizeof out, &off));
+  TEST_ASSERT_TRUE(clockFallback(true, off));
+  TEST_ASSERT_EQUAL_UINT32(bridge, AGENTS_PROBE_TS - (uint32_t)off);
   // No offset (0): an older bridge that says no time, a reply without a valid MAC whatever number follows,
   // or a number that is not ten digits.
   struct { const char* body; bool verified; uint32_t my_ts; } plain[] = {
