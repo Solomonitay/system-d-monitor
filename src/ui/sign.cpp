@@ -107,7 +107,7 @@ bool hmacSha256(const char* key, const uint8_t* a, size_t an, const uint8_t* b, 
 #endif
 
 bool request(const char* key, const char* path, uint32_t ts, char* out, size_t len) {
-  const int n = snprintf(out, len, "%s&ts=%lu", path, (unsigned long)ts);
+  const int n = snprintf(out, len, "%s%cts=%lu", path, strchr(path, '?') ? '&' : '?', (unsigned long)ts);  // "/keys" has no query yet
   if (n < 0 || (size_t)n + 3 + 32 >= len) return false;
   uint8_t mac[32];
   if (!hmacSha256(key, (const uint8_t*)out, (size_t)n, nullptr, 0, mac)) return false;
