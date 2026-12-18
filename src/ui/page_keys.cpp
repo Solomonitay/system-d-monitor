@@ -1,5 +1,6 @@
 // Keypad page (local addition, not upstream). See keys.h.
 #include "keys.h"
+#include "nav.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -168,5 +169,6 @@ void pages::keys(Grid& g, const KeysView& v, const char* clock) {
   }
   g.text(1, STATUS_ROW, v.status, v.prompt ? theme::VALUE : theme::DIM, ATTR_NONE, GRID_COLS - 1);
   g.text(1, FOOT_ROW + 1, "\xE2\x89\xA1", theme::TITLE, ATTR_BOLD);  // settings corner
+  drawHomeButton(g);
   g.textRight(GRID_COLS - 1, FOOT_ROW + 1, "tap: next", theme::DIM);
 }

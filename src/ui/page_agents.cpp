@@ -1,5 +1,6 @@
 // Agent grid page (local addition, not upstream). See agents.h.
 #include "agents.h"
+#include "nav.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -742,7 +743,8 @@ void pages::agents(Grid& g, const AgentsView& v, const char* clock, int sel, int
   const bool unwell = !v.status[0] && v.health[0];
   const uint8_t s_role = unwell ? theme::STATE_BAD : v.prompt ? theme::STATE_WAIT : theme::DIM;
   const uint8_t s_attr = (unwell || v.prompt) ? ATTR_BOLD : ATTR_NONE;
-  g.text(4, FOOT_ROW + 1, unwell ? v.health : v.status, s_role, s_attr,
+  drawHomeButton(g);
+  g.text(HOME_COL + HOME_W, FOOT_ROW + 1, unwell ? v.health : v.status, s_role, s_attr,
          v.prompt ? GRID_COLS - 1 : pager ? PAGER_COL : STATUS_END);  // a prompt gets the room
   if (!pager && !v.prompt) g.textRight(GRID_COLS - 1, FOOT_ROW + 1, "tap: next", theme::DIM);
 }
