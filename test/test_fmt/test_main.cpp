@@ -121,6 +121,8 @@ static void test_sign() {
   memset(longkey, 'k', sizeof longkey - 1), longkey[99] = 0;
   TEST_ASSERT_TRUE(sign::request(longkey, "/agents?o=0&f=all", 1, out, sizeof out));
   TEST_ASSERT_EQUAL_STRING("/agents?o=0&f=all&ts=1&s=661b1a0bfb1f0afdb6b78ab6ec6f96bf", out);
+  TEST_ASSERT_TRUE(sign::request("tok", "/keys", 1700000000, out, sizeof out));  // no query yet: "?ts=", not "&ts="
+  TEST_ASSERT_EQUAL_STRING_LEN("/keys?ts=1700000000&s=", out, 22);
 }
 
 static void test_health_formatters() {
