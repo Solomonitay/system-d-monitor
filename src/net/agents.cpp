@@ -1,5 +1,6 @@
 // Agent grid networking (local addition, not upstream). See agents.h.
 #include "agents.h"
+#include <esp_random.h>
 
 #include <Arduino.h>
 #include <freertos/FreeRTOS.h>
@@ -102,7 +103,7 @@ http::Result fetch(const char* path, Body& body, bool error_body = false, uint32
   static char signed_path[PATH_LEN + 50];  // one task calls this
   // No clock yet: sign with a fixed past time anyway. The bridge refuses it with its own time, which sets the clock
   // (below); without this a board whose NTP never answers could not sign, so never be told, and never recover.
-  const uint32_t ts = net::unixTime() ? net::unixTime() : AGENTS_PROBE_TS;
+  const uint32_t ts = net::unixTime() ? net::unixTime() : AGENTS_PROBE_TS + (esp_random() & 0xFFFFF);  // random: a captured refusal cannot be replayed
   if ( !sign::request(AGENTS_TOKEN, path, ts, signed_path, sizeof signed_path)) {
     snprintf(body.data, sizeof body.data, "no clock");
     body.len = strlen(body.data);
