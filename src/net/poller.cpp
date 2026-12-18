@@ -195,6 +195,7 @@ void task(void* arg) {
     }
 
     uint32_t wait = g_timing.poll_ms;
+    bool steady = true;  // false while backing off: that wait is not the poll interval
     if (r.err == http::Err::OK) {
       g_proven = true;
       Identity id = identify(s.sample, r.server, s.info);
@@ -221,6 +222,7 @@ void task(void* arg) {
       if (fails >= 3) {
         int i = fails - 3;
         wait = BACKOFF_MS[i < BACKOFF_N ? i : BACKOFF_N - 1];
+        steady = false;
         need_models = need_info = true;  // re-read everything when it comes back
       }
       LOGF("[%s] /metrics    FAILED: %s (%u ms), retry in %u ms\n", s.label, why,
@@ -266,8 +268,13 @@ void task(void* arg) {
     gen++;
 
     net::syncTimeIfDue();  // in the gap between polls; a slow answer delays the next poll
-    const uint32_t elapsed = millis() - start;
-    if (elapsed < wait) nap(wait - elapsed);
+    // A Settings step wakes this nap (setPollMs): the new interval counts from the poll's start, not after the old one.
+    for (;;) {
+      const uint32_t w = steady ? g_timing.poll_ms.load() : wait;
+      const uint32_t elapsed = millis() - start;
+      if (elapsed >= w || g_active.load() != s.index) break;
+      nap(w - elapsed);
+    }
   }
 }
 
@@ -316,7 +323,11 @@ void setActive(int index) {
   LOGF("[%s] polling (others paused)\n", s.label);
 }
 
-void setPollMs(uint32_t ms) { g_timing.poll_ms = ms; }
+void setPollMs(uint32_t ms) {
+  g_timing.poll_ms = ms;
+  for (int i = 0; i < g_count; i++)
+    if (g_slots[i]->handle) xTaskNotifyGive(g_slots[i]->handle);  // a poll napping out the old interval re-checks it
+}
 uint32_t pollMs() { return g_timing.poll_ms; }
 
 void snapshot(int index, View& v, WifiLink link) {

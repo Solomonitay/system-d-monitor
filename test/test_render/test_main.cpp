@@ -365,6 +365,42 @@ static void test_themes_and_hits() {
 }
 
 
+// Refresh "next" (the owner's stiff-tap report): every step lands on the next option, off-grid values
+// step to the option beyond them, the ends do nothing, and the finger-down flash reaches the whole zone.
+static void test_settings_refresh_next() {
+  using P = uint32_t;
+  const P opt[] = {1000, 2000, 3000, 5000, 10000, 30000};
+  for (int i = 0; i < 6; i++) {
+    TEST_ASSERT_EQUAL_INT(i + 1, pages::pollStep(opt[i], +1));
+    TEST_ASSERT_EQUAL_INT(i - 1, pages::pollStep(opt[i], -1));
+  }
+  TEST_ASSERT_EQUAL_INT(6, pages::pollStep(30000, +1));  // last step: out of range, no wrap-around
+  TEST_ASSERT_EQUAL_INT(1, pages::pollStep(1500, +1));   // between 1 s and 2 s: next is 2 s, not 3 s
+  TEST_ASSERT_EQUAL_INT(0, pages::pollStep(1500, -1));
+  TEST_ASSERT_EQUAL_INT(2, pages::pollStep(4000, -1));   // between 3 s and 5 s: prev is 3 s
+  TEST_ASSERT_EQUAL_INT(3, pages::pollStep(4000, +1));
+
+  // The press flash: tapping the empty right half of the Refresh row inverts its › (it used to flash nothing),
+  // and the version text on the top edge is not inverted any more.
+  pages::Settings s{2000, 100, 0, 0, "v0.1.8 16b5d5d"};
+  Grid g;
+  pages::settings(g, s);
+  const Cell before = g.at(33, 1), ver = g.at(40, 0);
+  TEST_ASSERT_TRUE(pages::settingsPress(g, 400, 30, s));
+  TEST_ASSERT_TRUE(g.at(33, 1).bg != before.bg);
+  TEST_ASSERT_TRUE(g.at(14, 1).bg == theme::BG);  // not the ‹
+  g.clear();
+  pages::settings(g, s);
+  TEST_ASSERT_TRUE(pages::settingsPress(g, 440, 5, s));  // top edge, right: also POLL_NEXT
+  TEST_ASSERT_TRUE(g.at(40, 0).bg == ver.bg && g.at(40, 0).fg == ver.fg);
+  TEST_ASSERT_FALSE(pages::settingsPress(g, 30, 6 * 24 + 5, s));  // a theme row: the run flash handles it
+  // The ends are dim: 30 s has no live ›, 1 s no live ‹.
+  s.poll_ms = 30000;
+  pages::settings(g, s);
+  TEST_ASSERT_EQUAL(theme::DIM, g.at(33, 1).fg);
+  TEST_ASSERT_EQUAL(theme::TITLE, g.at(14, 1).fg);
+}
+
 // Agent grid (local addition): parsing, layout and which taps act.
 // parseAgents wants a "#3|..." meta line first. Bodies without one get a meta line saying what the old
 // fallback counted: every line is an agent, and B and Q lines need the user.
@@ -3482,6 +3518,7 @@ int main() {
   RUN_TEST(test_overview_streams_count_title);
 
   RUN_TEST(test_settings_screen);
+  RUN_TEST(test_settings_refresh_next);
   RUN_TEST(test_brightness_duty);
   RUN_TEST(test_pixel_sparkline);
   RUN_TEST(test_themes_and_hits);

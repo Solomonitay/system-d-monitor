@@ -15,6 +15,7 @@
 #include "ui/ask.h"
 #include "ui/demo_view.h"
 #include "ui/keys.h"
+#include "ui/nav.h"
 #include "ui/models.h"
 #include "ui/pages.h"
 
@@ -134,7 +135,19 @@ int main(int argc, char** argv) {
   static uint16_t fb[480 * 480];
   Grid g;
   const int t = theme::find(argv[2]);
-  if (!strcmp(argv[1], "settings")) pages::settings(g, {2000, 100, t, t / pages::THEMES_PER_PAGE, nullptr});
+  // SETTINGS="poll_ms,bright_pct,list_page,version" overrides the demo values (a "next" tap's result).
+  if (!strcmp(argv[1], "settings")) {
+    unsigned poll = 2000, bright = 100;
+    int lp = t / pages::THEMES_PER_PAGE;
+    char ver[32] = "";
+    if (const char* e = getenv("SETTINGS")) sscanf(e, "%u,%u,%d,%31[^\n]", &poll, &bright, &lp, ver);
+    const pages::Settings st{poll, (uint8_t)bright, t, lp, ver[0] ? ver : nullptr};
+    pages::settings(g, st);
+    // PRESS="x,y": the finger-down flash of a tap at that pixel (as main.cpp pressFeedback does).
+    int px, py;
+    if (const char* e = getenv("PRESS"); e && sscanf(e, "%d,%d", &px, &py) == 2 && !pages::settingsPress(g, px, py, st))
+      pages::pressRun(g, px * GRID_COLS / pages::GRID_PX_W, py / pages::CELL_PX_H);
+  }
   else if (!strncmp(argv[1], "ask-", 4)) {
     static AskView v;
     parseKeys("#K1|app=QUICK PROMPTS|id=0123abcd|info=\n1|Summarize|\n2|Explain|\n3|Fix text|C\n"

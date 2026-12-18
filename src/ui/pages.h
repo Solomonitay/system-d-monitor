@@ -45,6 +45,10 @@ struct SettingsHit {
   int theme;
 };
 SettingsHit settingsHit(int x, int y, const Settings& s);
+// Option index a Refresh step lands on (dir ±1; out of 0..POLL_OPTION_COUNT-1 = at the end).
+int pollStep(uint32_t poll_ms, int dir);
+// Finger-down flash for a stepper tap: inverts the arrow of the pressed half. False elsewhere.
+bool settingsPress(Grid& g, int x, int y, const Settings& s);
 
 // True for a tap on the ≡ notch area (bottom-left corner) of the dashboard.
 inline bool isSettingsCorner(int x, int y) { return y / CELL_PX_H == GRID_ROWS - 1 && x < GRID_PX_W / 4; }

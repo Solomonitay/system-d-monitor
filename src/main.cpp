@@ -495,9 +495,7 @@ void setTheme(int index) {
 }
 
 void stepPoll(int dir) {
-  int i = 0;
-  while (i < pages::POLL_OPTION_COUNT - 1 && pages::POLL_OPTIONS_MS[i] < poller::pollMs()) i++;
-  i += dir;
+  const int i = pages::pollStep(poller::pollMs(), dir);
   if (i < 0 || i >= pages::POLL_OPTION_COUNT) return;
   poller::setPollMs(pages::POLL_OPTIONS_MS[i]);
   markChanged();
@@ -777,7 +775,8 @@ void pressFeedback(int x, int y) {
   const bool detail = page == pages::Page::AGENTS && (agentsSel() >= 0 || agents_presets_open);  // BACK bar, no ≡
   const bool corner = page != pages::Page::SETTINGS && !detail && pages::isSettingsCorner(x, y);
   if (corner) pages::pressSpan(grid, GRID_ROWS - 1, tiles ? 1 : 2, tiles ? 2 : 4);  // the ≡ (dashboards: "┘≡└")
-  else if (!tiles || !pages::pressRun(grid, col, row)) return;
+  else if (page == pages::Page::SETTINGS && pages::settingsPress(grid, x, y, settingsState())) {
+  } else if (!tiles || !pages::pressRun(grid, col, row)) return;
   screen::present(grid, theme::get(theme_index));
   press_until = (millis() + PRESS_MS) | 1;
 }
