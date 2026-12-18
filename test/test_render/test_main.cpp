@@ -3406,6 +3406,15 @@ static void test_home_press_and_ramp() {
   TEST_ASSERT_FALSE(pages::isHomeCorner(5, 24));
   TEST_ASSERT_FALSE(pages::isSettingsCorner(5, 5));  // the two corners never overlap
 
+  // Hold-home: 700 ms to under 2200 ms, still, any page but Overview.
+  const auto hh = [](pages::Page p, uint32_t ms, int mv) { return pages::isHomeHold(p, ms, mv, 700, 2200, 24); };
+  TEST_ASSERT_TRUE(hh(pages::Page::AGENTS, 700, 0));
+  TEST_ASSERT_TRUE(hh(pages::Page::MODELS, 2199, 23));
+  TEST_ASSERT_FALSE(hh(pages::Page::AGENTS, 699, 0));   // a tap or slow tap
+  TEST_ASSERT_FALSE(hh(pages::Page::AGENTS, 2200, 0));  // screen-off hold
+  TEST_ASSERT_FALSE(hh(pages::Page::KEYS, 1000, 24));   // a drag
+  TEST_ASSERT_FALSE(hh(pages::Page::OVERVIEW, 1000, 0));
+
   // pressRun inverts the button under the finger and nothing else.
   Grid g;
   g.text(3, 5, "STOP ALL", theme::BG, ATTR_BOLD);

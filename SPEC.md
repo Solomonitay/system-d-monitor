@@ -744,7 +744,7 @@ the new baseline (so it can trigger restart detection).
 | tap right third (x ≥ 320) | next server (with > 1 server) |
 | tap centre (anywhere with 1 server) | overview ↔ graphs |
 | tap bottom-left corner (`≡`, row 20, x < 120) | Settings (§7.3) |
-| hold 0.7–2.2 s | nothing (it used to cycle the theme; with 42 themes that moved to Settings) |
+| hold 0.7–2.2 s, then lift (still, < 24 px) | **Overview**, from every page except Overview (the SYSTEM-D header tap only works where row 0 is the logo: Graphs, Health; the bridge pages' row 0 holds tiles). A hold hits no tile, so it collides with nothing; it fires on release so the 2.2 s screen-off hold still works (`isHomeHold`, `nav.h`) |
 | hold ≥ 2.2 s, without dragging | **screen off** (`SLEEP_HOLD_MS`; the README says "3 s" on purpose, so counting to three always works): the backlight goes off as soon as the 2.2 s pass (finger still down; lifting it doesn't wake). Only the backlight: polling continues, so history and averages are current on wake; redraws and auto-rotate pause. Not saved, so a reboot comes back on (user request, 2026-11-02) |
 | any touch while off | **screen on**: wakes on touch-down, redraws, then the backlight returns at the Settings brightness. That press does nothing else (no server/page change) |
 | `ROTATE_S > 0` | auto-advance to the next server every N s; any touch pauses it for 60 s |
