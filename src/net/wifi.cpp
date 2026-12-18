@@ -41,7 +41,6 @@ uint8_t g_sync_host = 0;
 // requestTimeSync(): asked by the agents task, served by the poller's task in syncTimeIfDue().
 constexpr uint32_t NTP_REQUEST_MIN_MS = 60u * 1000;  // a request counts once in this long
 std::atomic<bool> g_req{false};         // asked for, not sent yet
-std::atomic<bool> g_req_failed{false};  // the query sent for the last request got no answer, nor has one since
 std::atomic<bool> g_req_ever{false};
 std::atomic<uint32_t> g_req_ms{0};      // millis() of the last request that counted
 constexpr time_t TIME_SET_S = 1704067200;  // 2024-01-01: a clock before this was never set
@@ -157,8 +156,6 @@ void syncTimeIfDue() {
       if (wait >= NTP_RETRY_MAX_MS) wait = NTP_RETRY_MAX_MS; else g_sync_fails++;
       g_sync_host = (g_sync_host + 1) % kNtpServerCount;  // try the next one
     }
-    if (ok) g_req_failed = false;
-    else if (asked) g_req_failed = true;
     g_sync_tried = true;
     g_sync_at = millis() + wait;  // wait < 2^31 ms: NTP_SYNC_H is capped at 168
     [[maybe_unused]] char now[24];
@@ -180,12 +177,9 @@ void requestTimeSync() {  // one task calls this (the agents one)
   if (g_req_ever && now - g_req_ms < NTP_REQUEST_MIN_MS) return;
   g_req_ever = true;
   g_req_ms = now;
-  g_req_failed = false;  // not known until the query has been sent
   g_req = true;
   LOGLN("ntp: sync asked for (the bridge refused our clock)");
 }
-
-bool timeSyncFailed() { return g_req_failed; }
 
 bool setTimeFromBridge(uint32_t unix_s) {  // one task calls this (the agents one)
   static uint32_t accepted = 0;  // the latest bridge time taken since boot

@@ -32,8 +32,8 @@ uint8_t valueRole(float v, uint8_t role) { return isnan(v) ? (uint8_t)theme::DIM
 uint8_t overviewHealthBadge(const HealthView& h, char* out, size_t n) {
   out[0] = '\0';
   if (!h.enabled) return theme::DIM;
-  if (!h.ok) {
-    snprintf(out, n, "%s", h.error[0] ? "GPU offline" : "GPU no data");
+  if (!h.ok) {  // stale = had data, now failing: the Health page still shows the last values, so don't say offline
+    snprintf(out, n, "%s", h.stale ? "GPU stale" : h.error[0] ? "GPU offline" : "GPU no data");
     return h.error[0] ? theme::STATE_WAIT : theme::DIM;
   }
   if (h.stuck_hint) {
