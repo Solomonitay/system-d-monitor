@@ -76,6 +76,25 @@ inline bool isHomeHold(Page cur, uint32_t held_ms, int moved, uint32_t hold_ms, 
   return cur != Page::OVERVIEW && held_ms >= hold_ms && held_ms < sleep_ms && moved < max_move;
 }
 
+// Home button: the bridge pages' row 0 holds tiles and no SYSTEM-D notch, and the only way back used to
+// be the invisible hold. A filled " HOME " on the bottom row, cols 4-9, right of the ≡ (col 1); the finger
+// zone is 68 x 44 px (x 36-103, y 436-479), taller than the glyph row. Overview has none, Settings has its
+// own "done", Graphs/Health have the SYSTEM-D tap and a full footer. `sub_view`: a BACK bar covers the
+// bottom row (agent detail, presets, an Ask answer), so BACK stays the way out and there is no button.
+constexpr int HOME_COL = 4, HOME_W = 6, HOME_ROW = GRID_ROWS - 1;
+constexpr int HOME_X0 = 36, HOME_X1 = 104, HOME_Y0 = 436;
+inline bool homeButtonShown(Page cur, bool sub_view) {
+  return !sub_view && (cur == Page::AGENTS || cur == Page::KEYS || cur == Page::ASK || cur == Page::MODELS);
+}
+// Checked before every other tap handler, so the tap never also reaches what is underneath.
+inline bool isHomeButton(Page cur, bool sub_view, int x, int y) {
+  return homeButtonShown(cur, sub_view) && x >= HOME_X0 && x < HOME_X1 && y >= HOME_Y0;
+}
+inline void drawHomeButton(Grid& g) {
+  g.text(HOME_COL, HOME_ROW, " HOME ", theme::BG, ATTR_BOLD);
+  g.shade(HOME_COL, HOME_ROW, HOME_W, theme::TITLE);
+}
+
 // Tap feedback (~120 ms, main.cpp): inverts cells [c0, c1] of `row` in `g` so a button reads as
 // pressed; the next redraw puts everything back. Big letters, pixel bars and sprites are left alone.
 inline void pressSpan(Grid& g, int row, int c0, int c1) {

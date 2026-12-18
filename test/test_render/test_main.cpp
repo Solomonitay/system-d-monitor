@@ -1125,7 +1125,7 @@ void test_agents_pages_filter_queue() {
   pages::agents(g, hv, "3:04 PM");
   check(g);
   TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "orca down"));
-  TEST_ASSERT_EQUAL(theme::STATE_BAD, g.at(4, 19).fg);
+  TEST_ASSERT_EQUAL(theme::STATE_BAD, g.at(10, 19).fg);
   snprintf(hv.status, sizeof hv.status, "%s", "sent");
   pages::agents(g, hv, "3:04 PM");
   check(g);
@@ -1236,8 +1236,8 @@ void test_agents_answer_flow() {
   h.status[0] = '\0';
   Grid g;
   pages::agents(g, h, "3:04 PM");
-  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "012345678901234567890123456789012"));  // cols 4-36
-  TEST_ASSERT_EQUAL('0' + 9, g.at(4 + 29, 19).ch);
+  TEST_ASSERT_NOT_NULL(strstr(g.dump().c_str(), "012345678901234567890123456"));  // cols 10-36, right of the HOME button
+  TEST_ASSERT_EQUAL('0' + 6, g.at(10 + 26, 19).ch);
   TEST_ASSERT_TRUE(g.at(37, 19).ch == ' ' || g.at(37, 19).ch == 0);
 }
 
@@ -2945,8 +2945,8 @@ static void test_agents_readability() {
   v.prompt = true;
   snprintf(v.status, sizeof v.status, "tap again to confirm");
   pages::agents(g, v, "3:04 PM");
-  TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(4, 19).fg);
-  TEST_ASSERT_TRUE(g.at(4, 19).attr & ATTR_BOLD);
+  TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(10, 19).fg);
+  TEST_ASSERT_TRUE(g.at(10, 19).attr & ATTR_BOLD);
   // Detail: usage line uses LABEL, empty task+text shows honest "no data", long name clips before age/pill.
   v.prompt = false;
   pages::agents(g, v, "3:04 PM", 1);
@@ -3484,6 +3484,46 @@ static void test_home_press_and_ramp() {
   TEST_ASSERT_TRUE(backlight::FADE_MS >= 200 && backlight::FADE_MS <= 300);
 }
 
+// Quick-home button on the bridge pages (nav.h): the tap zone and the drawn " HOME ".
+static void test_home_button() {
+  // The zone is hit on every page that shows the button.
+  for (auto p : {pages::Page::AGENTS, pages::Page::KEYS, pages::Page::ASK, pages::Page::MODELS}) {
+    TEST_ASSERT_TRUE(pages::homeButtonShown(p, false));
+    TEST_ASSERT_TRUE(pages::isHomeButton(p, false, 40, 440));
+    TEST_ASSERT_TRUE(pages::isHomeButton(p, false, 103, 479));
+    TEST_ASSERT_TRUE(pages::isHomeButton(p, false, 36, 436));
+    // Just outside each edge: left of x0, at x1 (exclusive), above y0.
+    TEST_ASSERT_FALSE(pages::isHomeButton(p, false, 35, 450));
+    TEST_ASSERT_FALSE(pages::isHomeButton(p, false, 104, 450));
+    TEST_ASSERT_FALSE(pages::isHomeButton(p, false, 70, 435));
+  }
+
+  // No button on the pages without one, and none while a sub-view covers the row.
+  TEST_ASSERT_FALSE(pages::homeButtonShown(pages::Page::OVERVIEW, false));
+  TEST_ASSERT_FALSE(pages::homeButtonShown(pages::Page::SETTINGS, false));
+  TEST_ASSERT_FALSE(pages::homeButtonShown(pages::Page::GRAPHS, false));
+  TEST_ASSERT_FALSE(pages::homeButtonShown(pages::Page::HEALTH, false));
+  TEST_ASSERT_FALSE(pages::isHomeButton(pages::Page::OVERVIEW, false, 70, 460));
+  TEST_ASSERT_FALSE(pages::isHomeButton(pages::Page::SETTINGS, false, 70, 460));
+  TEST_ASSERT_FALSE(pages::isHomeButton(pages::Page::GRAPHS, false, 70, 460));
+  TEST_ASSERT_FALSE(pages::isHomeButton(pages::Page::HEALTH, false, 70, 460));
+  TEST_ASSERT_FALSE(pages::homeButtonShown(pages::Page::AGENTS, true));
+  TEST_ASSERT_FALSE(pages::homeButtonShown(pages::Page::ASK, true));
+  TEST_ASSERT_FALSE(pages::isHomeButton(pages::Page::AGENTS, true, 70, 460));
+  TEST_ASSERT_FALSE(pages::isHomeButton(pages::Page::ASK, true, 70, 460));
+
+  // Comfortably tappable: at least 44 px on both axes, and clear of the tile rows.
+  TEST_ASSERT_TRUE(pages::HOME_X1 - pages::HOME_X0 >= 44);
+  TEST_ASSERT_TRUE(480 - pages::HOME_Y0 >= 44);
+  TEST_ASSERT_FALSE(pages::isHomeButton(pages::Page::AGENTS, false, 70, 431));  // a tile row above
+
+  // drawHomeButton puts 'H' one cell into the run and shades the whole span.
+  Grid g;
+  pages::drawHomeButton(g);
+  TEST_ASSERT_EQUAL_UINT32('H', g.at(pages::HOME_COL + 1, pages::HOME_ROW).ch);
+  TEST_ASSERT_EQUAL_UINT8(theme::TITLE, g.at(pages::HOME_COL, pages::HOME_ROW).bg);
+}
+
 // Agents grid: the strip's top row is a lower-half block so a gap separates it from the last
 // tile row; the hit rows stay 16-17 (rows 16 and 17 both still hit the buttons).
 static void test_agents_strip_separation() {
@@ -3582,6 +3622,7 @@ int main() {
   RUN_TEST(test_footer_dots_follow_cycle);
   RUN_TEST(test_footer_dot_colours);
   RUN_TEST(test_home_press_and_ramp);
+  RUN_TEST(test_home_button);
   RUN_TEST(test_agents_strip_separation);
   return UNITY_END();
 }

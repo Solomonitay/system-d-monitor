@@ -583,6 +583,13 @@ void onSwipe(int dir, uint32_t press_ms) {
   gotoPage(pages::cycleStep(page, dir, pageMask()));
 }
 
+// The visible home button (nav.h) is hidden where a BACK bar covers the bottom row.
+bool onHomeButton(int x, int y) {
+  const bool sub_view = (page == pages::Page::AGENTS && (agentsSel() >= 0 || agents_presets_open)) ||
+                        (page == pages::Page::ASK && ask_view.mode != AskView::LIST);
+  return pages::isHomeButton(page, sub_view, x, y);
+}
+
 void onTap(int x, int y, uint32_t press_ms) {
   LOGF("tap x=%d y=%d (col %d, row %d) on %s\n", x, y, x / 10, y / 24,
        page == pages::Page::SETTINGS ? "settings" : "dashboard");
@@ -590,6 +597,8 @@ void onTap(int x, int y, uint32_t press_ms) {
   // A bounce of the answering tap would open a tile; after an advance, a second tap would answer the next agent.
   if (agentsTapTooEarly(press_ms, millis(), answered_ms, answered_advanced)) return;
   if (page == pages::Page::SETTINGS) return onSettingsTap(x, y);
+  // The visible home button, before every other handler: its tap must not also reach what is under it.
+  if (onHomeButton(x, y)) return gotoPage(pages::Page::OVERVIEW);
   // The detail view has a full-width BACK button where the settings corner is.
   if (pages::isSettingsCorner(x, y) && !(page == pages::Page::AGENTS && (agentsSel() >= 0 || agents_presets_open)))
     return openSettings();
@@ -773,7 +782,7 @@ void pressFeedback(int x, int y) {
   const bool tiles = page == pages::Page::SETTINGS || page == pages::Page::AGENTS || page == pages::Page::KEYS ||
                      page == pages::Page::MODELS || page == pages::Page::ASK;
   const bool detail = page == pages::Page::AGENTS && (agentsSel() >= 0 || agents_presets_open);  // BACK bar, no ≡
-  const bool corner = page != pages::Page::SETTINGS && !detail && pages::isSettingsCorner(x, y);
+  const bool corner = page != pages::Page::SETTINGS && !detail && !onHomeButton(x, y) && pages::isSettingsCorner(x, y);
   if (corner) pages::pressSpan(grid, GRID_ROWS - 1, tiles ? 1 : 2, tiles ? 2 : 4);  // the ≡ (dashboards: "┘≡└")
   else if (page == pages::Page::SETTINGS && pages::settingsPress(grid, x, y, settingsState())) {
   } else if (!tiles || !pages::pressRun(grid, col, row)) return;

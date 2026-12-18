@@ -1,5 +1,6 @@
 // MODELS page (local addition, not upstream). See models.h.
 #include "models.h"
+#include "nav.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -397,6 +398,7 @@ void pages::models(Grid& g, const ModelsView& v, const char* clock) {
     g.text(FIRST_COL, FOOT_ROW, cnt, theme::DIM);
   }
   g.text(FIRST_COL, FOOT_ROW + 1, "\xE2\x89\xA1", theme::TITLE, ATTR_BOLD);  // settings corner
+  drawHomeButton(g);
   if (v.n > MODELS_PER_PAGE) {
     char line[16];  // "10/10" at most; sized for two ints so the compiler sees it fits
     snprintf(line, sizeof line, "%d/%d", page + 1, (v.n + MODELS_PER_PAGE - 1) / MODELS_PER_PAGE);
