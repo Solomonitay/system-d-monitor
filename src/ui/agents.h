@@ -122,6 +122,8 @@ void agentsTapStatus(int status, bool complete, const char* body, char* out, siz
 bool agentsClockOff(const char* body, bool verified, uint32_t my_ts, char* out, size_t len, int32_t* offset);
 // The bridge refuses a timestamp further than this from its own clock.
 constexpr int32_t AGENTS_CLOCK_WINDOW_S = 30;
+// What a board with no clock signs its requests with: the bridge refuses it ("clock off <its time>") and that sets the clock.
+constexpr uint32_t AGENTS_PROBE_TS = 1704067200;  // 2024-01-01, the earliest time the board takes as set
 // Set the clock from the bridge's time? When this refusal was verified (its MAC covers our signature, so it cannot
 // be replayed) and its offset is known and outside the window. NTP still refines it at its next sync.
 bool clockFallback(bool verified, int32_t offset);
