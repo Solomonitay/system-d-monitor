@@ -2,8 +2,12 @@
 
 **Unreleased**
 
+<<<<<<< HEAD
 - **Hold = home:** on every page except Overview, hold a finger still for 0.7–2.2 s and lift to go back to Overview (the SYSTEM-D header tap only works on Graphs/Health; the bridge pages' row 0 holds tiles). Fires on release, so the 2.2 s screen-off hold still works (`pages::isHomeHold`, test in `test_home_press_and_ramp`)
 - **Build over mDNS:** the OTA listener now advertises the running `FW_VERSION` as TXT `build=` on `_arduino._tcp`; `tools/ota-build.sh [mdns-name] [ssh-host]` prints it through the Mini's `dns-sd` (default `sdm-screen`, `mini`), e.g. after `tools/ota-upload.sh`, to confirm a flash remotely. Or by hand: `ssh mini "perl -e 'alarm 5; exec @ARGV' dns-sd -L sdm-screen _arduino._tcp local"`
+=======
+- **Clock skew heals itself:** a MAC-verified "clock off" refusal now sets the clock from the bridge's own time at once (it no longer waits for a failed NTP query, and a clock days off is set too) and the request is sent again, so the page usually never notices. If it still fails, the status line says `syncing clock...` for 30 s, then `clock off +Ns`; KEYS and MODELS keep their buttons and rows and show it on the status line instead of clearing the page
+>>>>>>> e61b600 (Clock skew heals itself: set the clock from the bridge's refusal, retry, show 'syncing clock...')
 - **Build SHA:** `tools/git_sha.py` bakes the git short SHA (a trailing `+` = uncommitted changes) into `GIT_SHA`; Settings shows it top-right beside the version (`v0.1.8 4c026c8`), and `tools/ota-upload.sh` prints the SHA it uploads, so an OTA flash can be verified on the screen
 - Agents tiles: status text is `WAIT` / `WORK` / `DONE` + age (`APPROVE?` alone), kept one column inside the bar; the age drops when it would not fit (`tests: test_agent_tile_labels`)
 - **OTA safety guard:** `[env:ota]` defines `OTA_BUILD`, and `src/app_config.h` stops the build (`#error` / `static_assert`) when `include/config.h` is missing or `WIFI_SSID` is empty; `tools/ota-upload.sh` also refuses to run without `include/config.h` holding a non-empty `WIFI_SSID` and `OTA_PASSWORD`, so a fresh worktree can't flash Wi-Fi-less firmware. `board`, `mirror` and `native` still build without `config.h`
