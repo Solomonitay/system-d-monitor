@@ -7,6 +7,7 @@
 //   tap centre                     next page (anywhere with 1 server); on NO WIFI: retry now
 //   swipe left / right             next / previous page (footer dots show where you are)
 //   tap SYSTEM-D (top-left)        back to Overview (Graphs and Health pages)
+//   hold 0.7-2.2 s, then lift      back to Overview (every page; Overview itself ignores it)
 //   tap bottom-left corner (≡)     settings: refresh rate, brightness, theme
 //   hold 2.2 s anywhere            screen off (backlight); a tap turns it back on
 //   finger on the screen at boot   forget saved settings (back to config.h)
@@ -18,6 +19,7 @@
 
 #include <Arduino.h>
 #include <ArduinoOTA.h>
+#include <ESPmDNS.h>
 #include <Preferences.h>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
@@ -424,7 +426,11 @@ void otaPoll() {
       ArduinoOTA.onStart(otaStart).onProgress(otaProgress).onError(otaError);
       LOGF("ota: listening as %s\n", OTA_HOSTNAME);
     }
+    const bool fresh = !ota_listening;
     ArduinoOTA.begin();
+    // The running build as an mDNS TXT record on _arduino._tcp, so `tools/ota-build.sh` can confirm a flash
+    // without looking at the screen. begin() is a no-op on repeat calls, so set it once per start.
+    if (fresh) MDNS.addServiceTxt("arduino", "tcp", "build", FW_VERSION);
     ota_listening = true;
   } else if (!run && ota_listening) {
     ArduinoOTA.end();
@@ -794,7 +800,10 @@ void pollTouch(uint32_t now) {
     last_y = p.y;
   } else if (p.fresh && pressed) {  // released
     pressed = false;
-    if (!swallow && !hold_fired) {
+    if (!swallow && pages::isHomeHold(page, now - press_ms, abs(last_x - press_x) + abs(last_y - press_y), HOLD_MS,
+                                      SLEEP_HOLD_MS, TAP_MAX_MOVE)) {
+      gotoPage(pages::Page::OVERVIEW);  // hold 0.7-2.2 s, lift: home from any page
+    } else if (!swallow && !hold_fired) {
       const touch::Gesture gesture = touch::classify(last_x - press_x, last_y - press_y, now - press_ms);
       if (gesture == touch::Gesture::TAP) onTap(press_x, press_y, press_ms);
       else if (gesture != touch::Gesture::NONE) onSwipe(gesture == touch::Gesture::SWIPE_LEFT ? +1 : -1, press_ms);

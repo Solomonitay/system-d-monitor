@@ -184,6 +184,7 @@ with Wi-Fi off) and shows `NO WIFI` with `no include/config.h`.
 | tap the **left / right third** | previous / next server (the footer shows which, e.g. `1/2`) |
 | tap the **centre** | overview → graphs → health *(when configured)* → overview |
 | tap the **bottom-left corner** (`≡`) | **Settings**: refresh rate (1, 2, 3, 5, 10 or 30 s), screen brightness (60–100 %) and theme. Tap a theme to apply it; `done` returns |
+| **hold about 1 s**, then lift | back to Overview, from any page |
 | **hold 3 s** anywhere | screen off (the board keeps polling in the background) |
 | tap while off | screen back on |
 

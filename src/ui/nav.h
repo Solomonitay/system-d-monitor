@@ -65,9 +65,16 @@ inline int cycleDots(Page cur, uint8_t avail, char* out, size_t n) {
 
 // Quick-home (tap "SYSTEM-D" in the top-left of a dashboard page): the logo notch
 // "╭─┐SYSTEM-D┌" is columns 0-11 of row 0. Only the dashboard pages (Graphs, Health) draw
-// it; on the bridge pages row 0 holds agent tiles, so nothing there is a home button.
+// it; on the bridge pages row 0 holds agent tiles, so nothing there is a home button (use the hold below).
 constexpr int HOME_COLS = 12;
 inline bool isHomeCorner(int x, int y) { return y / CELL_PX_H == 0 && x * GRID_COLS / GRID_PX_W < HOME_COLS; }
+
+// Hold-home: on every page except Overview, a still press of holdMs..sleepMs (released before the
+// screen-off hold fires) goes back to Overview. A hold hits no tile or button, so it collides with
+// nothing; `moved` is the finger's travel in px (a drag is not a hold).
+inline bool isHomeHold(Page cur, uint32_t held_ms, int moved, uint32_t hold_ms, uint32_t sleep_ms, int max_move) {
+  return cur != Page::OVERVIEW && held_ms >= hold_ms && held_ms < sleep_ms && moved < max_move;
+}
 
 // Tap feedback (~120 ms, main.cpp): inverts cells [c0, c1] of `row` in `g` so a button reads as
 // pressed; the next redraw puts everything back. Big letters, pixel bars and sprites are left alone.
