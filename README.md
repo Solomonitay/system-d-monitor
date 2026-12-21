@@ -189,7 +189,7 @@ with Wi-Fi off) and shows `NO WIFI` with `no include/config.h`.
 |---|---|
 | tap the **left / right third** | previous / next server (the footer shows which, e.g. `1/2`) |
 | tap the **centre** | overview → graphs → health *(when configured)* → overview |
-| tap the **bottom-left corner** (`≡`) | **Settings**: refresh rate (1, 2, 3, 5, 10 or 30 s), screen brightness (60–100 %) and theme. The themes are in two sections: **Original themes** (this fork's own) and **btop themes** (SYSTEM-D and btop's); `‹` / `›` page through them. Tap a theme to apply it; `done` returns |
+| tap the **bottom-left corner** (`≡`) | **Settings**: refresh rate (1, 2, 3, 5, 10 or 30 s), screen brightness (60–100 %), interface (classic or tiled, see below) and theme. The themes are in two sections: **Original themes** (this fork's own) and **btop themes** (SYSTEM-D and btop's); `‹` / `›` page through them. Tap a theme to apply it; `done` returns |
 | tap **HOME** (bottom row, right of the `≡`; Agents, Keys, Ask, Models) | straight back to Overview. Graphs and Health: tap `SYSTEM-D` top-left. Not shown where a `BACK` bar fills the bottom row |
 | **hold about 1 s**, then lift | back to Overview, from any page |
 | **hold 3 s** anywhere | screen off (the board keeps polling in the background) |
@@ -207,6 +207,41 @@ off screen), and live rates return within a poll or two. TG avg / max cover
 the time it was on screen. A server that's down is retried every 9 s at most.
 
 ![Settings](docs/images/settings.png)
+
+### Tiled interface (prototype)
+
+Settings → **Interface** → `tiled` swaps the Overview for a tiled dashboard
+in the spirit of a tiling Wayland desktop: a slim status bar and three
+rounded panes with anti-aliased text and icons, a launcher overlay, and
+short animations that mean something. Everything else (Graphs, Health,
+Agents, Keys, Ask, Models, Settings) stays the classic page, and going home
+from one comes back here. It takes its colours from the theme in use.
+
+| Normal | Request stuck | Launcher |
+|---|---|---|
+| ![tiled](docs/images/tiled/normal.png) | ![tiled, stuck](docs/images/tiled/stuck.png) | ![tiled launcher](docs/images/tiled/launcher.png) |
+
+| Touch (tiled) | Does |
+|---|---|
+| tap a **pane** | focus it full-size (more detail); tap again or swipe down to go back |
+| tap **▦** (top-left), **swipe up**, or **hold 1 s** and lift | launcher: Graphs, Health, Agents, Models, Keys, Ask, Settings, Classic, Sleep, theme ‹ ›, brightness ‹ › |
+| **swipe left / right**, or tap a numbered chip | another server (with one server: previous / next page) |
+| **hold 3 s** | screen off, as everywhere |
+
+- **Activity** (top): tok/s in large figures while decoding, otherwise the
+  state word (`IDLE`, `PREFILL`, `QUEUED`, `STUCK`, `DOWN` …). The row of
+  pills under it is the *token flow*: it moves while tokens are produced,
+  faster when decoding is faster, and **stops dead when a request is stuck**.
+- **Model** (bottom left): the model, the streams in use, and the agents,
+  the ones that need you first.
+- **GPU** (bottom right): temperature gauge, power, utilisation; with no
+  health exporter it shows throughput and a KV-cache gauge instead.
+- **Stuck, stale and down are loud:** the whole status bar becomes an orange
+  (stuck, stale) or red (down, no Wi-Fi) band with the reason, and the
+  activity pane's frame thickens and pulses twice.
+
+The prototype's limits, measurements and what is left to build:
+[`docs/plans/2026-12-20-tiled-interface-design.md`](docs/plans/2026-12-20-tiled-interface-design.md).
 
 ## Terminal mirror
 

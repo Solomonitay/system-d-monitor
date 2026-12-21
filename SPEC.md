@@ -662,9 +662,19 @@ same corner or **done** goes back.
 |---|---|---|
 | 1–2 (top edge + Refresh, 48 px) | left / right half | refresh rate down / up: **1, 2, 3, 5, 10, 30 s** (default `POLL_MS`). `‹` is drawn in the left half (col 15) and `›` in the right half (col 34), matching the zones. Saved in NVS (`poll_ms`); the poller tasks pick it up on their next cycle |
 | 3–5 (Brightness + preview + bottom edge, 72 px) | left / right half | backlight down / up: **60 … 100 % in 5 % steps** (default `BRIGHTNESS_PCT`, 100), applied at once and saved in NVS (`bright_pct`). The percentage is perceived brightness (CIE L\*), so the PWM duty runs 72, 87, 104, 123, 145, 168, 195, 223, 255 of 255. The floor is 60 % because at 50 % (duty 47) the screen was barely visible on the panel (user, 2026-11-01). The 1 kHz PWM is fixed (§2.1 of the bring-up notes) |
+| 5–6 (Interface + the theme box's top edge, 48 px) | left / right half | **Interface**: `classic` / `tiled` (local addition, 2026-12-20). Row 5 holds this stepper in place of the Settings box's bottom edge, the theme box's top edge (row 6) joins it (`├ … ┤`), and Brightness takes rows 3–4 (48 px). Saved in NVS (`ui`). The tiled interface replaces the Overview (§7.7). Rendered without an interface value (`Settings::ui` unset, tests and tools), the screen is the one above |
 | 4 | — | live preview of the current theme's roles: `TG 101.3 · PP 3,354 · KV ██░ · OK STALE DOWN`. The state words use the fixed state colours (green, orange, red) and the theme's badges, as in the header; they used the theme's good/warn/bad before (user report, 2026-11-08) |
 | 5–18 | a name | apply that theme immediately (screen repaints in it), saved in NVS by **name** (`theme`) so adding themes never shifts the choice. Two columns × 12 rows = 24 per page; `▶` marks the current one. The list is split into **sections** (`theme::section`, user request 2026-12-20), each starting on its own page and naming the box: **Original themes** (this fork's own, page 1) and **btop themes** (SYSTEM-D + btop's, pages 2–3). `‹ prev` / `next ›` read `‹ Original` / `btop ›` where they cross into the other section. Settings opens on the current theme's page (`pages::themePageOf`). A theme added to `tools/themes/original_themes.py` lands in Original with nothing else to change |
 | 19–20 (nav row + bottom edge, 48 px) | left / centre / right third | previous page / done / next page; the `≡` corner (row 20, x < 120) also closes Settings |
+
+### 7.7 Tiled interface (local addition, prototype)
+
+Chosen in Settings (row 5 above); replaces the Overview, every other page
+stays as described here. It does not use the character grid: `src/tile`
+draws anti-aliased pixels from a display list that is diffed frame to frame
+(only changed rectangles are redrawn, through the classic screen's band
+buffer). Layout, states, motion and touch:
+`docs/plans/2026-12-20-tiled-interface-design.md`.
 
 ### 7.4 Boot
 
@@ -937,6 +947,9 @@ src/metrics/  (M3–M4) prom.cpp  health_prom.cpp  tf_health.cpp  sample.h  deri
 src/ui/       view.h  fmt.cpp  widgets.cpp  chrome.cpp  alerts.cpp  page_overview.cpp
               page_graphs.cpp  page_agents.cpp  page_keys.cpp  page_models.cpp
               page_health.cpp  sign.cpp  demo_view.cpp
+src/tile/     (tiled interface, §7.7) canvas.cpp (AA primitives)  scene.cpp (display list +
+              dirty-rectangle presenter)  ui.cpp (layout, panes, launcher, motion)
+              assets.h (generated fonts + icons)
 test/fixtures/tensorfold-1.1.8-idle/  metrics.txt health.json v1_models.json
 test/fixtures/tensorfold-2026-11-03-idle/  (same files, later build, §4.1)
 test/fixtures/tensorfold-2026-11-08-idle/  health.json (2.7 KB /health, §4.1)
@@ -945,6 +958,9 @@ tools/font/mkfont.py  tools/update_golden.py  tools/display-diag/  tools/capture
 tools/themes/import_btop.py  (themes + fixed BRAND / STATE_* colours)
 tools/render/screens.py  (README screenshots)  tools/render/social_preview.sh  (social preview, ffmpeg)
 third_party/terminus/  ter-u20n.bdf ter-u20b.bdf OFL.TXT
+third_party/dejavu/    DejaVuSansMono(-Bold).ttf LICENSE (tiled interface)
+tools/tile/  mkassets.py (fonts + icons)  render_tile.cpp  preview.py  facts.json
+test/test_tile/  (tiled interface: pixels, dirty redraw, motion, touch)
 ```
 
 - `ui/widgets` holds the §7 visual language: the closed `├─┤ title ├──┤`

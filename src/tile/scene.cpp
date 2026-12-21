@@ -162,8 +162,32 @@ void Scene::area(const Rect& r, const float* v, int n, float vmax, uint16_t line
   }
 }
 
+namespace {
+bool contains(const Rect& outer, const Rect& in) {
+  return in.x >= outer.x && in.y >= outer.y && in.right() <= outer.right() && in.bottom() <= outer.bottom();
+}
+// True if p paints every pixel of `area` with no blending, so nothing under it shows there.
+bool covers(const Prim& p, const Rect& area) {
+  if (p.op == Op::FILL) return contains(p.r, area);
+  if (p.op != Op::GRAD && !(p.op == Op::RRECT && p.a32 >= 32)) return false;
+  int rad = p.p0;
+  if (rad * 2 > p.r.w) rad = p.r.w / 2;
+  if (rad * 2 > p.r.h) rad = p.r.h / 2;
+  // Away from the rounded corners: the full-width middle rows or the full-height middle columns.
+  return contains(Rect{p.r.x, (int16_t)(p.r.y + rad), p.r.w, (int16_t)(p.r.h - 2 * rad)}, area) ||
+         contains(Rect{(int16_t)(p.r.x + rad), p.r.y, (int16_t)(p.r.w - 2 * rad), p.r.h}, area);
+}
+}  // namespace
+
 void Scene::render(Surface& s) const {
-  for (int i = 0; i < n_; i++) {
+  // Start at the last opaque primitive that covers the whole region: what lies under it is hidden.
+  int first = 0;
+  for (int i = n_ - 1; i > 0; i--)
+    if (covers(p_[i], s.area)) {
+      first = i;
+      break;
+    }
+  for (int i = first; i < n_; i++) {
     const Prim& p = p_[i];
     if (!overlaps(p.r, s.area)) continue;
     switch (p.op) {

@@ -3,7 +3,7 @@
 
 // Host renderer for screenshots: draws a page with the firmware's own grid,
 // font and rasteriser and writes a 480×480 binary PPM.
-//   render_screen <overview|overview-stuck|overview-stale|overview-down|overview-idle|overview-prefill|overview-queued|overview-noclock|overview-health|graphs|health|health-stuck|settings|ask-list|ask-wait|ask-answer|ask-failed|models|models-armed|models-p2|swap-loading|swap-ready|swap-failed|agents|agents-detail|keys|keys-agent|keys-model> <theme name> <out.ppm>
+//   render_screen <overview|overview-stuck|overview-stale|overview-down|overview-idle|overview-prefill|overview-queued|overview-noclock|overview-health|overview-hot|graphs|health|health-stuck|settings|ask-list|ask-wait|ask-answer|ask-failed|models|models-armed|models-p2|swap-loading|swap-ready|swap-failed|agents|agents-detail|keys|keys-agent|keys-model> <theme name> <out.ppm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -201,6 +201,12 @@ int main(int argc, char** argv) {
   } else if (!strcmp(argv[1], "overview-health")) {
     View v = demoHealthView();
     v.health.zone_temp_c = 70.0f;
+    pages::overview(g, v);
+  } else if (!strcmp(argv[1], "overview-hot")) {  // GPU past its critical temperature (the alert band)
+    View v = demoHealthView();
+    v.health.gpu_temp_c = 96.0f;
+    v.health.gpu_power_w = 112.0f;
+    v.health.zone_temp_c = 91.0f;
     pages::overview(g, v);
   } else if (!strncmp(argv[1], "keys", 4)) {
     static const char* const BODY[] = {

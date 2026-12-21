@@ -703,7 +703,6 @@ void launcher(Ctx& c, int pressed, bool content) {
   c.s.shade(Rect{0, 0, SCREEN, SCREEN}, c.p.bg, 22);  // the dashboard recedes (stands in for blur)
   if (!content) return;
   const Rect& L = LAUNCHER;
-  c.s.roundRect(Rect{(int16_t)(L.x + 3), (int16_t)(L.y + 6), L.w, L.h}, 16, 0x0000, 10);  // soft shadow
   c.s.gradient(L, 16, c.p.raised, c.p.pane0);
   c.s.frame(L, 16, 2, c.p.accent);
   c.s.icon(L.x + 16, L.y + 14, ICON_GRID, 22, c.p.accent);

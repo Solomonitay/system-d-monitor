@@ -1,0 +1,41 @@
+{
+  "classic_board_ms": 28.0,
+  "hardware": "Guition ESP32-S3-4848S040: ESP32-S3 (2 × Xtensa LX7 at 240 MHz, single-precision FPU, no 2D accelerator), 16 MB QIO flash at 80 MHz, 8 MB octal PSRAM at 80 MHz behind a 32 KB data cache (sdkconfig of the qio_opi core). ST7701S 480 × 480 IPS on a 16-bit RGB565 parallel bus (3-wire SPI only for its init), PCLK 12 MHz, 548 × 518 clocks a frame = 42.3 Hz refresh, scanned out of one 450 KB framebuffer in PSRAM (Arduino_GFX 1.6.9 hard-codes num_fbs = 1, no double buffer) through 2 × 40-line bounce buffers in internal SRAM (77 KB). No tearing-effect line on an RGB panel; esp_lcd has on_vsync / bounce-frame callbacks but Arduino_GFX does not expose them, and CONFIG_LCD_RGB_RESTART_IN_VSYNC is on. GT911 touch on I²C at 400 kHz, polled at ~30 Hz (INT/RST not wired), 5 touch points in hardware but the driver reads the first. Backlight: GPIO38, LEDC 1 kHz, 8-bit (20 kHz does not start on this board). Measured on the board (docs/hardware-bringup.md §2.5): the classic renderer's full repaint takes 28 ms, one changed cell 0.3 ms; LCD scanout alone reads ~19.5 MB/s of PSRAM all the time.",
+  "cost_note": "Board frame costs marked \"est.\" are the host time of the same code scaled by the classic full repaint's board/host ratio (28 ms on the board ÷ ~98 µs on the host ≈ 0.29 ms per host µs). That ratio includes the classic repaint's 460 KB of PSRAM writes, so it is pessimistic for small frames. The firmware logs the real numbers on the board (SERIAL_LOG 1: a \"tile now: N frames, avg px / µs, max µs\" line every 10 s next to the mem line).",
+  "feasibility": [
+    ["Anti-aliased monospace text (16-level coverage, 5 sizes, DejaVu Sans Mono)", "Yes (built)", "~0.6 ns/px host; a whole dashboard of text ≈ 40 K px ≈ 7 ms est.", "rendered from 4-bit glyph tables in flash (37 KB)"],
+    ["Icon glyphs", "Yes (built)", "&lt; 1 ms est. for all icons on a screen", "22 original icons at 16 and 22 px, 4-bit (16 KB)"],
+    ["Rounded corners, anti-aliased", "Yes (built)", "only corner pixels cost extra (sqrt per pixel in r × r squares)", "pure function of screen coords, so partial redraw is exact"],
+    ["Alpha blending", "Yes (built)", "full-screen 70 % dim: 135 µs host ≈ 39 ms est., once when the launcher opens", "5-bit alpha in packed RGB565 (one multiply per pixel)"],
+    ["Gradients without banding on RGB565", "Yes (built)", "~0.4 ns/px host (a pattern fill)", "4 × 4 Bayer ordered dithering, fixed to screen coordinates"],
+    ["Partial redraw / dirty rectangles", "Yes (built)", "token-flow frame 3.5 K px (~5 ms est.); outline-glide frame ~11 K px (~19 ms est.); nothing changed: 0 px", "display-list diff by hash; per-band runs; frames only touch their edges; a host test checks incremental = full repaint pixel for pixel"],
+    ["Full repaint of the tiled screen", "Yes", "281 µs host ≈ 80 ms est. (classic: 28 ms measured)", "needed on theme change, entering the interface, a state change"],
+    ["Eased animations, small regions (token flow, outline glides, chip glide, frame pulse)", "Yes (built), 30 fps", "4–23 ms est. per frame, 33 ms budget", "only while something moves; nothing is redrawn when stuck, stale, idle or behind the launcher"],
+    ["Full-screen motion (sliding or cross-fading whole pages)", "No", "~80 ms est. per frame → ~12 fps, and 460 KB of PSRAM writes each", "too slow to look smooth, and heavy PSRAM write bursts during Wi-Fi traffic are what glitched this panel before (bring-up §2.9). Substitute: the outline glide, then the content lands"],
+    ["Real-time blur (frosted glass)", "No", "a separable blur reads and writes the framebuffer through PSRAM: ~1.8 MB per frame plus ~2 M multiply-adds", "PSRAM bandwidth is shared with scanout and Wi-Fi. Substitute: dim the dashboard 70 % toward the background once, accent outline on the panel"],
+    ["Live translucency over moving content", "Partly", "only where small: everything under a translucent area is redrawn with it", "static translucency (dim, tinted pills) is free after its first frame"],
+    ["Tear-free (vsync-locked) updates", "Not today", "–", "single framebuffer, no vsync hook through Arduino_GFX; small moving areas may tear for one frame. Needs esp_lcd callbacks directly (board change, re-verification)"],
+    ["Double buffering", "Not with the current driver config", "+450 KB PSRAM, doubles PSRAM write traffic", "num_fbs = 1 in Arduino_GFX; not needed for small-region motion"],
+    ["Swipes (4 directions), tap, long-press", "Yes (built)", "touch read ~30 Hz", "software gestures on the GT911's first point; vertical swipes added for the tiled interface"],
+    ["Multi-touch gestures (pinch)", "Possible, not built", "–", "GT911 reports 5 points; driver reads 1"],
+    ["Backlight fades", "Yes (existing)", "free (LEDC)", "8-bit duty at 1 kHz: low levels step visibly; used for wake/sleep and the alert pulse"],
+    ["A graphics library (LVGL 9) instead", "Possible, not chosen", "LVGL's own guide: ~180 KB flash recommended, ≥ 48 KB heap and a 1/10-screen draw buffer recommended (≈ 46 KB internal for 480 × 48 RGB565)", "internal RAM is the scarce resource (95 KB lowest free, measured); LVGL would also need its own band/flush path under the same PSRAM rules. Extending the renderer cost: +81 KB flash, +2.5 KB IRAM, +0.5 KB static RAM, +40 KB PSRAM, no extra internal heap"],
+    ["Network polling while animating", "Yes", "–", "polling runs in its own task on core 0; drawing is on core 1 and never waits on it. Motion writes ~7 KB of PSRAM per frame (~210 KB/s), far less than one classic full repaint (460 KB)"]
+  ],
+  "sizes": [
+    ["App in flash (pio run)", "1,077,582 B", "1,159,542 B", "+81,960 B (+7.6 %)", "build output, measured"],
+    ["firmware.bin", "1,092,768 B", "1,175,488 B", "+82,720 B", "file size, measured"],
+    ["Static RAM (.data + .bss)", "130,052 B", "130,548 B", "+496 B", "build output, measured"],
+    ["IRAM code (.iram0.text)", "82,279 B", "84,747 B", "+2,468 B", "size -A, measured (hot blend / fill / text loops in IRAM, like the classic raster)"],
+    ["Internal heap free, lowest since boot", "95 KB (board, v0.1.4)", "≈ 92 KB", "≈ −3 KB (the static and IRAM growth above)", "computed; the band buffer is shared with the classic screen and the display lists live in PSRAM"],
+    ["PSRAM free", "7,692 KB (board, v0.1.4)", "≈ 7,652 KB once the tiled interface has drawn", "−40 KB (2 display lists × 17,676 B + 5,120 B diff keys); 0 while classic", "computed from sizeof on the 32-bit target layout"]
+  ],
+  "unknowns": [
+    "How the 16-level anti-aliased text and the 4 × 4 dither look on this glass at ~170 ppi, and whether blending in RGB565 without gamma correction makes thin strokes look light or dark.",
+    "Tearing: whether the moving token flow or a gliding outline shows a tear line (single framebuffer, no vsync sync).",
+    "Real frame times and PSRAM contention: the estimates come from a host/board ratio. Whether 30 fps motion during two servers' polling brings back the §2.9 glitch (image wrap / stray pixels) can only be seen on the panel. The frame log line gives the numbers.",
+    "Touch feel: swipe-up and hold-to-open at a 30 Hz touch poll, and how big the targets feel under a finger.",
+    "Colour: the pane tints are derived from each theme's roles (a few % toward the text colour); their contrast on the IPS panel and at an angle.",
+    "Whether 30 fps is enough for the flow to read as smooth, or 42 Hz (the panel's refresh) is worth the extra PSRAM writes."
+  ]
+}
