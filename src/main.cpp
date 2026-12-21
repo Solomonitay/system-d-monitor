@@ -8,9 +8,15 @@
 //   swipe left / right             next / previous page (footer dots show where you are)
 //   tap SYSTEM-D (top-left)        back to Overview (Graphs and Health pages)
 //   hold 0.7-2.2 s, then lift      back to Overview (every page; Overview itself ignores it)
-//   tap bottom-left corner (≡)     settings: refresh rate, brightness, theme
+//   tap bottom-left corner (≡)     settings: refresh rate, brightness, theme, interface
 //   hold 2.2 s anywhere            screen off (backlight); a tap turns it back on
 //   finger on the screen at boot   forget saved settings (back to config.h)
+//
+// Tiled interface (Settings → Interface → tiled; src/tile/ui.h), in place of the Overview:
+//   tap a pane                     focus it full-size; tap again (or swipe down) to go back
+//   tap ▦ (top-left), swipe up,    the launcher: other pages, theme, brightness, settings,
+//     or hold 0.7-2.2 s              classic interface, sleep
+//   swipe left / right             previous / next server (one server: previous / next page)
 //
 // One poller task per server (core 0) fetches the data; this loop (core 1)
 // handles touch and redraws after every poll and every clock second. Theme,
@@ -34,6 +40,7 @@
 #include "hw/panel.h"
 #include "hw/screen.h"
 #include "hw/touch_gt911.h"
+#include "tile/ui.h"
 #include "net/agents.h"
 #include "net/poller.h"
 #include "net/wifi.h"
@@ -99,6 +106,8 @@ uint8_t saved_server = 0, saved_page = 0;  // what NVS holds (no read-back)
 int saved_theme = 0;
 uint32_t saved_poll_ms = 0;
 uint8_t saved_bright_pct = 0;
+bool tiled = false;  // Settings → Interface: the tiled interface replaces the Overview
+bool saved_tiled = false;
 bool save_pending = false;
 bool auto_jumped = false;  // on the agents page because of an alert, until the user changes page
 uint32_t jump_ms = 0;      // when that jump happened
@@ -144,6 +153,11 @@ void saveIfSettled(uint32_t now) {
     prefs.putUChar("bright_pct", brightness_pct);
     saved_bright_pct = brightness_pct;
     LOGF("saved brightness %u%%\n", brightness_pct);
+  }
+  if (tiled != saved_tiled) {
+    prefs.putUChar("ui", tiled ? 1 : 0);
+    saved_tiled = tiled;
+    LOGF("saved interface %s\n", tiled ? "tiled" : "classic");
   }
 }
 
@@ -245,9 +259,69 @@ void agentsQuery(uint8_t filter, int offset) {
   agents::setQuery(filter, offset);
 }
 
-pages::Settings settingsState() { return {poller::pollMs(), brightness_pct, theme_index, list_page, FW_VERSION}; }
+pages::Settings settingsState() {
+  return {poller::pollMs(), brightness_pct, theme_index, list_page, FW_VERSION, tiled ? "tiled" : "classic"};
+}
 
 void trackAlertBand();  // below, with the backlight
+
+// ---- tiled interface (src/tile) -----------------------------------------------------------
+// It draws its own pixels: two display lists (in PSRAM, allocated on first use) and a
+// presenter that redraws only what changed, through the classic screen's band buffer.
+tile::Ui tui;
+tile::Scene* tscene[2] = {nullptr, nullptr};
+int tshown = 0;
+tile::Presenter tpres(SCREEN_W, SCREEN_H);
+bool tile_on_screen = false;  // the last frame was the tiled interface's (else the classic grid's)
+uint32_t tile_frame_ms = 0;   // when it last drew
+// Frame log (serial, with the mem line): frames drawn, pixels, time.
+uint32_t tile_frames = 0, tile_px = 0, tile_us = 0, tile_us_max = 0;
+
+bool tiledHome() { return tiled && page == pages::Page::OVERVIEW; }
+
+tile::Model tileModel(uint32_t now) {
+  tile::Model m;
+  m.v = &view;
+  m.agents = agents::enabled() ? &agents_view : nullptr;
+  m.theme = &theme::get(theme_index);
+  m.brightness_pct = brightness_pct;
+  m.page_mask = pageMask();
+  m.now = now;
+  return m;
+}
+
+void tiledDraw() {
+  if (!tscene[0]) {
+    tscene[0] = new tile::Scene;
+    tscene[1] = new tile::Scene;
+  }
+  refreshView();
+  pages::setCycleMask(pageMask());
+  if (agents::enabled()) agents::snapshot(agents_view);  // the Agents page re-takes it when it opens
+  const uint32_t t0 = micros();
+  if (!tile_on_screen) tpres.invalidate();  // the grid was on screen: everything is new
+  tile_on_screen = true;
+  tile::Scene& next = *tscene[tshown ^ 1];
+  tui.build(next, tileModel(millis()));
+  int band_px = 0;
+  uint16_t* band = screen::band(&band_px);
+  const int px = tpres.present(next, *tscene[tshown], screen::framebuffer(), band, band_px);
+  tshown ^= 1;
+  const uint32_t us = micros() - t0;
+  tile_frames++;
+  tile_px += px;
+  tile_us += us;
+  if (us > tile_us_max) tile_us_max = us;
+  tile_frame_ms = millis();
+  trackAlertBand();
+}
+
+// The classic grid is about to be presented: if the tiled interface drew last, repaint it all.
+void classicTakesOver() {
+  if (!tile_on_screen) return;
+  tile_on_screen = false;
+  screen::invalidate();
+}
 
 void redraw() {
   if (page == pages::Page::SETTINGS) {
@@ -318,12 +392,15 @@ void redraw() {
     if (models_view.prompt) modelsArmStatus(models_view, models_arm, models_view.status, sizeof models_view.status);
     else models_arm = {};  // expired: or it would read as armed again when millis() wraps
     pages::models(grid, models_view, clock);
+  } else if (tiledHome()) {
+    return tiledDraw();
   } else {
     refreshView();
     pages::setCycleMask(pageMask());
     pages::draw(page, grid, view);
     trackAlertBand();
   }
+  classicTakesOver();
   screen::present(grid, theme::get(theme_index));
 }
 
@@ -376,6 +453,7 @@ bool ota_sleep_after = false;  // a failed update woke a sleeping screen: sleep 
 uint32_t ota_msg_until = 0;  // an update failure stays on screen until then (0 = none)
 void otaShow(const char* text, bool error) {
   otaDraw(grid, text, error);
+  classicTakesOver();
   screen::present(grid, theme::get(theme_index));
 }
 void otaStart() {
@@ -518,13 +596,23 @@ void stepBrightness(int dir) {
 void onSettingsTap(int x, int y) {
   pages::SettingsHit h = pages::settingsHit(x, y, settingsState());
   [[maybe_unused]] static const char* const KIND[] = {"none",  "refresh -", "refresh +", "brightness -", "brightness +",
-                                     "theme", "page -",    "page +",    "done"};
+                                     "theme", "page -",    "page +",    "done", "interface -", "interface +"};
   LOGF("  -> %s%s\n", KIND[h.kind], h.kind == pages::SettingsHit::THEME ? theme::get(h.theme).name : "");
   switch (h.kind) {
     case pages::SettingsHit::POLL_PREV: return stepPoll(-1);
     case pages::SettingsHit::POLL_NEXT: return stepPoll(+1);
     case pages::SettingsHit::BRIGHT_PREV: return stepBrightness(-1);
     case pages::SettingsHit::BRIGHT_NEXT: return stepBrightness(+1);
+    case pages::SettingsHit::UI_PREV:
+    case pages::SettingsHit::UI_NEXT: {
+      const bool want = h.kind == pages::SettingsHit::UI_NEXT;
+      if (want == tiled) return;
+      tiled = want;
+      tui.reset();
+      markChanged();
+      LOGF("interface -> %s\n", tiled ? "tiled" : "classic");
+      return redraw();
+    }
     case pages::SettingsHit::THEME: return setTheme(h.theme);
     case pages::SettingsHit::PAGE_PREV:
       if (list_page > 0) { list_page--; redraw(); }
@@ -544,7 +632,9 @@ void onSettingsTap(int x, int y) {
 }
 
 void showServer(int index) {
+  const int from = server;
   server = (index + kServerCount) % kServerCount;
+  if (tiledHome() && from != server) tui.serverChanged(from, server, millis());
   if (page == pages::Page::HEALTH && !hasHealth(kServers[server])) page = pages::Page::OVERVIEW;
   poller::setActive(server);
   markChanged();
@@ -580,7 +670,57 @@ void onSwipe(int dir, uint32_t press_ms) {
   if (auto_jumped && millis() - jump_ms < JUMP_GUARD_MS) return;
   if (agentsTapTooEarly(press_ms, millis(), answered_ms, answered_advanced)) return;
   if (page == pages::Page::SETTINGS || (page == pages::Page::AGENTS && (agentsSel() >= 0 || agents_presets_open))) return;
+  // Tiled: a horizontal swipe changes server (a workspace), with one server it moves page as before.
+  if (tiledHome() && kServerCount > 1) return showServer(server + dir);
   gotoPage(pages::cycleStep(page, dir, pageMask()));
+}
+
+// What a launcher button opens.
+void onLaunch(tile::Item it) {
+  LOGF("  -> launch %d\n", (int)it);
+  switch (it) {
+    case tile::Item::GRAPHS: return gotoPage(pages::Page::GRAPHS);
+    case tile::Item::HEALTH: return gotoPage(pages::Page::HEALTH);
+    case tile::Item::AGENTS: return gotoPage(pages::Page::AGENTS);
+    case tile::Item::MODELS: return gotoPage(pages::Page::MODELS);
+    case tile::Item::KEYS: return gotoPage(pages::Page::KEYS);
+    case tile::Item::ASK: return gotoPage(pages::Page::ASK);
+    case tile::Item::SETTINGS: return openSettings();
+    case tile::Item::CLASSIC:
+      tiled = false;
+      tui.reset();
+      markChanged();
+      LOGLN("interface -> classic");
+      return redraw();
+    case tile::Item::SLEEP: return;  // pollTouch puts the screen to sleep once the finger is up
+    default: return redraw();
+  }
+}
+
+bool sleep_after_tap = false;  // the launcher's Sleep: off once this tap is handled
+
+void onTiledTap(int x, int y) {
+  const tile::Action a = tui.tap(x, y, tileModel(millis()));
+  switch (a.kind) {
+    case tile::Action::SERVER:
+      if (a.arg != server) return showServer(a.arg);
+      return redraw();
+    case tile::Action::THEME: return setTheme((theme_index + a.arg + theme::count()) % theme::count());
+    case tile::Action::BRIGHTNESS: return stepBrightness(a.arg);
+    case tile::Action::LAUNCH:
+      if ((tile::Item)a.arg == tile::Item::SLEEP) {
+        sleep_after_tap = true;
+        return redraw();
+      }
+      return onLaunch((tile::Item)a.arg);
+    default:
+      // No Wi-Fi: as on the classic Overview, a tap asks for a reconnect now.
+      if (view.state == ServerState::NO_WIFI && (!retry_ms || millis() - retry_ms >= RETRY_MIN_MS) && net::reconnectNow()) {
+        retry_ms = millis();
+        LOGLN("wifi: retry on tap");
+      }
+      return redraw();
+  }
 }
 
 // The visible home button (nav.h) is hidden where a BACK bar covers the bottom row.
@@ -597,6 +737,7 @@ void onTap(int x, int y, uint32_t press_ms) {
   // A bounce of the answering tap would open a tile; after an advance, a second tap would answer the next agent.
   if (agentsTapTooEarly(press_ms, millis(), answered_ms, answered_advanced)) return;
   if (page == pages::Page::SETTINGS) return onSettingsTap(x, y);
+  if (tiledHome()) return onTiledTap(x, y);
   // The visible home button, before every other handler: its tap must not also reach what is under it.
   if (onHomeButton(x, y)) return gotoPage(pages::Page::OVERVIEW);
   // The detail view has a full-width BACK button where the settings corner is.
@@ -752,6 +893,7 @@ void sleepScreen() {
 void wakeScreen() {
   asleep = false;
   agents::setPaused(false);
+  tui.reset();  // wake to the plain dashboard
   redraw();  // catch up first, so the backlight comes on over a fresh frame
   updateBacklight(millis());
   LOGLN("screen -> on");
@@ -772,12 +914,21 @@ void logMemory(const char* when) {
        kb(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)),
        kb(heap_caps_get_free_size(MALLOC_CAP_DMA)), kb(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)),
        kb(heap_caps_get_total_size(MALLOC_CAP_SPIRAM)));
+  if (tile_frames) {  // the tiled interface since the last line: real frame costs on the board
+    LOGF("tile %s: %u frames, avg %u px / %u us, max %u us\n", when, (unsigned)tile_frames,
+         (unsigned)(tile_px / tile_frames), (unsigned)(tile_us / tile_frames), (unsigned)tile_us_max);
+    tile_frames = tile_px = tile_us = tile_us_max = 0;
+  }
 }
 
 // Tap feedback: the pressed button or the ≡ corner is inverted for PRESS_MS, drawn on the finger-down
 // so the touch feels immediate; loop() redraws (or the tap's own redraw does) to put it back.
 uint32_t press_until = 0;  // 0 = nothing inverted
 void pressFeedback(int x, int y) {
+  if (tiledHome()) {  // the pane or button under the finger lights up until it lifts
+    tui.press(x, y, tileModel(millis()));
+    return tiledDraw();
+  }
   const int col = x * GRID_COLS / pages::GRID_PX_W, row = y / pages::CELL_PX_H;
   const bool tiles = page == pages::Page::SETTINGS || page == pages::Page::AGENTS || page == pages::Page::KEYS ||
                      page == pages::Page::MODELS || page == pages::Page::ASK;
@@ -808,13 +959,33 @@ void pollTouch(uint32_t now) {
     last_y = p.y;
   } else if (p.fresh && pressed) {  // released
     pressed = false;
-    if (!swallow && pages::isHomeHold(page, now - press_ms, abs(last_x - press_x) + abs(last_y - press_y), HOLD_MS,
-                                      SLEEP_HOLD_MS, TAP_MAX_MOVE)) {
+    const bool tiled_home = tiledHome();
+    if (tiled_home) tui.release();
+    const int moved = abs(last_x - press_x) + abs(last_y - press_y);
+    if (!swallow && tiled_home && now - press_ms >= HOLD_MS && now - press_ms < SLEEP_HOLD_MS && moved < TAP_MAX_MOVE) {
+      tui.toggleLauncher(tileModel(now));  // hold 0.7-2.2 s, lift: the launcher (the tiled home)
+      redraw();
+    } else if (!swallow && pages::isHomeHold(page, now - press_ms, moved, HOLD_MS, SLEEP_HOLD_MS, TAP_MAX_MOVE)) {
       gotoPage(pages::Page::OVERVIEW);  // hold 0.7-2.2 s, lift: home from any page
     } else if (!swallow && !hold_fired) {
-      const touch::Gesture gesture = touch::classify(last_x - press_x, last_y - press_y, now - press_ms);
+      const int dx = last_x - press_x, dy = last_y - press_y;
+      const touch::Gesture gesture = touch::classify(dx, dy, now - press_ms);
       if (gesture == touch::Gesture::TAP) onTap(press_x, press_y, press_ms);
       else if (gesture != touch::Gesture::NONE) onSwipe(gesture == touch::Gesture::SWIPE_LEFT ? +1 : -1, press_ms);
+      else if (tiled_home && abs(dy) >= touch::SWIPE_MIN_PX && 2 * abs(dy) >= 3 * abs(dx) &&
+               now - press_ms <= touch::SWIPE_MAX_MS) {  // vertical swipe: up opens the launcher, down closes
+        if (dy < 0) tui.swipeUp(tileModel(now));
+        else tui.swipeDown(tileModel(now));
+        redraw();
+      } else if (tiled_home) {
+        redraw();  // nothing happened: drop the press highlight
+      }
+    } else if (tiled_home) {
+      redraw();
+    }
+    if (sleep_after_tap) {
+      sleep_after_tap = false;
+      sleepScreen();
     }
   }
   if (pressed && !hold_fired && now - press_ms >= HOLD_MS) hold_fired = true;  // a hold isn't a tap
@@ -870,6 +1041,7 @@ void setup() {
   saved_poll_ms = constrain(raw_poll, kPollMsMin, kPollMsMax);
   saved_bright_pct = constrain(raw_bright, kBrightnessMin, kBrightnessMax);
   brightness_pct = saved_bright_pct;
+  saved_tiled = tiled = prefs.getUChar("ui", 0) == 1;
   saved_server = prefs.getUChar("server", 0);
   server = saved_server % kServerCount;
   saved_page = prefs.getUChar("page", 0);
@@ -972,13 +1144,16 @@ void loop() {
   // The TG heartbeat on Overview ticks on its own beat (only while the server is generating or
   // prefilling, and only then does it cost a redraw); the frame is set before every draw.
   const uint8_t beat = (now / ANIM_MS) % 6;
-  const bool beating = page == pages::Page::OVERVIEW &&
+  const bool beating = page == pages::Page::OVERVIEW && !tiled &&
                        (view.activity == Activity::GENERATING || view.activity == Activity::PREFILLING);
   const bool beat_step = beating && beat != widgets::animFrame();
   widgets::setAnimFrame(beat);
+  // The tiled interface asks for frames while something moves (token flow, a glide, a pulse).
+  const uint32_t due = tiledHome() ? tui.frameDue(tileModel(now)) : 0;
+  const bool tile_step = due && now - tile_frame_ms >= due;
   if (page == pages::Page::SETTINGS) {
     // static screen: only redraws on touch
-  } else if (gen != seen_gen || now - last_tick >= 1000 || step || beat_step) {
+  } else if (gen != seen_gen || now - last_tick >= 1000 || step || beat_step || tile_step) {
     seen_gen = gen;
     last_tick = now;
     redraw();

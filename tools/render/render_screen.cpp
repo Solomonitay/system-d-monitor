@@ -147,7 +147,8 @@ int main(int argc, char** argv) {
     int lp = pages::themePageOf(t);
     char ver[32] = "";
     if (const char* e = getenv("SETTINGS")) sscanf(e, "%u,%u,%d,%31[^\n]", &poll, &bright, &lp, ver);
-    const pages::Settings st{poll, (uint8_t)bright, t, lp, ver[0] ? ver : nullptr};
+    // UI="classic" / "tiled": the Interface row (Settings::ui); unset: the screen without it.
+    const pages::Settings st{poll, (uint8_t)bright, t, lp, ver[0] ? ver : nullptr, getenv("UI")};
     pages::settings(g, st);
     // PRESS="x,y": the finger-down flash of a tap at that pixel (as main.cpp pressFeedback does).
     int px, py;
