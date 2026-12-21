@@ -69,5 +69,8 @@ void footer(Grid& g, const View& v, uint8_t box, Page here);
 // Pages in the cycle (nav.h pageBit); default: overview, graphs, health. Health counts only
 // while the view has it enabled. main.cpp sets this from config + what the board can reach.
 void setCycleMask(uint8_t mask);
+// Recolours `width` cells of `row` from `col` as the badge of a state role
+// (theme::badgeFg / badgeBg), keeping their text.
+void stateBadge(Grid& g, int col, int row, int width, uint8_t state_role);
 
 }  // namespace pages

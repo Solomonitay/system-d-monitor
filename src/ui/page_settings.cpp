@@ -111,7 +111,7 @@ void settings(Grid& g, const Settings& s) {
   stepper(g, BRIGHT_ROW, "Brightness", value, s.brightness_pct > BRIGHTNESS_OPTIONS_PCT[0],
           s.brightness_pct < BRIGHTNESS_OPTIONS_PCT[BRIGHTNESS_OPTION_COUNT - 1]);
   // Live preview of the current theme's roles. The three state words use
-  // the fixed state colours (green, orange, red), as in the header.
+  // the fixed state colours (green, orange, red) and badges, as in the header.
   boxRow(g, PREVIEW_ROW, box);
   {
     // "TG 101.3 · PP 3,354 · KV ██░ · OK STALE DOWN" (exactly 44 columns)
@@ -121,7 +121,11 @@ void settings(Grid& g, const Settings& s) {
     w.put("KV ", theme::LABEL);
     bar(g, w.col(), PREVIEW_ROW, 3, 50, theme::GOOD);
     w.to(w.col() + 3).put(SEP, theme::DIM).put("OK", theme::STATE_OK, ATTR_BOLD).put(" ", theme::BG);
-    w.put("STALE", theme::STATE_WAIT, ATTR_BOLD).put(" ", theme::BG).put("DOWN", theme::STATE_BAD, ATTR_BOLD);
+    w.put("STALE", theme::STATE_WAIT, ATTR_BOLD).put(" ", theme::BG).put("DOWN", theme::STATE_BAD, ATTR_BOLD);    // … each as its badge, as in the header (plain text in the btop themes).
+    const int ok = w.col() - 13;  // "OK STALE DOWN"
+    stateBadge(g, ok, PREVIEW_ROW, 2, theme::STATE_OK);
+    stateBadge(g, ok + 3, PREVIEW_ROW, 5, theme::STATE_WAIT);
+    stateBadge(g, ok + 9, PREVIEW_ROW, 4, theme::STATE_BAD);
   }
   boxBottom(g, PREVIEW_ROW + 1, box);
 

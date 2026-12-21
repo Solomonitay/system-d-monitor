@@ -97,7 +97,7 @@ void tile(Grid& g, int col, int row, const Agent& a, int frame) {
           a.state == 'D' ? ATTR_NONE : ATTR_BOLD);
   char label[24];
   agentTileLabel(a.state, a.age_s, label, sizeof label);
-  centred(g, col, row + 3, label, theme::BG, ATTR_BOLD);
+  centred(g, col, row + 3, label, theme::inkOn(role), ATTR_BOLD);
   g.shade(col + 1, row + 3, TILE_W - 2, role);
 }
 
@@ -193,9 +193,9 @@ void button(Grid& g, const Btn& b) {
   snprintf(s, sizeof s, "%.*s", fitLen(b), b.label);
   const int len = (int)strlen(s);
   if (b.big) {
-    g.big(b.col + (b.w - 2 * len) / 2, b.row + (b.h - 2) / 2, s, theme::BG);
+    g.big(b.col + (b.w - 2 * len) / 2, b.row + (b.h - 2) / 2, s, theme::inkOn(b.bg));
   } else {
-    g.text(b.col + (b.w - len) / 2, b.row + b.h / 2, s, theme::BG, ATTR_BOLD, b.col + b.w);
+    g.text(b.col + (b.w - len) / 2, b.row + b.h / 2, s, theme::inkOn(b.bg), ATTR_BOLD, b.col + b.w);
   }
   for (int r = 0; r < b.h; r++) g.shade(b.col, b.row + r, b.w, b.bg);
 }
@@ -252,7 +252,7 @@ void detail(Grid& g, const AgentsView& v, const Agent& a) {
   // Header: draw state pill and age first so long names/types clip cleanly before them.
   char pill[14], age[8];
   snprintf(pill, sizeof pill, " %s ", stateLabel(a.state));
-  const int at = g.textRight(GRID_COLS - 1, 0, pill, theme::BG, ATTR_BOLD);
+  const int at = g.textRight(GRID_COLS - 1, 0, pill, theme::inkOn(stateRole(a.state)), ATTR_BOLD);
   g.shade(at, 0, (int)strlen(pill), stateRole(a.state));
   agentAge(a.age_s, age, sizeof age);
   const int age_at = g.textRight(at - 1, 0, age, theme::DIM);

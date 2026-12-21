@@ -162,9 +162,10 @@ void pages::keys(Grid& g, const KeysView& v, const char* clock) {
     for (int i = 0; i < v.n; i++) {
       const int col = FIRST_COL + i % PER_ROW * (BTN_W + GAP_X), row = FIRST_ROW + i / PER_ROW * (BTN_H + GAP_Y);
       const int len = (int)strlen(v.label[i]);  // at most 10: fits in 14 columns when not big
-      if (big) g.big(col + (BTN_W - 2 * len) / 2, row, v.label[i], theme::BG);
-      else g.text(col + (BTN_W - len) / 2, row + BTN_H / 2, v.label[i], theme::BG, ATTR_BOLD, col + BTN_W);
-      for (int r = 0; r < BTN_H; r++) g.shade(col, row + r, BTN_W, v.confirm[i] ? theme::STATE_WAIT : theme::VALUE);
+      const uint8_t fill = v.confirm[i] ? theme::STATE_WAIT : theme::VALUE;
+      if (big) g.big(col + (BTN_W - 2 * len) / 2, row, v.label[i], theme::inkOn(fill));
+      else g.text(col + (BTN_W - len) / 2, row + BTN_H / 2, v.label[i], theme::inkOn(fill), ATTR_BOLD, col + BTN_W);
+      for (int r = 0; r < BTN_H; r++) g.shade(col, row + r, BTN_W, fill);
     }
   }
   g.text(1, STATUS_ROW, v.status, v.prompt ? theme::VALUE : theme::DIM, ATTR_NONE, GRID_COLS - 1);

@@ -26,6 +26,7 @@
 #include "ui/models.h"
 #include "ui/nav.h"
 #include "ui/ota_ui.h"
+#include "gfx/themes_original.h"  // ORIGINAL_COUNT
 #include "ui/pages.h"
 #include "ui/swap.h"
 #include "ui/widgets.h"
@@ -277,11 +278,78 @@ static void test_state_colours_in_every_theme() {
           line.find(w.state == ServerState::DOWN ? "SERVER DOWN" : "REQUEST STUCK") != std::string::npos,
           line.c_str());
     } else {
-      TEST_ASSERT_EQUAL_UINT8(w.role, g.at(GRID_COLS - 3, 1).fg);  // last letter of the state, row 2
+      // Last letter of the state, row 2: drawn in the state's badge roles.
+      TEST_ASSERT_EQUAL_UINT8(theme::badgeFg(w.role), g.at(GRID_COLS - 3, 1).fg);
+      TEST_ASSERT_EQUAL_UINT8(theme::badgeBg(w.role), g.at(GRID_COLS - 3, 1).bg);
     }
-    for (int i = 0; i < theme::count(); i++)
-      TEST_ASSERT_EQUAL_HEX16_MESSAGE(w.rgb, theme::get(i).rgb565[w.role], theme::get(i).name);
+    for (int i = 0; i < theme::count(); i++) {
+      const theme::Theme& t = theme::get(i);
+      TEST_ASSERT_EQUAL_HEX16_MESSAGE(w.rgb, t.rgb565[w.role], t.name);
+      // The fixed colour is what shows: as the text, or as a badge's fill.
+      const bool text = t.rgb565[theme::badgeFg(w.role)] == w.rgb && t.rgb565[theme::badgeBg(w.role)] == t.rgb565[theme::BG];
+      const bool badge = t.rgb565[theme::badgeBg(w.role)] == w.rgb;
+      TEST_ASSERT_TRUE_MESSAGE(text || badge, t.name);
+    }
   }
+}
+
+// State emphasis (SPEC.md §6): the btop themes keep the header exactly as
+// before (frame = BORDER, state word = state colour on BG); the original
+// themes light the header frame and badge a waiting / failing state.
+static void test_state_emphasis() {
+  for (int i = 0; i < theme::count(); i++) {
+    const theme::Theme& t = theme::get(i);
+    const uint16_t* c = t.rgb565;
+    const bool original = i >= 1 && i <= theme::ORIGINAL_COUNT;
+    if (!original) {
+      TEST_ASSERT_EQUAL_HEX16_MESSAGE(c[theme::BORDER], c[theme::FRAME_BUSY], t.name);
+      TEST_ASSERT_EQUAL_HEX16_MESSAGE(c[theme::BORDER], c[theme::FRAME_WAIT], t.name);
+      TEST_ASSERT_EQUAL_HEX16_MESSAGE(c[theme::BORDER], c[theme::FRAME_BAD], t.name);
+      for (uint8_t s : {theme::STATE_OK, theme::STATE_WAIT, theme::STATE_BAD}) {
+        TEST_ASSERT_EQUAL_HEX16_MESSAGE(c[s], c[theme::badgeFg(s)], t.name);
+        TEST_ASSERT_EQUAL_HEX16_MESSAGE(c[theme::BG], c[theme::badgeBg(s)], t.name);
+      }
+      TEST_ASSERT_EQUAL_HEX16_MESSAGE(c[theme::WARN], c[theme::ALERT_WARN_FG], t.name);  // alert band as before
+      TEST_ASSERT_EQUAL_HEX16_MESSAGE(c[theme::BG], c[theme::ALERT_WARN_BG], t.name);
+      TEST_ASSERT_EQUAL_HEX16_MESSAGE(c[theme::BAD], c[theme::ALERT_CRIT_FG], t.name);
+      TEST_ASSERT_EQUAL_HEX16_MESSAGE(c[theme::BG], c[theme::ALERT_CRIT_BG], t.name);
+    } else {
+      TEST_ASSERT_EQUAL_HEX16_MESSAGE(theme::STATE_ORANGE, c[theme::ALERT_WARN_BG], t.name);
+      TEST_ASSERT_EQUAL_HEX16_MESSAGE(theme::STATE_RED, c[theme::ALERT_CRIT_BG], t.name);
+      TEST_ASSERT_EQUAL_HEX16_MESSAGE(theme::STATE_ORANGE, c[theme::BADGE_WAIT_BG], t.name);
+      TEST_ASSERT_EQUAL_HEX16_MESSAGE(theme::STATE_RED, c[theme::BADGE_BAD_BG], t.name);
+    }
+  }
+  // Header frame follows the state.
+  const struct { ServerState state; uint8_t frame; } want[] = {
+      {ServerState::IDLE, theme::BORDER},         {ServerState::BUSY, theme::FRAME_BUSY},
+      {ServerState::WARMING, theme::BORDER},      {ServerState::STALE, theme::FRAME_WAIT},
+      {ServerState::CONNECTING, theme::FRAME_WAIT}, {ServerState::DOWN, theme::FRAME_BAD},
+      {ServerState::STUCK, theme::FRAME_WAIT},
+  };
+  for (const auto& w : want) {
+    View v = demoView();
+    v.state = w.state;
+    Grid g;
+    pages::overview(g, v);
+    TEST_ASSERT_EQUAL_UINT8(w.frame, g.at(0, 0).fg);  // ╭
+    TEST_ASSERT_EQUAL_UINT8(w.frame, g.at(GRID_COLS - 1, 1).fg);  // │
+    TEST_ASSERT_EQUAL_UINT8(w.frame, g.at(0, 3).fg);  // ╰
+    TEST_ASSERT_EQUAL_UINT8(theme::BOX2, g.at(0, 4).fg);  // the next box keeps its colour
+  }
+  // The alert band: alert roles over the whole content row, frame by level.
+  View v = demoView();
+  v.state = ServerState::STUCK;
+  v.stuck_s = 74.0f;
+  Grid g;
+  pages::overview(g, v);
+  TEST_ASSERT_EQUAL_UINT8(theme::ALERT_WARN_BG, g.at(1, 1).bg);
+  TEST_ASSERT_EQUAL_UINT8(theme::ALERT_WARN_BG, g.at(GRID_COLS - 2, 1).bg);
+  TEST_ASSERT_EQUAL_UINT8(theme::FRAME_WAIT, g.at(GRID_COLS - 1, 1).fg);
+  v.state = ServerState::DOWN;
+  pages::overview(g, v);
+  TEST_ASSERT_EQUAL_UINT8(theme::ALERT_CRIT_BG, g.at(1, 1).bg);
+  TEST_ASSERT_EQUAL_UINT8(theme::FRAME_BAD, g.at(0, 0).fg);
 }
 
 // Wi-Fi bars: lit bars green at 3–4, orange at 2, red at 1 (user request,
@@ -316,14 +384,20 @@ static void test_settings_preview_state_colours() {
     if (g.at(c, row).ch == 'D' && g.at(c + 1, row).ch == 'O') down = c;
   }
   TEST_ASSERT_TRUE(ok >= 0 && stale == ok + 3 && down == stale + 6);  // "OK STALE DOWN"
-  TEST_ASSERT_EQUAL_UINT8(theme::STATE_OK, g.at(ok, row).fg);
-  TEST_ASSERT_EQUAL_UINT8(theme::STATE_WAIT, g.at(stale, row).fg);
-  TEST_ASSERT_EQUAL_UINT8(theme::STATE_BAD, g.at(down, row).fg);
+  TEST_ASSERT_EQUAL_UINT8(theme::BADGE_OK_FG, g.at(ok, row).fg);
+  TEST_ASSERT_EQUAL_UINT8(theme::BADGE_WAIT_FG, g.at(stale, row).fg);
+  TEST_ASSERT_EQUAL_UINT8(theme::BADGE_BAD_FG, g.at(down, row).fg);
+  TEST_ASSERT_EQUAL_UINT8(theme::BADGE_BAD_BG, g.at(down + 3, row).bg);
+  TEST_ASSERT_EQUAL_UINT8(theme::BG, g.at(down + 4, row).bg);  // the badge ends with the word
 }
 
 static void test_themes_and_hits() {
-  TEST_ASSERT_EQUAL_INT(42, theme::count());  // btop Default + 41 bundled
+  TEST_ASSERT_EQUAL_INT(42 + theme::ORIGINAL_COUNT, theme::count());  // btop Default + 41 bundled + originals
   TEST_ASSERT_EQUAL_STRING("SYSTEM-D", theme::get(0).name);  // btop's Default, renamed
+  TEST_ASSERT_EQUAL_STRING("dark-cockpit", theme::get(1).name);  // originals follow the default
+  TEST_ASSERT_EQUAL_STRING("adapta", theme::get(1 + theme::ORIGINAL_COUNT).name);  // then btop's
+  for (int i = 0; i < theme::count(); i++)  // names are unique, so the saved name finds the theme
+    TEST_ASSERT_EQUAL_INT_MESSAGE(i, theme::find(theme::get(i).name), theme::get(i).name);
   TEST_ASSERT_TRUE(theme::find("tokyo-night") > 0);
   // Unknown names (first boot, the removed EngineMetrics theme, the old
   // "Default" name) → SYSTEM-D.
@@ -352,7 +426,9 @@ static void test_themes_and_hits() {
   TEST_ASSERT_EQUAL_INT(12 + 2, pages::settingsHit(300, 8 * 24, s).theme);  // right column, 3rd row
   s.list_page = 1;
   TEST_ASSERT_EQUAL_INT(24, pages::settingsHit(30, 6 * 24, s).theme);
-  TEST_ASSERT_EQUAL(H::NONE, pages::settingsHit(300, 17 * 24, s).kind);   // past the last theme
+  // Bottom-right slot of page 2: the last theme if the list fills it, else nothing.
+  if (theme::count() >= 48) TEST_ASSERT_EQUAL_INT(47, pages::settingsHit(300, 17 * 24, s).theme);
+  else TEST_ASSERT_EQUAL(H::NONE, pages::settingsHit(300, 17 * 24, s).kind);  // past the last theme
   TEST_ASSERT_EQUAL(H::PAGE_PREV, pages::settingsHit(20, 18 * 24 + 3, s).kind);
   TEST_ASSERT_EQUAL(H::DONE, pages::settingsHit(240, 18 * 24 + 3, s).kind);
   TEST_ASSERT_EQUAL(H::PAGE_NEXT, pages::settingsHit(470, 18 * 24 + 3, s).kind);
@@ -653,7 +729,7 @@ void test_agents_age_bulk_confirm() {
     TEST_ASSERT_EQUAL(theme::BG, stripColour(g, 47, row));
   }
   for (int col : {3, 15, 26, 38}) {  // first letter of each label: dark, bold
-    TEST_ASSERT_EQUAL(theme::BG, g.at(col, 17).fg);
+    TEST_ASSERT_EQUAL(theme::inkOn(g.at(col, 17).bg), g.at(col, 17).fg);  // BG, or FILL_INK on a state colour
     TEST_ASSERT_TRUE(g.at(col, 17).attr & ATTR_BOLD);
   }
   AgentsHit h = agentsHit(300, 16 * 24 + 5, v);
@@ -2760,7 +2836,7 @@ static void test_models_page() {
   TEST_ASSERT_EQUAL(theme::BG, g.at(5, 4).bg);           // clean dark card background
   TEST_ASSERT_EQUAL(theme::STATE_OK, g.at(1, 4).fg);     // green serving dot
   TEST_ASSERT_EQUAL(theme::STATE_OK, g.at(45, 4).bg);    // green serving pill
-  TEST_ASSERT_EQUAL(theme::BG, g.at(45, 4).fg);
+  TEST_ASSERT_EQUAL(theme::FILL_INK, g.at(45, 4).fg);  // = BG except in the original themes
   TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 7).c_str(), "Qwen3.8-27B"));
   TEST_ASSERT_NOT_NULL(strstr(dumpRow(g, 8).c_str(), "chat - stops Qwen4-35B-A3B"));
   TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(1, 7).fg);   // orange force-load arrow
@@ -2777,7 +2853,7 @@ static void test_models_page() {
   pages::models(g, v, "3:04 PM");
   TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(1, 7).bg);
   TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(46, 8).bg);
-  TEST_ASSERT_EQUAL(theme::BG, g.at(3, 7).fg);
+  TEST_ASSERT_EQUAL(theme::FILL_INK, g.at(3, 7).fg);  // ink on the orange armed row
   TEST_ASSERT_EQUAL(theme::STATE_WAIT, g.at(1, 17).fg);
   TEST_ASSERT_TRUE(g.at(1, 17).attr & ATTR_BOLD);
   // Plain confirmation prompt: TITLE bold.
@@ -3124,7 +3200,7 @@ static void test_alert_band() {
   std::getline(in, line);  // row 1: the status row
   const int start = 2 + (widgets::CONTENT_END - 2 - utf8Columns("SERVER DOWN")) / 2;  // centred
   for (int i = 0; i < utf8Columns("SERVER DOWN"); i++) {
-    TEST_ASSERT_EQUAL_UINT8_MESSAGE(theme::BAD, g.at(start + i, 1).fg, line.c_str());
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(theme::ALERT_CRIT_FG, g.at(start + i, 1).fg, line.c_str());
     TEST_ASSERT_EQUAL_UINT8_MESSAGE(ATTR_BOLD, g.at(start + i, 1).attr, line.c_str());
   }
   // The rest of the row stays blank.
@@ -3202,7 +3278,7 @@ static void test_alert_stuck_and_hot_rules() {
   const int start = widgets::CONTENT_COL +
                     (widgets::CONTENT_END - widgets::CONTENT_COL - utf8Columns("REQUEST STUCK")) / 2;
   for (int i = 0; i < utf8Columns("REQUEST STUCK"); i++)
-    TEST_ASSERT_EQUAL_UINT8_MESSAGE(theme::WARN, g.at(start + i, 1).fg, "REQUEST STUCK");
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(theme::ALERT_WARN_FG, g.at(start + i, 1).fg, "REQUEST STUCK");
 }
 
 // The stuck alert names the actionable number (fmt::durWhole), the temperature
@@ -3317,7 +3393,7 @@ static void test_alert_warn_colour() {
   const int width = utf8Columns(warn.text);
   const int start = widgets::CONTENT_COL + (widgets::CONTENT_END - widgets::CONTENT_COL - width) / 2;
   for (int i = 0; i < width; i++) {
-    TEST_ASSERT_EQUAL_UINT8_MESSAGE(theme::WARN, g.at(start + i, 1).fg, warn.text);
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(theme::ALERT_WARN_FG, g.at(start + i, 1).fg, warn.text);
     TEST_ASSERT_EQUAL_UINT8_MESSAGE(ATTR_BOLD, g.at(start + i, 1).attr, warn.text);
   }
   // The rest of the row stays blank, and the level mapping is right: a CRIT
@@ -3327,7 +3403,7 @@ static void test_alert_warn_colour() {
   Grid g2;
   pages::chrome(g2, demoView(), &crit);
   const int start2 = widgets::CONTENT_COL + (widgets::CONTENT_END - widgets::CONTENT_COL - width) / 2;
-  TEST_ASSERT_EQUAL_UINT8_MESSAGE(theme::BAD, g2.at(start2, 1).fg, crit.text);
+  TEST_ASSERT_EQUAL_UINT8_MESSAGE(theme::ALERT_CRIT_FG, g2.at(start2, 1).fg, crit.text);
 }
 
 // Gesture classification thresholds (touch_gt911.h): taps are short still
@@ -3568,6 +3644,7 @@ int main() {
   RUN_TEST(test_themes_and_hits);
   RUN_TEST(test_brand_is_red_in_every_theme);
   RUN_TEST(test_state_colours_in_every_theme);
+  RUN_TEST(test_state_emphasis);
   RUN_TEST(test_settings_preview_state_colours);
   RUN_TEST(test_wifi_bar_colours);
   RUN_TEST(test_agents_grid);

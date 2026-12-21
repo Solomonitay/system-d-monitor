@@ -20,23 +20,24 @@ namespace {
 
 struct StateLabel {
   const char* text;
-  uint8_t role;
+  uint8_t role;   // STATE_OK / STATE_WAIT / STATE_BAD
+  uint8_t frame;  // header box role (SPEC.md §6, state emphasis)
 };
 
 StateLabel stateLabel(ServerState s) {
   switch (s) {
     // Fixed colours in every theme (user request, 2026-11-08): OK green,
     // in progress / waiting orange, no data getting through red.
-    case ServerState::IDLE: return {"OK IDLE", theme::STATE_OK};
-    case ServerState::BUSY: return {"OK BUSY", theme::STATE_OK};
-    case ServerState::WARMING: return {"OK WARM", theme::STATE_OK};
-    case ServerState::STUCK: return {"STUCK", theme::STATE_WAIT};
-    case ServerState::RESTART: return {"OK RESTART", theme::STATE_WAIT};  // in progress
-    case ServerState::STALE: return {"STALE", theme::STATE_WAIT};
-    case ServerState::DOWN: return {"DOWN", theme::STATE_BAD};
-    case ServerState::NO_WIFI: return {"NO WIFI", theme::STATE_BAD};
-    case ServerState::CONNECTING: return {"CONNECTING", theme::STATE_WAIT};
-    default: return {"UNKNOWN", theme::STATE_BAD};
+    case ServerState::IDLE: return {"OK IDLE", theme::STATE_OK, theme::BORDER};
+    case ServerState::BUSY: return {"OK BUSY", theme::STATE_OK, theme::FRAME_BUSY};
+    case ServerState::WARMING: return {"OK WARM", theme::STATE_OK, theme::BORDER};
+    case ServerState::STUCK: return {"STUCK", theme::STATE_WAIT, theme::FRAME_WAIT};
+    case ServerState::RESTART: return {"OK RESTART", theme::STATE_WAIT, theme::FRAME_WAIT};  // in progress
+    case ServerState::STALE: return {"STALE", theme::STATE_WAIT, theme::FRAME_WAIT};
+    case ServerState::DOWN: return {"DOWN", theme::STATE_BAD, theme::FRAME_BAD};
+    case ServerState::NO_WIFI: return {"NO WIFI", theme::STATE_BAD, theme::FRAME_BAD};
+    case ServerState::CONNECTING: return {"CONNECTING", theme::STATE_WAIT, theme::FRAME_WAIT};
+    default: return {"UNKNOWN", theme::STATE_BAD, theme::FRAME_BAD};
   }
 }
 
@@ -57,6 +58,12 @@ void truncate(char* dst, size_t n, const char* src, int cols) {
 
 }  // namespace
 
+void stateBadge(Grid& g, int col, int row, int width, uint8_t state_role) {
+  const uint8_t fg = theme::badgeFg(state_role), bg = theme::badgeBg(state_role);
+  for (int c = col; c < col + width; c++) g.put(c, row, g.at(c, row).ch, fg, g.at(c, row).attr);
+  g.shade(col, row, width, bg);
+}
+
 // Rows 1–4, one btop box (SPEC.md §7):
 //   ╭─┐SYSTEM-D┌──────┐11-02-26 7:42:10 PM┌─┐⣀⣤⣶⣿┌─╮
 //   │ gpu-box · 192.168.1.50            OK IDLE │
@@ -65,7 +72,14 @@ void truncate(char* dst, size_t n, const char* src, int cols) {
 int chrome(Grid& g, const View& v, const alerts::Alert* alert) {
   // Wi-Fi strength as rising braille bars, like the braille graphs.
   static const uint32_t BARS[4] = {0x28C0, 0x28E4, 0x28F6, 0x28FF};  // ⣀⣤⣶⣿
-  const uint8_t box = theme::BORDER;
+  // The header box takes the state's frame role: BORDER in the btop themes,
+  // lit while busy / waiting / failing in the original ones. An active alert
+  // (a stuck request, a hot GPU) sets it by its level.
+  const StateLabel st = stateLabel(v.state);
+  const alerts::Alert drawn = alert ? *alert : alerts::top(v);
+  const uint8_t box = drawn.level >= alerts::CRIT ? (uint8_t)theme::FRAME_BAD
+                      : drawn.level == alerts::WARN ? (uint8_t)theme::FRAME_WAIT
+                                                    : st.frame;
   const char* bars = "\xE2\xA3\x80\xE2\xA3\xA4\xE2\xA3\xB6\xE2\xA3\xBF";
 
   // Top edge: "SYSTEM-D" and the date + time in two notches with the border
@@ -89,19 +103,24 @@ int chrome(Grid& g, const View& v, const alerts::Alert* alert) {
 
   // Server · IP, state right-aligned. An active alert (alerts::top()) takes
   // the whole row in the theme's warning or bad colour instead.
-  StateLabel st = stateLabel(v.state);
   boxRow(g, 1, box);
-  const alerts::Alert drawn = alert ? *alert : alerts::top(v);
   if (drawn.level != alerts::NONE) {
-    // The alert text centred across the full width in the theme's warning
-    // (WARN) or bad (CRIT) colour; the rest of the row stays blank.
-    const uint8_t role = drawn.level >= alerts::CRIT ? theme::BAD : theme::WARN;
+    // The alert text centred across the full width in its alert roles: the
+    // theme's warning (WARN) or bad (CRIT) colour on BG in the btop themes,
+    // a filled band (dark ink on the state orange / red) in the original ones.
+    const bool crit = drawn.level >= alerts::CRIT;
+    const uint8_t role = crit ? theme::ALERT_CRIT_FG : theme::ALERT_WARN_FG;
     g.fill(CONTENT_COL, 1, CONTENT_END - CONTENT_COL, ' ', theme::BG);
     const int width = utf8Columns(drawn.text);
     const int start = CONTENT_COL + (CONTENT_END - CONTENT_COL - width) / 2;
     g.text(start, 1, drawn.text, role, ATTR_BOLD);
+    g.shade(CONTENT_COL - 1, 1, CONTENT_END - CONTENT_COL + 2, crit ? theme::ALERT_CRIT_BG : theme::ALERT_WARN_BG);
   } else {
     const int state_col = g.textRight(CONTENT_END, 1, st.text, st.role, ATTR_BOLD);
+    // The state word in its badge roles, one cell of padding each side (the
+    // margin cells, so the text doesn't move). In the btop themes that is the
+    // same plain coloured text on the background as before.
+    stateBadge(g, state_col - 1, 1, CONTENT_END + 1 - (state_col - 1), st.role);
     Writer(g, 1, CONTENT_COL, state_col - 1)
         .put(v.server[0] ? v.server : fmt::NO_DATA, v.server[0] ? theme::TITLE : theme::DIM, ATTR_BOLD)
         .put(" \xC2\xB7 ", theme::DIM)

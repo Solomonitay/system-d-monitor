@@ -7,8 +7,10 @@
 // maps it to RGB565 at blit time, so switching theme is a full repaint with
 // no re-layout. The themes are btop's Default + bundled themes
 // (https://github.com/aristocratos/btop, Apache-2.0; by aristocratos and the
-// theme authors), converted by tools/themes/import_btop.py. The default,
-// "SYSTEM-D", is btop's built-in Default palette. Arduino-free.
+// theme authors), converted by tools/themes/import_btop.py, plus a few
+// original SYSTEM-D themes (tools/themes/original_themes.py, themes_original.h)
+// listed right after the default. The default, "SYSTEM-D", is btop's
+// built-in Default palette. Arduino-free.
 namespace theme {
 
 enum Role : uint8_t {
@@ -31,6 +33,31 @@ enum Role : uint8_t {
   STATE_OK,    // OK IDLE / BUSY / WARM: green
   STATE_WAIT,  // OK RESTART, CONNECTING, STALE: orange
   STATE_BAD,   // DOWN, NO WIFI, UNKNOWN: red
+  // Server-state emphasis (2026-12-20). The header box takes FRAME_* while
+  // the server is busy / waiting / failing, and the state word is drawn in
+  // BADGE_*_FG on BADGE_*_BG. In the btop themes FRAME_* = BORDER,
+  // BADGE_*_FG = STATE_* and BADGE_*_BG = BG, so they look as before; an
+  // original theme can light the frame and turn the state word into a filled
+  // badge (state colour behind dark ink) so "stuck" reads at a glance.
+  FRAME_BUSY,  // header box while OK BUSY
+  FRAME_WAIT,  // … while OK RESTART / CONNECTING / STALE
+  FRAME_BAD,   // … while DOWN / NO WIFI / UNKNOWN
+  BADGE_OK_FG,
+  BADGE_OK_BG,
+  BADGE_WAIT_FG,
+  BADGE_WAIT_BG,
+  BADGE_BAD_FG,
+  BADGE_BAD_BG,
+  // The header's alert band (alerts.h): WARN / BG and BAD / BG in the btop
+  // themes; dark ink on the state orange / red in the original ones.
+  ALERT_WARN_FG,
+  ALERT_WARN_BG,
+  ALERT_CRIT_FG,
+  ALERT_CRIT_BG,
+  // Text on a pill, tile or button filled with a STATE_* colour (Agents,
+  // Models, Keys): BG in the btop themes, dark ink in the original ones (so
+  // a light theme doesn't put cream text on green). Use inkOn().
+  FILL_INK,
   ROLE_COUNT
 };
 
@@ -42,6 +69,20 @@ struct Theme {
 // btop's built-in Default palette, renamed; used on first boot and for an
 // unknown saved name.
 constexpr const char* DEFAULT_NAME = "SYSTEM-D";
+
+// Badge roles for a state role (STATE_OK / STATE_WAIT / STATE_BAD).
+constexpr uint8_t badgeFg(uint8_t state) {
+  return state == STATE_OK ? BADGE_OK_FG : state == STATE_WAIT ? BADGE_WAIT_FG : BADGE_BAD_FG;
+}
+constexpr uint8_t badgeBg(uint8_t state) {
+  return state == STATE_OK ? BADGE_OK_BG : state == STATE_WAIT ? BADGE_WAIT_BG : BADGE_BAD_BG;
+}
+
+// The text role for a cell filled with `fill`: FILL_INK on the fixed state
+// colours, BG on anything else (VALUE, DIM, … are dark in a light theme).
+constexpr uint8_t inkOn(uint8_t fill) {
+  return fill == STATE_OK || fill == STATE_WAIT || fill == STATE_BAD ? (uint8_t)FILL_INK : (uint8_t)BG;
+}
 
 int count();
 const Theme& get(int index);           // wraps around

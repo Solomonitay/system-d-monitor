@@ -6,15 +6,20 @@
 #include <string.h>
 
 #include "themes_btop.h"
+#include "themes_original.h"
 
 namespace theme {
 
-int count() { return BTOP_COUNT; }
+// List order: SYSTEM-D (btop's Default), the original themes, then the
+// other btop themes.
+int count() { return BTOP_COUNT + ORIGINAL_COUNT; }
 
 const Theme& get(int index) {
   index %= count();
   if (index < 0) index += count();
-  return BTOP_THEMES[index];
+  if (index == 0) return BTOP_THEMES[0];
+  if (index <= ORIGINAL_COUNT) return ORIGINAL_THEMES[index - 1];
+  return BTOP_THEMES[index - ORIGINAL_COUNT];
 }
 
 int find(const char* name) {

@@ -28,8 +28,13 @@ are btop's. See [Credits](#credits).
   to install on the GPU box, no Prometheus, no cloud.
 - **vLLM and TensorFold**, detected automatically, **up to 4 servers**; tap
   left or right to switch between them.
-- **42 colour themes** from [btop](https://github.com/aristocratos/btop).
-  The default, **SYSTEM-D**, is btop's own Default palette.
+- **48 colour themes**: 42 from [btop](https://github.com/aristocratos/btop)
+  and 6 original ones made for this screen (`dark-cockpit`, `cyanotype`,
+  `bench-scope`, `drafting-film` for daylight, `night-watch` for a dark room,
+  `okabe-ito` for colour-blind viewers). The originals light the header box
+  while the model is busy, and turn `STUCK` / `STALE` / `DOWN` and the alert
+  band into filled badges, so a stuck model reads at a glance. The default, **SYSTEM-D**, is btop's own
+  Default palette.
 - **Honest numbers:** anything not exported, not received yet, or not
   measurable reads `no data`, never a made-up 0.
 
@@ -608,6 +613,8 @@ tools/render/social_preview.sh         # then refresh the screens in the social 
 tools/update_golden.py                 # after an intentional layout change: refresh the test goldens
 tools/font/mkfont.py                   # regenerate the font from third_party/terminus/
 tools/themes/import_btop.py            # regenerate the themes from third_party/btop/
+tools/themes/original_themes.py        # regenerate the original themes (checks WCAG contrast)
+tools/render/theme_preview.py          # HTML page of the original themes, busy and stuck
 tools/display-diag/run.sh panel upload # flash a panel + touch test screen
 ```
 
