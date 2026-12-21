@@ -173,10 +173,34 @@ static void test_empty_view_says_no_data() {
   TEST_ASSERT_TRUE(gp.find("nan") == std::string::npos);
 }
 
+// The theme menu titles each page by its section, and prev / next name the
+// section they lead into.
+static void test_settings_theme_sections() {
+  Grid g;
+  pages::Settings s{2000, 100, theme::find("cyanotype"), 0, nullptr};
+  pages::settings(g, s);
+  std::string d = g.dump();
+  printf("\n--- settings: Original section ---\n%s", d.c_str());
+  TEST_ASSERT_TRUE(d.find("Original themes") != std::string::npos);
+  TEST_ASSERT_TRUE(d.find("\xE2\x96\xB6" "cyanotype") != std::string::npos);
+  TEST_ASSERT_TRUE(d.find("nord") == std::string::npos);
+  TEST_ASSERT_TRUE(d.find("btop \xE2\x80\xBA") != std::string::npos);  // next › leads to btop
+  s.list_page = 1;
+  pages::settings(g, s);
+  d = g.dump();
+  TEST_ASSERT_TRUE(d.find("btop themes") != std::string::npos);
+  TEST_ASSERT_TRUE(d.find("\xE2\x80\xB9 Original") != std::string::npos);  // ‹ prev goes back to it
+  TEST_ASSERT_TRUE(d.find("dark-cockpit") == std::string::npos);
+  s.list_page = 2;
+  pages::settings(g, s);
+  d = g.dump();
+  TEST_ASSERT_TRUE(d.find("\xE2\x80\xB9 prev") != std::string::npos);  // within btop
+}
+
 static void test_settings_screen() {
   Grid g;
   const int nord = theme::find("nord");
-  pages::Settings s{2000, 80, nord, nord / pages::THEMES_PER_PAGE, "v9.9"};
+  pages::Settings s{2000, 80, nord, pages::themePageOf(nord), "v9.9"};
   pages::settings(g, s);
   std::string d = g.dump();
   printf("\n--- settings ---\n%s", d.c_str());
@@ -300,7 +324,7 @@ static void test_state_emphasis() {
   for (int i = 0; i < theme::count(); i++) {
     const theme::Theme& t = theme::get(i);
     const uint16_t* c = t.rgb565;
-    const bool original = i >= 1 && i <= theme::ORIGINAL_COUNT;
+    const bool original = !strcmp(theme::section(theme::sectionOf(i)).name, "Original");
     if (!original) {
       TEST_ASSERT_EQUAL_HEX16_MESSAGE(c[theme::BORDER], c[theme::FRAME_BUSY], t.name);
       TEST_ASSERT_EQUAL_HEX16_MESSAGE(c[theme::BORDER], c[theme::FRAME_WAIT], t.name);
@@ -394,8 +418,8 @@ static void test_settings_preview_state_colours() {
 static void test_themes_and_hits() {
   TEST_ASSERT_EQUAL_INT(42 + theme::ORIGINAL_COUNT, theme::count());  // btop Default + 41 bundled + originals
   TEST_ASSERT_EQUAL_STRING("SYSTEM-D", theme::get(0).name);  // btop's Default, renamed
-  TEST_ASSERT_EQUAL_STRING("dark-cockpit", theme::get(1).name);  // originals follow the default
-  TEST_ASSERT_EQUAL_STRING("adapta", theme::get(1 + theme::ORIGINAL_COUNT).name);  // then btop's
+  TEST_ASSERT_EQUAL_STRING("adapta", theme::get(1).name);  // btop's keep their indices
+  TEST_ASSERT_EQUAL_STRING("dark-cockpit", theme::get(42).name);  // the originals follow them
   for (int i = 0; i < theme::count(); i++)  // names are unique, so the saved name finds the theme
     TEST_ASSERT_EQUAL_INT_MESSAGE(i, theme::find(theme::get(i).name), theme::get(i).name);
   TEST_ASSERT_TRUE(theme::find("tokyo-night") > 0);
@@ -405,9 +429,29 @@ static void test_themes_and_hits() {
   TEST_ASSERT_EQUAL_INT(0, theme::find("EngineMetrics"));
   TEST_ASSERT_EQUAL_INT(0, theme::find("Default"));
   TEST_ASSERT_EQUAL_INT(0, theme::find("System-D"));  // before it was capitalized
-  TEST_ASSERT_EQUAL_INT(2, pages::themePages());
+  // The menu has two sections, each on its own pages: the fork's "Original"
+  // themes first (1 page), then SYSTEM-D + btop (2 pages).
+  TEST_ASSERT_EQUAL_INT(2, theme::sectionCount());
+  TEST_ASSERT_EQUAL_STRING("Original", theme::section(0).name);
+  TEST_ASSERT_EQUAL_INT(theme::ORIGINAL_COUNT, theme::section(0).count);
+  TEST_ASSERT_EQUAL_STRING("btop", theme::section(1).name);
+  TEST_ASSERT_EQUAL_INT(42, theme::section(1).count);
+  TEST_ASSERT_EQUAL_INT(3, pages::themePages());
+  TEST_ASSERT_EQUAL_INT(0, pages::themePageOf(theme::find("okabe-ito")));
+  TEST_ASSERT_EQUAL_INT(1, pages::themePageOf(0));                 // SYSTEM-D
+  TEST_ASSERT_EQUAL_INT(2, pages::themePageOf(theme::find("nord")));
+  int listed = 0;  // every theme is on exactly one page, in its own section
+  for (int p = 0; p < pages::themePages(); p++)
+    for (int slot = 0; slot < pages::THEMES_PER_PAGE; slot++) {
+      const int i = pages::themeAt(p, slot);
+      if (i < 0) continue;
+      listed++;
+      TEST_ASSERT_EQUAL_INT(p, pages::themePageOf(i));
+      TEST_ASSERT_EQUAL_INT(pages::themePageSection(p), theme::sectionOf(i));
+    }
+  TEST_ASSERT_EQUAL_INT(theme::count(), listed);
 
-  pages::Settings s{2000, 100, 0, 0};
+  pages::Settings s{2000, 100, 0, 1};  // first btop page
   using H = pages::SettingsHit;
   // The visible ‹ and › must fall in their own zones (this was wrong: both
   // sat in the left half, so tapping › lowered the rate).
@@ -424,11 +468,12 @@ static void test_themes_and_hits() {
   TEST_ASSERT_EQUAL(H::THEME, h.kind);
   TEST_ASSERT_EQUAL_INT(0, h.theme);
   TEST_ASSERT_EQUAL_INT(12 + 2, pages::settingsHit(300, 8 * 24, s).theme);  // right column, 3rd row
-  s.list_page = 1;
+  s.list_page = 0;  // the Original section: its themes, then nothing
+  TEST_ASSERT_EQUAL_STRING("dark-cockpit", theme::get(pages::settingsHit(30, 6 * 24, s).theme).name);
+  TEST_ASSERT_EQUAL(H::NONE, pages::settingsHit(30, (6 + theme::ORIGINAL_COUNT) * 24, s).kind);
+  s.list_page = 2;
   TEST_ASSERT_EQUAL_INT(24, pages::settingsHit(30, 6 * 24, s).theme);
-  // Bottom-right slot of page 2: the last theme if the list fills it, else nothing.
-  if (theme::count() >= 48) TEST_ASSERT_EQUAL_INT(47, pages::settingsHit(300, 17 * 24, s).theme);
-  else TEST_ASSERT_EQUAL(H::NONE, pages::settingsHit(300, 17 * 24, s).kind);  // past the last theme
+  TEST_ASSERT_EQUAL(H::NONE, pages::settingsHit(300, 17 * 24, s).kind);  // past the last btop theme
   TEST_ASSERT_EQUAL(H::PAGE_PREV, pages::settingsHit(20, 18 * 24 + 3, s).kind);
   TEST_ASSERT_EQUAL(H::DONE, pages::settingsHit(240, 18 * 24 + 3, s).kind);
   TEST_ASSERT_EQUAL(H::PAGE_NEXT, pages::settingsHit(470, 18 * 24 + 3, s).kind);
@@ -3645,6 +3690,7 @@ int main() {
   RUN_TEST(test_brand_is_red_in_every_theme);
   RUN_TEST(test_state_colours_in_every_theme);
   RUN_TEST(test_state_emphasis);
+  RUN_TEST(test_settings_theme_sections);
   RUN_TEST(test_settings_preview_state_colours);
   RUN_TEST(test_wifi_bar_colours);
   RUN_TEST(test_agents_grid);

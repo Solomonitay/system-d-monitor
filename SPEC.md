@@ -476,7 +476,9 @@ Tune the colours on the real panel, because RGB565 shifts them.
 
 #### Original themes (2026-12-20)
 
-Listed right after SYSTEM-D in Settings. Made for this screen's priorities:
+Listed in their own **Original themes** section of the Settings menu (§7.3),
+apart from SYSTEM-D and btop's; in index order they follow the btop themes.
+Made for this screen's priorities:
 (1) is the model busy or stuck, (2) which model and stream is doing what,
 (3) throughput. Defined in `tools/themes/original_themes.py`, which writes
 `src/gfx/themes_original.h` and refuses to if a check fails: every text
@@ -639,20 +641,20 @@ same corner or **done** goes back.
 │ Brightness  ‹        80%       ›             │
 │ TG 101.3 · PP 3,354 · KV ██░ · OK STALE DOWN │
 ╰──────────────────────────────────────────────╯
-╭─┐Themes┌───────────────────────────────┐2/2┌─╮
-│  gruvbox_dark_v2      ▶nord                  │
-│  gruvbox_light         onedark               │
-│  gruvbox_material_dark orange                │
-│  horizon               paper                 │
-│  HotPurpleTrafficLight phoenix-night         │
-│  kanagawa-dragon       solarized_dark        │
-│  kanagawa-lotus        solarized_light       │
-│  kanagawa-wave         tokyo-night           │
-│  kyli0x                tokyo-storm           │
-│  matcha-dark-sea       tomorrow-night        │
-│  monokai               twilight              │
-│  night-owl             whiteout              │
-│ ‹ prev             done               next › │
+╭─┐Original themes┌──────────────────────┐1/3┌─╮
+│  dark-cockpit                                │
+│ ▶cyanotype                                   │
+│  bench-scope                                 │
+│  drafting-film                               │
+│  night-watch                                 │
+│  okabe-ito                                   │
+│                                              │
+│                                              │
+│                                              │
+│                                              │
+│                                              │
+│                                              │
+│ ‹ prev             done               btop › │
 ╰─┘≡└─┘tap a theme to apply└───────────────────╯
 ```
 
@@ -661,7 +663,7 @@ same corner or **done** goes back.
 | 1–2 (top edge + Refresh, 48 px) | left / right half | refresh rate down / up: **1, 2, 3, 5, 10, 30 s** (default `POLL_MS`). `‹` is drawn in the left half (col 15) and `›` in the right half (col 34), matching the zones. Saved in NVS (`poll_ms`); the poller tasks pick it up on their next cycle |
 | 3–5 (Brightness + preview + bottom edge, 72 px) | left / right half | backlight down / up: **60 … 100 % in 5 % steps** (default `BRIGHTNESS_PCT`, 100), applied at once and saved in NVS (`bright_pct`). The percentage is perceived brightness (CIE L\*), so the PWM duty runs 72, 87, 104, 123, 145, 168, 195, 223, 255 of 255. The floor is 60 % because at 50 % (duty 47) the screen was barely visible on the panel (user, 2026-11-01). The 1 kHz PWM is fixed (§2.1 of the bring-up notes) |
 | 4 | — | live preview of the current theme's roles: `TG 101.3 · PP 3,354 · KV ██░ · OK STALE DOWN`. The state words use the fixed state colours (green, orange, red) and the theme's badges, as in the header; they used the theme's good/warn/bad before (user report, 2026-11-08) |
-| 7–18 | a name | apply that theme immediately (screen repaints in it), saved in NVS by **name** (`theme`) so adding themes never shifts the choice. Two columns × 12 rows = 24 per page; `▶` marks the current one |
+| 5–18 | a name | apply that theme immediately (screen repaints in it), saved in NVS by **name** (`theme`) so adding themes never shifts the choice. Two columns × 12 rows = 24 per page; `▶` marks the current one. The list is split into **sections** (`theme::section`, user request 2026-12-20), each starting on its own page and naming the box: **Original themes** (this fork's own, page 1) and **btop themes** (SYSTEM-D + btop's, pages 2–3). `‹ prev` / `next ›` read `‹ Original` / `btop ›` where they cross into the other section. Settings opens on the current theme's page (`pages::themePageOf`). A theme added to `tools/themes/original_themes.py` lands in Original with nothing else to change |
 | 19–20 (nav row + bottom edge, 48 px) | left / centre / right third | previous page / done / next page; the `≡` corner (row 20, x < 120) also closes Settings |
 
 ### 7.4 Boot

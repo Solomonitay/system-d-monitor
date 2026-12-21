@@ -9,7 +9,7 @@
 //   │ Brightness  ‹        100%          ›        │   tap left / right half
 //   │ TG 101.3 · PP 3,354 · KV ██░ · OK STALE DOWN │   live preview
 //   ╰─────────────────────────────────────────────╯
-//   ╭─┐Themes┌───────────────────────────┐1/2┌─╮
+//   ╭─┐Original themes┌────────────────────┐1/3┌─╮   one section per page run
 //   │ ▶SYSTEM-D             everforest-dark-medium │   12 rows × 2 columns
 //   │ …                                            │
 //   │ ‹ prev           done            next ›      │
@@ -95,7 +95,34 @@ uint8_t nightBrightness(uint8_t user_pct, int hour, bool touched, int start_h, i
   return hour < 0 || start_h == end_h || touched || !night || user_pct < cap_pct ? user_pct : cap_pct;
 }
 
-int themePages() { return (theme::count() + THEMES_PER_PAGE - 1) / THEMES_PER_PAGE; }
+namespace {
+int sectionPages(int s) { return (theme::section(s).count + THEMES_PER_PAGE - 1) / THEMES_PER_PAGE; }
+int firstPage(int s) {
+  int p = 0;
+  for (int i = 0; i < s; i++) p += sectionPages(i);
+  return p;
+}
+}  // namespace
+
+int themePages() { return firstPage(theme::sectionCount()); }
+
+int themePageSection(int list_page) {
+  for (int s = 0; s < theme::sectionCount(); s++)
+    if (list_page < firstPage(s + 1)) return s;
+  return theme::sectionCount() - 1;
+}
+
+int themePageOf(int theme_index) {
+  const int s = theme::sectionOf(theme_index);
+  return firstPage(s) + (theme_index - theme::section(s).first) / THEMES_PER_PAGE;
+}
+
+int themeAt(int list_page, int slot) {
+  const int s = themePageSection(list_page);
+  const theme::Section& sec = theme::section(s);
+  const int k = (list_page - firstPage(s)) * THEMES_PER_PAGE + slot;
+  return slot >= 0 && slot < THEMES_PER_PAGE && k < sec.count ? sec.first + k : -1;
+}
 
 void settings(Grid& g, const Settings& s) {
   g.clear();
@@ -129,22 +156,31 @@ void settings(Grid& g, const Settings& s) {
   }
   boxBottom(g, PREVIEW_ROW + 1, box);
 
-  char pages_label[24];
+  // One section per page run: "Original themes" (this fork's), then
+  // "btop themes" (SYSTEM-D + btop's). The box is titled by its section;
+  // prev / next name the section they cross into.
+  char title[32], pages_label[24];
+  const int sec = themePageSection(s.list_page);
+  snprintf(title, sizeof title, "%s themes", theme::section(sec).name);
   snprintf(pages_label, sizeof pages_label, "%d/%d", s.list_page + 1, themePages());
-  boxTop(g, LIST_TOP - 1, list_box, "Themes", pages_label);
-  const int first = s.list_page * THEMES_PER_PAGE;
+  boxTop(g, LIST_TOP - 1, list_box, title, pages_label);
   for (int r = 0; r < LIST_ROWS; r++) {
     boxRow(g, LIST_TOP + r, list_box);
     for (int c = 0; c < 2; c++) {
-      const int i = first + c * LIST_ROWS + r;
-      if (i < theme::count()) themeCell(g, LIST_TOP + r, CONTENT_COL + c * COL_W, i, i == s.theme);
+      const int i = themeAt(s.list_page, c * LIST_ROWS + r);
+      if (i >= 0) themeCell(g, LIST_TOP + r, CONTENT_COL + c * COL_W, i, i == s.theme);
     }
   }
   boxRow(g, NAV_ROW, list_box);
   const bool has_prev = s.list_page > 0, has_next = s.list_page + 1 < themePages();
-  g.text(CONTENT_COL, NAV_ROW, "\xE2\x80\xB9 prev", has_prev ? theme::TITLE : theme::DIM, ATTR_BOLD);
+  char prev[24] = "\xE2\x80\xB9 prev", next[24] = "next \xE2\x80\xBA";
+  if (has_prev && themePageSection(s.list_page - 1) != sec)
+    snprintf(prev, sizeof prev, "\xE2\x80\xB9 %s", theme::section(sec - 1).name);
+  if (has_next && themePageSection(s.list_page + 1) != sec)
+    snprintf(next, sizeof next, "%s \xE2\x80\xBA", theme::section(sec + 1).name);
+  g.text(CONTENT_COL, NAV_ROW, prev, has_prev ? theme::TITLE : theme::DIM, ATTR_BOLD);
   g.text(21, NAV_ROW, "done", theme::TITLE, ATTR_BOLD);
-  g.textRight(CONTENT_END, NAV_ROW, "next \xE2\x80\xBA", has_next ? theme::TITLE : theme::DIM, ATTR_BOLD);
+  g.textRight(CONTENT_END, NAV_ROW, next, has_next ? theme::TITLE : theme::DIM, ATTR_BOLD);
 
   int col = edgeStart(g, GRID_ROWS - 1, Edge::BOTTOM, list_box);
   col = notch(g, GRID_ROWS - 1, col, Edge::BOTTOM, list_box, "\xE2\x89\xA1", theme::TITLE, ATTR_BOLD);
@@ -161,8 +197,8 @@ SettingsHit settingsHit(int x, int y, const Settings& s) {
   if (row <= REFRESH_ROW) return {x < w / 2 ? SettingsHit::POLL_PREV : SettingsHit::POLL_NEXT, 0};
   if (row < LIST_TOP - 1) return {x < w / 2 ? SettingsHit::BRIGHT_PREV : SettingsHit::BRIGHT_NEXT, 0};
   if (row >= LIST_TOP && row < LIST_TOP + LIST_ROWS) {
-    const int i = s.list_page * THEMES_PER_PAGE + (x >= w / 2 ? LIST_ROWS : 0) + (row - LIST_TOP);
-    if (i < theme::count()) return {SettingsHit::THEME, i};
+    const int i = themeAt(s.list_page, (x >= w / 2 ? LIST_ROWS : 0) + (row - LIST_TOP));
+    if (i >= 0) return {SettingsHit::THEME, i};
     return {SettingsHit::NONE, 0};
   }
   // Nav: the nav row and the bottom edge below it (48 px), so a tap that

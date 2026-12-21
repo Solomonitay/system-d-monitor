@@ -144,7 +144,7 @@ int main(int argc, char** argv) {
   // SETTINGS="poll_ms,bright_pct,list_page,version" overrides the demo values (a "next" tap's result).
   if (!strcmp(argv[1], "settings")) {
     unsigned poll = 2000, bright = 100;
-    int lp = t / pages::THEMES_PER_PAGE;
+    int lp = pages::themePageOf(t);
     char ver[32] = "";
     if (const char* e = getenv("SETTINGS")) sscanf(e, "%u,%u,%d,%31[^\n]", &poll, &bright, &lp, ver);
     const pages::Settings st{poll, (uint8_t)bright, t, lp, ver[0] ? ver : nullptr};

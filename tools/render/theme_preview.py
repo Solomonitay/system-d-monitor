@@ -102,10 +102,18 @@ def main():
     subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-O2", "-I" + os.path.join(ROOT, "src"),
                     "-I" + os.path.join(ROOT, "include"), *srcs, "-o", exe], check=True)
 
-    def shot(name, scenario):
+    def shot(name, scenario, env=None):
         p = os.path.join(tmp, "s.ppm")
-        subprocess.run([exe, scenario, name, p], check=True)
+        subprocess.run([exe, scenario, name, p], check=True, env={**os.environ, **(env or {})})
         return read_ppm(p)[2]
+
+    # The Settings theme menu: one section per page run (SPEC.md §7.3).
+    menu = "".join(
+        f'<figure><img class="screen" src="{png(480, 480, shot(th, "settings", {"SETTINGS": f"2000,100,{lp},"}))}" alt="">'
+        f"<figcaption>{html.escape(cap)}</figcaption></figure>"
+        for th, lp, cap in (("dark-cockpit", 0, "Page 1/3: Original themes (this fork's), shown in dark-cockpit"),
+                            ("SYSTEM-D", 1, "Page 2/3: btop themes (SYSTEM-D + btop's), shown in SYSTEM-D"),
+                            ("drafting-film", 0, "Original themes, shown in drafting-film")))
 
     cards = []
     themes = [system_d()] + originals()
@@ -192,6 +200,11 @@ the model is busy or stuck, and turn a waiting or failing state (and the alert b
 into a filled badge, so it reads without colour.
 The default theme and every btop theme render byte-identical to before.</p>
 <table class="sum"><tr><td><b>Theme</b></td><td><b>Idea</b></td><td><b>BG · value · decode · prefill · busy frame</b></td><td><b>Lowest text contrast</b></td></tr>{summary}</table>
+<section class="card"><h2>Settings → theme menu</h2>
+<p class="idea">This fork's own themes have their own section, "Original themes", on its own page, apart from the
+upstream SYSTEM-D default and the btop themes. ‹ / › name the section they lead into. A theme added to
+tools/themes/original_themes.py lands in this section with nothing else to change.</p>
+<div class="shots">{menu}</div></section>
 {''.join(cards)}
 <section class="card"><h2>Considered and dropped</h2><ul>{rejected}</ul></section>
 </body></html>

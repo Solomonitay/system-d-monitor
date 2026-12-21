@@ -8,8 +8,8 @@
 // no re-layout. The themes are btop's Default + bundled themes
 // (https://github.com/aristocratos/btop, Apache-2.0; by aristocratos and the
 // theme authors), converted by tools/themes/import_btop.py, plus a few
-// original SYSTEM-D themes (tools/themes/original_themes.py, themes_original.h)
-// listed right after the default. The default, "SYSTEM-D", is btop's
+// original themes of this fork (tools/themes/original_themes.py,
+// themes_original.h), which Settings lists in their own "Original" section. The default, "SYSTEM-D", is btop's
 // built-in Default palette. Arduino-free.
 namespace theme {
 
@@ -85,6 +85,18 @@ constexpr uint8_t inkOn(uint8_t fill) {
 }
 
 int count();
+
+// Theme sections, as the Settings menu groups them (SPEC.md §7.3): this
+// fork's original themes, then SYSTEM-D + the btop themes. Each section is a
+// contiguous run of indices.
+struct Section {
+  const char* name;  // "Original", "btop"
+  int first;         // index of its first theme
+  int count;
+};
+int sectionCount();
+const Section& section(int s);  // in menu order
+int sectionOf(int index);
 const Theme& get(int index);           // wraps around
 int find(const char* name);            // index; DEFAULT_NAME's if unknown
 

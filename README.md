@@ -31,7 +31,8 @@ are btop's. See [Credits](#credits).
 - **48 colour themes**: 42 from [btop](https://github.com/aristocratos/btop)
   and 6 original ones made for this screen (`dark-cockpit`, `cyanotype`,
   `bench-scope`, `drafting-film` for daylight, `night-watch` for a dark room,
-  `okabe-ito` for colour-blind viewers). The originals light the header box
+  `okabe-ito` for colour-blind viewers), in their own "Original themes"
+  section of the Settings menu. The originals light the header box
   while the model is busy, and turn `STUCK` / `STALE` / `DOWN` and the alert
   band into filled badges, so a stuck model reads at a glance. The default, **SYSTEM-D**, is btop's own
   Default palette.
@@ -188,7 +189,7 @@ with Wi-Fi off) and shows `NO WIFI` with `no include/config.h`.
 |---|---|
 | tap the **left / right third** | previous / next server (the footer shows which, e.g. `1/2`) |
 | tap the **centre** | overview → graphs → health *(when configured)* → overview |
-| tap the **bottom-left corner** (`≡`) | **Settings**: refresh rate (1, 2, 3, 5, 10 or 30 s), screen brightness (60–100 %) and theme. Tap a theme to apply it; `done` returns |
+| tap the **bottom-left corner** (`≡`) | **Settings**: refresh rate (1, 2, 3, 5, 10 or 30 s), screen brightness (60–100 %) and theme. The themes are in two sections: **Original themes** (this fork's own) and **btop themes** (SYSTEM-D and btop's); `‹` / `›` page through them. Tap a theme to apply it; `done` returns |
 | tap **HOME** (bottom row, right of the `≡`; Agents, Keys, Ask, Models) | straight back to Overview. Graphs and Health: tap `SYSTEM-D` top-left. Not shown where a `BACK` bar fills the bottom row |
 | **hold about 1 s**, then lift | back to Overview, from any page |
 | **hold 3 s** anywhere | screen off (the board keeps polling in the background) |
@@ -614,7 +615,7 @@ tools/update_golden.py                 # after an intentional layout change: ref
 tools/font/mkfont.py                   # regenerate the font from third_party/terminus/
 tools/themes/import_btop.py            # regenerate the themes from third_party/btop/
 tools/themes/original_themes.py        # regenerate the original themes (checks WCAG contrast)
-tools/render/theme_preview.py          # HTML page of the original themes, busy and stuck
+tools/render/theme_preview.py          # HTML page of the original themes, busy and stuck, and the theme menu
 tools/display-diag/run.sh panel upload # flash a panel + touch test screen
 ```
 

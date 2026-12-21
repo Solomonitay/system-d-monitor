@@ -35,7 +35,13 @@ uint8_t brightnessDuty(int pct);
 // From start_h to end_h (local hours, may span midnight; equal = off) it is
 // capped at cap_pct, unless the screen was touched recently. hour < 0: clock not set.
 uint8_t nightBrightness(uint8_t user_pct, int hour, bool touched, int start_h, int end_h, uint8_t cap_pct);
+// The theme list is paged per section (theme::section): each section starts
+// on its own page, so the original themes never share a page with btop's.
 int themePages();
+int themePageOf(int theme_index);  // the list page that shows this theme
+int themePageSection(int list_page);
+// Theme index in `slot` (0–23, column by column) of a list page, -1 if empty.
+int themeAt(int list_page, int slot);
 void settings(Grid& g, const Settings& s);
 
 // Touch → action on the settings screen (pixel coordinates).
