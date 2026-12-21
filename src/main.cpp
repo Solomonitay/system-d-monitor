@@ -482,7 +482,7 @@ void openSettings() {
   agents::setModels(false);
   agents::setAsk(false);
   page = pages::Page::SETTINGS;
-  list_page = theme_index / pages::THEMES_PER_PAGE;
+  list_page = pages::themePageOf(theme_index);
   redraw();
 }
 

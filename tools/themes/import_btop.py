@@ -22,6 +22,10 @@ Role mapping (SPEC.md §6):
   CONNECTING, STALE;
   DOWN, NO WIFI, UNKNOWN), the same in every theme (user request, 2026-11-08)
 
+  FRAME_* = BORDER, BADGE_*_FG = STATE_*, BADGE_*_BG = BG, ALERT_WARN/CRIT =
+  WARN/BAD on BG, FILL_INK = BG: no state emphasis
+  (only the original themes, tools/themes/original_themes.py, use it)
+
 btop's built-in Default palette is listed first and named "SYSTEM-D"; it is
 the firmware's default theme.
 """
@@ -33,7 +37,12 @@ OUT = os.path.join(ROOT, "src", "gfx", "themes_btop.h")
 
 ROLES = ["BG", "BORDER", "TITLE", "LABEL", "VALUE", "DIM", "GOOD", "WARN", "BAD",
          "DECODE", "PREFILL", "BOX2", "BOX3", "BOX4", "BRAND",
-         "STATE_OK", "STATE_WAIT", "STATE_BAD"]  # order = enum theme::Role
+         "STATE_OK", "STATE_WAIT", "STATE_BAD",
+         "FRAME_BUSY", "FRAME_WAIT", "FRAME_BAD",
+         "BADGE_OK_FG", "BADGE_OK_BG", "BADGE_WAIT_FG", "BADGE_WAIT_BG",
+         "BADGE_BAD_FG", "BADGE_BAD_BG",
+         "ALERT_WARN_FG", "ALERT_WARN_BG", "ALERT_CRIT_FG", "ALERT_CRIT_BG",
+         "FILL_INK"]  # order = enum theme::Role
 BRAND_RED = (0xFF, 0x3B, 0x30)
 FIXED = {"BRAND": BRAND_RED,  # not themed: the same in every theme
          "STATE_OK": (0x34, 0xC7, 0x59), "STATE_WAIT": (0xFF, 0x95, 0x00),
@@ -106,6 +115,16 @@ def resolve(theme, default):
         out["BG"] = (0, 0, 0)  # btop: empty main_bg = terminal background
     for role, target in MIN_CONTRAST.items():
         out[role] = lift(out[role], out["VALUE"], out["BG"], target)
+    # State emphasis off (SPEC.md §6): the header box keeps its colour and the
+    # state word is plain coloured text, exactly as before these roles existed.
+    for f in ("BUSY", "WAIT", "BAD"):
+        out["FRAME_" + f] = out["BORDER"]
+    for s in ("OK", "WAIT", "BAD"):
+        out[f"BADGE_{s}_FG"] = out["STATE_" + s]
+        out[f"BADGE_{s}_BG"] = out["BG"]
+    out["ALERT_WARN_FG"], out["ALERT_WARN_BG"] = out["WARN"], out["BG"]
+    out["ALERT_CRIT_FG"], out["ALERT_CRIT_BG"] = out["BAD"], out["BG"]
+    out["FILL_INK"] = out["BG"]  # text on state-coloured pills, as before
     if dist(out["PREFILL"], out["DECODE"]) < 80:
         # Pick the fallback most distinct from both DECODE and the background.
         cands = [out["PREFILL"]] + [get(k) for k in PREFILL_FALLBACKS]

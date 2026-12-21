@@ -47,14 +47,14 @@ bool isErrorText(const char* s) {
 void drawPill(Grid& g, int col, int row, const char* text, uint8_t bg) {
   char pill[16];
   snprintf(pill, sizeof pill, " %s ", text);
-  const int end = g.text(col, row, pill, theme::BG, ATTR_BOLD);
+  const int end = g.text(col, row, pill, theme::inkOn(bg), ATTR_BOLD);
   g.shade(col, row, end - col, bg);
 }
 
 void drawPillRight(Grid& g, int end_col, int row, const char* text, uint8_t bg) {
   char pill[16];
   snprintf(pill, sizeof pill, " %s ", text);
-  const int at = g.textRight(end_col, row, pill, theme::BG, ATTR_BOLD);
+  const int at = g.textRight(end_col, row, pill, theme::inkOn(bg), ATTR_BOLD);
   g.shade(at, row, end_col - at, bg);
 }
 
@@ -339,13 +339,13 @@ void pages::models(Grid& g, const ModelsView& v, const char* clock) {
     const bool loaded = isLoaded(v.st[i]);
     const bool moving = isTransitioning(v.st[i]);
     if (armed) {
-      g.text(FIRST_COL, row, "\xE2\x96\xB6", theme::BG, ATTR_BOLD);  // ▶
-      g.text(TEXT_COL, row, v.label[i], theme::BG, ATTR_BOLD);
+      const uint8_t bg = v.force[i] ? theme::STATE_WAIT : theme::VALUE, ink = theme::inkOn(bg);
+      g.text(FIRST_COL, row, "\xE2\x96\xB6", ink, ATTR_BOLD);  // ▶
+      g.text(TEXT_COL, row, v.label[i], ink, ATTR_BOLD);
       char st_pad[16];
       snprintf(st_pad, sizeof st_pad, " %s ", v.st[i]);
-      g.textRight(FIRST_COL + ROW_W, row, st_pad, theme::BG, ATTR_BOLD);
-      drawClippedNote(g, TEXT_COL, row + 1, v.note[i], theme::BG);
-      const uint8_t bg = v.force[i] ? theme::STATE_WAIT : theme::VALUE;
+      g.textRight(FIRST_COL + ROW_W, row, st_pad, ink, ATTR_BOLD);
+      drawClippedNote(g, TEXT_COL, row + 1, v.note[i], ink);
       for (int r = 0; r < ROW_H; r++) g.shade(FIRST_COL, row + r, ROW_W, bg);
       continue;
     }

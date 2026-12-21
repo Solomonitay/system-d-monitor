@@ -442,7 +442,7 @@ Built in M2 (2026-11-01); code in `src/gfx/`, `src/ui/`, `src/hw/screen.cpp`.
 
 ### Themes (chosen in Settings, saved in NVS by name)
 
-42 themes, all from btop: its built-in **Default** palette, shown as
+48 themes: 42 from btop and 6 original ones (below). From btop: its built-in **Default** palette, shown as
 **SYSTEM-D** (first in the list, and the default on first boot or for an
 unknown saved name), and its **41 bundled themes** (nord, gruvbox, dracula,
 tokyo-night, solarized, …). The EngineMetrics palette was removed and
@@ -467,7 +467,46 @@ empty `main_bg` means black.
 | STATE_BAD | — (fixed `#ff3b30` red) | `DOWN`, `NO WIFI`, `UNKNOWN`: no data getting through |
 | PREFILL | `temp_mid`, or the fallback (`temp_end`, `upload_end`, `hi_fg`, …) most distinct from DECODE and the background | PP numbers and graphs |
 
+| FRAME_BUSY / FRAME_WAIT / FRAME_BAD | — (= BORDER in btop themes) | the header box while OK BUSY / while STUCK, OK RESTART, CONNECTING, STALE / while DOWN, NO WIFI, UNKNOWN (OK IDLE and OK WARM keep BORDER). An active alert sets it by level: WARN → FRAME_WAIT, CRIT → FRAME_BAD |
+| BADGE_{OK,WAIT,BAD}_FG / _BG | — (= STATE_* on BG in btop themes) | the state word (header, Settings preview): text / background, with one cell of padding each side |
+| ALERT_{WARN,CRIT}_FG / _BG | — (= WARN / BAD on BG in btop themes) | the alert band (§7.1.1): text / background of the whole status row |
+| FILL_INK | — (= BG in btop themes) | text on a pill, tile or button filled with a STATE_* colour (Agents, Models, Keys); `theme::inkOn(fill)` picks it, BG for any other fill |
+
 Tune the colours on the real panel, because RGB565 shifts them.
+
+#### Original themes (2026-12-20)
+
+Listed in their own **Original themes** section of the Settings menu (§7.3),
+apart from SYSTEM-D and btop's; in index order they follow the btop themes.
+Made for this screen's priorities:
+(1) is the model busy or stuck, (2) which model and stream is doing what,
+(3) throughput. Defined in `tools/themes/original_themes.py`, which writes
+`src/gfx/themes_original.h` and refuses to if a check fails: every text
+role ≥ 4.5:1 on BG and the state badges ≥ 4.5:1 (WCAG AA), BRAND ≥ 3:1
+(bold 20 px), all measured on the RGB565 values. BRAND and STATE_* keep
+their fixed colours. All six use **state emphasis**: the header box takes
+FRAME_BUSY (a theme accent) while busy and the fixed orange / red while
+waiting / failing, a waiting or failing state word is a filled badge
+(dark ink on the state colour), and so is the alert band (`REQUEST STUCK`,
+`GPU HOT`, `SERVER DOWN`), so "stuck" doesn't depend on telling green from
+orange. Pills on the state colours take dark ink (FILL_INK). `tools/render/theme_preview.py` renders them all, busy and
+stuck, into one HTML page.
+
+| Theme | Idea |
+|---|---|
+| `dark-cockpit` | airliner "dark cockpit": nominal is quiet grey, colour only means something (cyan decode, magenta prefill, amber caution, red warning) |
+| `cyanotype` | sun-print blueprint: Prussian-blue ground, paper-white lines; decode is the cream "exposed" highlight, prefill a pale cyan wash |
+| `bench-scope` | oscilloscope: each box wears its probe colour (TG CH1 yellow, PP CH2 cyan, KV CH3 magenta) on a dark graticule |
+| `drafting-film` | daylight / glare: matte green-grey film, technical-pen ink; every state (OK too) is a filled stamp, since green text is too faint on a light ground |
+| `night-watch` | dark room: no blue, low-emission warm greys on true black; the only bright thing left is a stuck or failing server |
+| `okabe-ito` | colour-blind safe: every data colour from the Okabe–Ito set |
+
+Not verified on the panel yet: the near-black backgrounds of `night-watch`
+and `dark-cockpit` against the IPS glow, and the fixed green Wi-Fi bars on
+`drafting-film` (≈ 2:1 on its light ground; they are not text). On
+`drafting-film` the few places that print the fixed orange / red as plain
+text (Models `FORCE: …`, Keys `NEEDS YOU`, `n need you`, Health `LOW W!`)
+are ≈ 2–3:1, as in the bundled light themes (`paper`, `whiteout`).
 
 ---
 
@@ -602,20 +641,20 @@ same corner or **done** goes back.
 │ Brightness  ‹        80%       ›             │
 │ TG 101.3 · PP 3,354 · KV ██░ · OK STALE DOWN │
 ╰──────────────────────────────────────────────╯
-╭─┐Themes┌───────────────────────────────┐2/2┌─╮
-│  kanagawa-lotus        solarized_light       │
-│  kanagawa-wave         tokyo-night           │
-│  kyli0x                tokyo-storm           │
-│  matcha-dark-sea       tomorrow-night        │
-│  monokai               twilight              │
-│  night-owl             whiteout              │
-│ ▶nord                                        │
-│  onedark                                     │
-│  orange                                      │
-│  paper                                       │
-│  phoenix-night                               │
-│  solarized_dark                              │
-│ ‹ prev             done               next › │
+╭─┐Original themes┌──────────────────────┐1/3┌─╮
+│  dark-cockpit                                │
+│ ▶cyanotype                                   │
+│  bench-scope                                 │
+│  drafting-film                               │
+│  night-watch                                 │
+│  okabe-ito                                   │
+│                                              │
+│                                              │
+│                                              │
+│                                              │
+│                                              │
+│                                              │
+│ ‹ prev             done               btop › │
 ╰─┘≡└─┘tap a theme to apply└───────────────────╯
 ```
 
@@ -623,8 +662,8 @@ same corner or **done** goes back.
 |---|---|---|
 | 1–2 (top edge + Refresh, 48 px) | left / right half | refresh rate down / up: **1, 2, 3, 5, 10, 30 s** (default `POLL_MS`). `‹` is drawn in the left half (col 15) and `›` in the right half (col 34), matching the zones. Saved in NVS (`poll_ms`); the poller tasks pick it up on their next cycle |
 | 3–5 (Brightness + preview + bottom edge, 72 px) | left / right half | backlight down / up: **60 … 100 % in 5 % steps** (default `BRIGHTNESS_PCT`, 100), applied at once and saved in NVS (`bright_pct`). The percentage is perceived brightness (CIE L\*), so the PWM duty runs 72, 87, 104, 123, 145, 168, 195, 223, 255 of 255. The floor is 60 % because at 50 % (duty 47) the screen was barely visible on the panel (user, 2026-11-01). The 1 kHz PWM is fixed (§2.1 of the bring-up notes) |
-| 4 | — | live preview of the current theme's roles: `TG 101.3 · PP 3,354 · KV ██░ · OK STALE DOWN`. The state words use the fixed state colours (green, orange, red), as in the header; they used the theme's good/warn/bad before (user report, 2026-11-08) |
-| 7–18 | a name | apply that theme immediately (screen repaints in it), saved in NVS by **name** (`theme`) so adding themes never shifts the choice. Two columns × 12 rows = 24 per page; `▶` marks the current one |
+| 4 | — | live preview of the current theme's roles: `TG 101.3 · PP 3,354 · KV ██░ · OK STALE DOWN`. The state words use the fixed state colours (green, orange, red) and the theme's badges, as in the header; they used the theme's good/warn/bad before (user report, 2026-11-08) |
+| 5–18 | a name | apply that theme immediately (screen repaints in it), saved in NVS by **name** (`theme`) so adding themes never shifts the choice. Two columns × 12 rows = 24 per page; `▶` marks the current one. The list is split into **sections** (`theme::section`, user request 2026-12-20), each starting on its own page and naming the box: **Original themes** (this fork's own, page 1) and **btop themes** (SYSTEM-D + btop's, pages 2–3). `‹ prev` / `next ›` read `‹ Original` / `btop ›` where they cross into the other section. Settings opens on the current theme's page (`pages::themePageOf`). A theme added to `tools/themes/original_themes.py` lands in Original with nothing else to change |
 | 19–20 (nav row + bottom edge, 48 px) | left / centre / right third | previous page / done / next page; the `≡` corner (row 20, x < 120) also closes Settings |
 
 ### 7.4 Boot

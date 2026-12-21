@@ -3,7 +3,7 @@
 
 // Host renderer for screenshots: draws a page with the firmware's own grid,
 // font and rasteriser and writes a 480×480 binary PPM.
-//   render_screen <overview|overview-stuck|overview-idle|overview-prefill|overview-queued|overview-noclock|overview-health|graphs|health|health-stuck|settings|ask-list|ask-wait|ask-answer|ask-failed|models|models-armed|models-p2|swap-loading|swap-ready|swap-failed|agents|agents-detail|keys|keys-agent|keys-model> <theme name> <out.ppm>
+//   render_screen <overview|overview-stuck|overview-stale|overview-down|overview-idle|overview-prefill|overview-queued|overview-noclock|overview-health|graphs|health|health-stuck|settings|ask-list|ask-wait|ask-answer|ask-failed|models|models-armed|models-p2|swap-loading|swap-ready|swap-failed|agents|agents-detail|keys|keys-agent|keys-model> <theme name> <out.ppm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -95,6 +95,12 @@ View scenarioView(const char* mode) {
     v.running = 1;
     v.waiting = 2;
     for (int i = RING_LEN / 2; i < RING_LEN; i++) v.tg_hist[i] = 0.0f;
+  } else if (!strcmp(mode, "overview-stale")) {  // the server stopped answering: last values, footer says why
+    v.state = ServerState::STALE;
+    strcpy(v.status, "stale 9s \xC2\xB7 timeout");
+  } else if (!strcmp(mode, "overview-down")) {
+    v.state = ServerState::DOWN;
+    strcpy(v.status, "timeout \xC2\xB7 retry 8s");
   } else if (!strcmp(mode, "overview-idle")) {
     v.state = ServerState::IDLE;
     v.activity = Activity::IDLE;
@@ -138,7 +144,7 @@ int main(int argc, char** argv) {
   // SETTINGS="poll_ms,bright_pct,list_page,version" overrides the demo values (a "next" tap's result).
   if (!strcmp(argv[1], "settings")) {
     unsigned poll = 2000, bright = 100;
-    int lp = t / pages::THEMES_PER_PAGE;
+    int lp = pages::themePageOf(t);
     char ver[32] = "";
     if (const char* e = getenv("SETTINGS")) sscanf(e, "%u,%u,%d,%31[^\n]", &poll, &bright, &lp, ver);
     const pages::Settings st{poll, (uint8_t)bright, t, lp, ver[0] ? ver : nullptr};

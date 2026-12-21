@@ -6,15 +6,36 @@
 #include <string.h>
 
 #include "themes_btop.h"
+#include "themes_original.h"
 
 namespace theme {
 
-int count() { return BTOP_COUNT; }
+// Index order: the btop themes (SYSTEM-D first), then the original themes.
+int count() { return BTOP_COUNT + ORIGINAL_COUNT; }
 
 const Theme& get(int index) {
   index %= count();
   if (index < 0) index += count();
-  return BTOP_THEMES[index];
+  if (index < BTOP_COUNT) return BTOP_THEMES[index];
+  return ORIGINAL_THEMES[index - BTOP_COUNT];
+}
+
+// The Settings menu's sections, in menu order. A new original theme only
+// needs a line in tools/themes/original_themes.py: it lands in "Original".
+namespace {
+const Section SECTIONS[] = {
+    {"Original", BTOP_COUNT, ORIGINAL_COUNT},  // this fork's own themes
+    {"btop", 0, BTOP_COUNT},                   // SYSTEM-D (btop's Default) + btop's bundled themes
+};
+constexpr int SECTION_COUNT = sizeof SECTIONS / sizeof SECTIONS[0];
+}  // namespace
+
+int sectionCount() { return SECTION_COUNT; }
+const Section& section(int s) { return SECTIONS[s < 0 ? 0 : s >= SECTION_COUNT ? SECTION_COUNT - 1 : s]; }
+int sectionOf(int index) {
+  for (int s = 0; s < SECTION_COUNT; s++)
+    if (index >= SECTIONS[s].first && index < SECTIONS[s].first + SECTIONS[s].count) return s;
+  return 0;
 }
 
 int find(const char* name) {
