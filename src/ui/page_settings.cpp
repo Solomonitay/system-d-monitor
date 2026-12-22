@@ -14,6 +14,10 @@
 //   │ …                                            │
 //   │ ‹ prev           done            next ›      │
 //   ╰─┘≡└─┘tap a theme to apply└───────────────────╯
+//
+// With an interface choice (Settings::ui), row 4 holds an Interface stepper
+// (classic / tiled) instead of the box's bottom edge, and the theme box's top
+// edge joins it (├ … ┤); every other row is unchanged.
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -28,7 +32,7 @@ namespace pages {
 using namespace widgets;
 
 namespace {
-constexpr int REFRESH_ROW = 1, BRIGHT_ROW = 2, PREVIEW_ROW = 3;
+constexpr int REFRESH_ROW = 1, BRIGHT_ROW = 2, PREVIEW_ROW = 3, UI_ROW = 4;
 constexpr int LIST_TOP = 6;     // first theme row
 constexpr int LIST_ROWS = 12;
 constexpr int NAV_ROW = 18;
@@ -71,9 +75,11 @@ int pollStep(uint32_t poll_ms, int dir) {
 bool settingsPress(Grid& g, int x, int y, const Settings& s) {
   const SettingsHit h = settingsHit(x, y, s);
   const bool poll = h.kind == SettingsHit::POLL_PREV || h.kind == SettingsHit::POLL_NEXT;
-  if (!poll && h.kind != SettingsHit::BRIGHT_PREV && h.kind != SettingsHit::BRIGHT_NEXT) return false;
-  const int col = h.kind == SettingsHit::POLL_PREV || h.kind == SettingsHit::BRIGHT_PREV ? ARROW_PREV_COL : ARROW_NEXT_COL;
-  pressSpan(g, poll ? REFRESH_ROW : BRIGHT_ROW, col - 1, col + 1);  // the whole half is the button: flash its arrow
+  const bool ui = h.kind == SettingsHit::UI_PREV || h.kind == SettingsHit::UI_NEXT;
+  if (!poll && !ui && h.kind != SettingsHit::BRIGHT_PREV && h.kind != SettingsHit::BRIGHT_NEXT) return false;
+  const int col = h.kind == SettingsHit::POLL_PREV || h.kind == SettingsHit::BRIGHT_PREV || h.kind == SettingsHit::UI_PREV
+                      ? ARROW_PREV_COL : ARROW_NEXT_COL;
+  pressSpan(g, poll ? REFRESH_ROW : ui ? UI_ROW : BRIGHT_ROW, col - 1, col + 1);  // the whole half is the button: flash its arrow
   return true;
 }
 
@@ -154,7 +160,13 @@ void settings(Grid& g, const Settings& s) {
     stateBadge(g, ok + 3, PREVIEW_ROW, 5, theme::STATE_WAIT);
     stateBadge(g, ok + 9, PREVIEW_ROW, 4, theme::STATE_BAD);
   }
-  boxBottom(g, PREVIEW_ROW + 1, box);
+  if (s.ui) {  // Interface: classic ‹ › tiled, in place of the box's bottom edge
+    boxRow(g, UI_ROW, box);
+    const bool tiled = !strcmp(s.ui, "tiled");
+    stepper(g, UI_ROW, "Interface", s.ui, tiled, !tiled);
+  } else {
+    boxBottom(g, PREVIEW_ROW + 1, box);
+  }
 
   // One section per page run: "Original themes" (this fork's), then
   // "btop themes" (SYSTEM-D + btop's). The box is titled by its section;
@@ -164,6 +176,10 @@ void settings(Grid& g, const Settings& s) {
   snprintf(title, sizeof title, "%s themes", theme::section(sec).name);
   snprintf(pages_label, sizeof pages_label, "%d/%d", s.list_page + 1, themePages());
   boxTop(g, LIST_TOP - 1, list_box, title, pages_label);
+  if (s.ui) {  // joined to the box above, which has no bottom edge now
+    g.put(0, LIST_TOP - 1, 0x251C, list_box);              // ├
+    g.put(GRID_COLS - 1, LIST_TOP - 1, 0x2524, list_box);  // ┤
+  }
   for (int r = 0; r < LIST_ROWS; r++) {
     boxRow(g, LIST_TOP + r, list_box);
     for (int c = 0; c < 2; c++) {
@@ -195,6 +211,8 @@ SettingsHit settingsHit(int x, int y, const Settings& s) {
   // hit: top edge + Refresh (48 px), Brightness + preview + bottom edge
   // (72 px). Left half = ‹, right half = ›.
   if (row <= REFRESH_ROW) return {x < w / 2 ? SettingsHit::POLL_PREV : SettingsHit::POLL_NEXT, 0};
+  // With the Interface row: Brightness + preview (48 px), Interface + the joint below it (48 px).
+  if (s.ui && (row == UI_ROW || row == LIST_TOP - 1)) return {x < w / 2 ? SettingsHit::UI_PREV : SettingsHit::UI_NEXT, 0};
   if (row < LIST_TOP - 1) return {x < w / 2 ? SettingsHit::BRIGHT_PREV : SettingsHit::BRIGHT_NEXT, 0};
   if (row >= LIST_TOP && row < LIST_TOP + LIST_ROWS) {
     const int i = themeAt(s.list_page, (x >= w / 2 ? LIST_ROWS : 0) + (row - LIST_TOP));

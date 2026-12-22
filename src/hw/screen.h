@@ -19,4 +19,10 @@ int present(const Grid& next, const theme::Theme& t);
 // Forces the next present() to repaint everything (e.g. after a theme change).
 void invalidate();
 
+// For the tiled interface (src/tile), which draws its own pixels: the framebuffer, and the
+// band buffer in internal RAM that present() rasterises into (free between presents; only
+// one of the two interfaces draws at a time, so they share it). px: its size in pixels.
+uint16_t* framebuffer();
+uint16_t* band(int* px);
+
 }  // namespace screen

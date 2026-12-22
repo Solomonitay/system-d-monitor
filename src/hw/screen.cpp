@@ -30,6 +30,13 @@ void begin(Arduino_RGB_Display* gfx) {
 
 void invalidate() { g_full = true; }
 
+uint16_t* framebuffer() { return g_fb; }
+
+uint16_t* band(int* px) {
+  if (px) *px = BAND_PIXELS;
+  return g_band;
+}
+
 int present(const Grid& next, const theme::Theme& t) {
   if (!g_fb) return 0;
   int painted = 0;

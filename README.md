@@ -189,7 +189,7 @@ with Wi-Fi off) and shows `NO WIFI` with `no include/config.h`.
 |---|---|
 | tap the **left / right third** | previous / next server (the footer shows which, e.g. `1/2`) |
 | tap the **centre** | overview → graphs → health *(when configured)* → overview |
-| tap the **bottom-left corner** (`≡`) | **Settings**: refresh rate (1, 2, 3, 5, 10 or 30 s), screen brightness (60–100 %) and theme. The themes are in two sections: **Original themes** (this fork's own) and **btop themes** (SYSTEM-D and btop's); `‹` / `›` page through them. Tap a theme to apply it; `done` returns |
+| tap the **bottom-left corner** (`≡`) | **Settings**: refresh rate (1, 2, 3, 5, 10 or 30 s), screen brightness (60–100 %), interface (classic or tiled, see below) and theme. The themes are in two sections: **Original themes** (this fork's own) and **btop themes** (SYSTEM-D and btop's); `‹` / `›` page through them. Tap a theme to apply it; `done` returns |
 | tap **HOME** (bottom row, right of the `≡`; Agents, Keys, Ask, Models) | straight back to Overview. Graphs and Health: tap `SYSTEM-D` top-left. Not shown where a `BACK` bar fills the bottom row |
 | **hold about 1 s**, then lift | back to Overview, from any page |
 | **hold 3 s** anywhere | screen off (the board keeps polling in the background) |
@@ -207,6 +207,61 @@ off screen), and live rates return within a poll or two. TG avg / max cover
 the time it was on screen. A server that's down is retried every 9 s at most.
 
 ![Settings](docs/images/settings.png)
+
+### Tiled interface (prototype)
+
+Settings → **Interface** → `tiled` swaps the Overview for a tiled dashboard
+in the spirit of a tiling Wayland desktop: a slim status bar and three
+rounded panes with anti-aliased text and icons, a launcher overlay, and
+short animations that mean something. Every page has a tiled version
+(Graphs, Health, Agents, Models, Keys, Ask, Settings); they do what the
+classic pages do, with the same two-tap confirmations. It takes its colours
+from the theme in use.
+
+| Normal | Request stuck | Launcher |
+|---|---|---|
+| ![tiled](docs/images/tiled/normal.png) | ![tiled, stuck](docs/images/tiled/stuck.png) | ![tiled launcher](docs/images/tiled/launcher.png) |
+
+| Agents | Agent detail | Models |
+|---|---|---|
+| ![tiled agents](docs/images/tiled/page-agents.png) | ![tiled agent detail](docs/images/tiled/page-agents-detail.png) | ![tiled models](docs/images/tiled/page-models.png) |
+
+| Health, stuck | Keys | Settings |
+|---|---|---|
+| ![tiled health](docs/images/tiled/page-health-stuck.png) | ![tiled keys](docs/images/tiled/page-keys.png) | ![tiled settings](docs/images/tiled/page-settings.png) |
+
+| Touch (tiled) | Does |
+|---|---|
+| tap a **pane** | focus it full-size (more detail); tap again or swipe down to go back |
+| tap **▦** (top-left), **swipe up**, or **hold 1 s** and lift | launcher: Home, Graphs, Health, Agents, Models, Keys, Ask, Settings, Classic, Sleep, theme ‹ ›, brightness ‹ › (on every page) |
+| tap **⌂** (next to ▦, on every page) | back to the dashboard |
+| tap the **need-you chip** in the status bar | Agents |
+| **swipe left / right**, or tap a numbered chip | another server (with one server: previous / next page) |
+| **hold 3 s** | screen off, as everywhere |
+
+- **Activity** (top): tok/s in large figures while decoding, otherwise the
+  state word (`IDLE`, `PREFILL`, `QUEUED`, `STUCK`, `DOWN` …). The row of
+  pills under it is the *token flow*: it moves while tokens are produced,
+  faster when decoding is faster, and **stops dead when a request is stuck**.
+- **Model** (bottom left): the model, the streams in use, and the agents,
+  the ones that need you first.
+- **GPU** (bottom right): temperature gauge, power, utilisation; with no
+  health exporter it shows throughput and a KV-cache gauge instead.
+- **Stuck, stale and down are loud:** the whole status bar becomes an orange
+  (stuck, stale) or red (down, no Wi-Fi) band with the reason, and the
+  activity pane's frame thickens and pulses twice. The band stays across
+  every page.
+- **Pages:** Graphs (three chart cards with now / avg / max / min), Health
+  (a verdict strip, a GPU card with a temperature gauge, a machine card),
+  Agents (a 4 × 4 grid of creatures with filled state bars; blocked and
+  question tiles get a thick frame; tap one for its text and its answer
+  buttons, two taps to send), Models (rows with state pills, a swap ladder),
+  Keys and Ask (big keys, two taps where the bridge asks for it) and
+  Settings (steppers, `classic | tiled`, and the themes drawn in their own
+  colours).
+
+The prototype's limits, measurements and what is left to build:
+[`docs/plans/2026-12-20-tiled-interface-design.md`](docs/plans/2026-12-20-tiled-interface-design.md).
 
 ## Terminal mirror
 

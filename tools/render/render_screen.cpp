@@ -3,7 +3,7 @@
 
 // Host renderer for screenshots: draws a page with the firmware's own grid,
 // font and rasteriser and writes a 480×480 binary PPM.
-//   render_screen <overview|overview-stuck|overview-stale|overview-down|overview-idle|overview-prefill|overview-queued|overview-noclock|overview-health|graphs|health|health-stuck|settings|ask-list|ask-wait|ask-answer|ask-failed|models|models-armed|models-p2|swap-loading|swap-ready|swap-failed|agents|agents-detail|keys|keys-agent|keys-model> <theme name> <out.ppm>
+//   render_screen <overview|overview-stuck|overview-stale|overview-down|overview-idle|overview-prefill|overview-queued|overview-noclock|overview-health|overview-hot|graphs|health|health-stuck|settings|ask-list|ask-wait|ask-answer|ask-failed|models|models-armed|models-p2|swap-loading|swap-ready|swap-failed|agents|agents-detail|keys|keys-agent|keys-model> <theme name> <out.ppm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -19,60 +19,11 @@
 #include "ui/models.h"
 #include "ui/pages.h"
 
+#include "demo_pages.h"
+
 namespace {
 
-// A /text-format answer of the "Summarize" prompt: the meta line parseAskResult
-// wants (page 0 of 2), then 9 marker lines of plausible summary text.
-const char* ASK_ANSWER_BODY =
-    "#|pages=2|p=0|w=46|h=11\n"
-    " Short note, three key points below.\n"
-    "\n"
-    "- The model read the whole prompt\n"
-    "- It picked out the main idea\n"
-    "- Three bullets, nothing missed\n"
-    "\n"
-    "That is the summary of your prompt.\n";
-
-AgentsView demoAgents() {
-  AgentsView v;
-  parseAgents(
-      "#3|total=6|need=2|health=\n"
-      "aaaa1111|B|claude|spark-ops|X|185|||Clean build cache before deploy|rm -rf /srv/vllm/cache && systemctl restart vllm\n"
-      "bbbb2222|Q|pi|eval-run||45|Run full;Smoke only;Cancel||ctx 28% 41 turns|Eval suite ready for Qwen4-35B-A3B. Which tier should run?\n"
-      "cccc3333|W|codex|router-fix||240||ctx 41% 62 turns 18k out|Fix SSE streaming|Patching token flush loop in proxy.py\n"
-      "dddd4444|W|hermes|bench-gpu|P|95||ctx 19% 14 turns|Run TG/PP sweep|Sweeping batch sizes 1..4 on Spark\n"
-      "eeee5555|D|opencode|docs-sync||1800|||Update API notes|Updated README and changelog\n"
-      "ffff6666|D|cursor|lint-pass|P|3600|||Run clang-tidy|All checks passed\n",
-      v);
-  v.status[0] = '\0';
-  v.quiet = true;
-  return v;
-}
-
-ModelsView demoModels(int page = 0, bool armed = false, const char* swap = nullptr, const char* state = nullptr) {
-  ModelsView v;
-  parseModelsPage(
-      "#M1|id=0123abcd|state=serving Qwen4-35B-A3B\n"
-      "1|Qwen4-35B-A3B|serving||chat - 4 streams, 1M ctx\n"
-      "2|Qwen3.8-27B|ready|CF|chat - stops Qwen4-35B-A3B\n"
-      "3|Nemotron 3.5 Bolt|ready|CF|chat - stops Qwen4-35B-A3B\n"
-      "4|Qwen3.8-Flash-Next 176B|absent||chat - not downloaded\n"
-      "5|gpt-oss:20b|idle|C|ollama 13 GB\n"
-      "6|gemma4:27b|loaded|C|ollama 17 GB - tap: unload\n"
-      "7|bge-m3|off||embed\n",
-      v);
-  const AgentsView av = demoAgents();
-  modelsSetAgents(v, av, true);
-  v.page = page;
-  if (swap) parseSwap(swap, v.swap);
-  if (state) snprintf(v.state, sizeof v.state, "%s", state);
-  if (armed) {
-    v.armed = 1;
-    v.prompt = true;
-    snprintf(v.status, sizeof v.status, "FORCE: agents working - tap again");
-  }
-  return v;
-}
+using namespace demo;
 
 View scenarioView(const char* mode) {
   View v = demoView();
@@ -147,7 +98,8 @@ int main(int argc, char** argv) {
     int lp = pages::themePageOf(t);
     char ver[32] = "";
     if (const char* e = getenv("SETTINGS")) sscanf(e, "%u,%u,%d,%31[^\n]", &poll, &bright, &lp, ver);
-    const pages::Settings st{poll, (uint8_t)bright, t, lp, ver[0] ? ver : nullptr};
+    // UI="classic" / "tiled": the Interface row (Settings::ui); unset: the screen without it.
+    const pages::Settings st{poll, (uint8_t)bright, t, lp, ver[0] ? ver : nullptr, getenv("UI")};
     pages::settings(g, st);
     // PRESS="x,y": the finger-down flash of a tap at that pixel (as main.cpp pressFeedback does).
     int px, py;
@@ -156,21 +108,7 @@ int main(int argc, char** argv) {
   }
   else if (!strncmp(argv[1], "ask-", 4)) {
     static AskView v;
-    parseKeys("#K1|app=QUICK PROMPTS|id=0123abcd|info=\n1|Summarize|\n2|Explain|\n3|Fix text|C\n"
-              "4|Translate|\n5|Shorten|\n",
-              v.list);
-    if (!strcmp(argv[1], "ask-wait")) {
-      v.mode = AskView::WAIT;
-      snprintf(v.label, sizeof v.label, "Summarize");
-    } else if (!strcmp(argv[1], "ask-failed")) {
-      v.mode = AskView::FAILED;
-      snprintf(v.label, sizeof v.label, "Summarize");
-      snprintf(v.err, sizeof v.err, "model loading");
-    } else if (!strcmp(argv[1], "ask-answer")) {
-      v.mode = AskView::ANSWER;
-      snprintf(v.label, sizeof v.label, "Summarize");
-      parseAskResult(ASK_ANSWER_BODY, 0, v.ans);
-    }
+    demoAsk(v, argv[1] + 4);
     pages::ask(g, v, "10:42");
   } else if (!strcmp(argv[1], "models")) pages::models(g, demoModels(0, false), "12-13-26 3:04:12 PM");
   else if (!strcmp(argv[1], "models-armed")) pages::models(g, demoModels(0, true), "12-13-26 3:04:12 PM");
@@ -201,14 +139,15 @@ int main(int argc, char** argv) {
     View v = demoHealthView();
     v.health.zone_temp_c = 70.0f;
     pages::overview(g, v);
+  } else if (!strcmp(argv[1], "overview-hot")) {  // GPU past its critical temperature (the alert band)
+    View v = demoHealthView();
+    v.health.gpu_temp_c = 96.0f;
+    v.health.gpu_power_w = 112.0f;
+    v.health.zone_temp_c = 91.0f;
+    pages::overview(g, v);
   } else if (!strncmp(argv[1], "keys", 4)) {
-    static const char* const BODY[] = {
-        "#K1|app=Visual Studio Code|id=00000001|info=\n1|Palette|\n2|Open File|\n3|Terminal|\n4|Sidebar|\n5|Find All|\n6|Git|\n"
-        "7|Go Def|\n8|Rename|\n9|Comment|\n10|Format|\n11|Save All|C\n12|Close Tab|C\n",
-        "#K1|app=!NEEDS YOU|id=00000002|info=2 agents waiting\n1|Orca|\n2|Terminal|\n3|Mute|\n",
-        "#K1|app=!MODEL LOADING|id=00000003|info=qwen4\n1|Orca|\n2|Terminal|\n3|Mute|\n"};
     KeysView v;
-    parseKeys(BODY[!strcmp(argv[1], "keys-agent") ? 1 : !strcmp(argv[1], "keys-model") ? 2 : 0], v);
+    demoKeys(v, argv[1]);
     pages::keys(g, v, "3:04 PM");
   } else pages::draw(!strcmp(argv[1], "graphs") ? pages::Page::GRAPHS : pages::Page::OVERVIEW, g, scenarioView(argv[1]));
   for (int r = 0; r < GRID_ROWS; r++)
