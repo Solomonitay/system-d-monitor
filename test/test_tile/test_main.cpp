@@ -13,12 +13,14 @@
 #include "gfx/themes_original.h"
 #include "tile/assets.h"
 #include "tile/canvas.h"
+#include "tile/pages.h"
 #include "tile/scene.h"
 #include "tile/ui.h"
 #include "ui/agents.h"
 #include "ui/demo_view.h"
 #include "ui/nav.h"
 #include "ui/pages.h"
+#include "../../tools/render/demo_pages.h"
 
 using namespace tile;
 
@@ -174,7 +176,7 @@ static void test_incremental_redraw_matches_full_repaint() {
     p.frame(model(v, t));
     TEST_ASSERT_TRUE_MESSAGE(p.same(), "launcher");
   }
-  p.ui.press(LAUNCHER.x + 60, LAUNCHER.y + 80, model(v, t));
+  p.ui.press(LAUNCHER.x + 12 + 82 + 30, LAUNCHER.y + 80, model(v, t));
   p.frame(model(v, t));
   TEST_ASSERT_TRUE_MESSAGE(p.same(), "pressed button");
   p.frame(model(v, t, theme::find("drafting-film")));
@@ -246,19 +248,19 @@ static void test_touch_targets() {
   // The launcher: its button, then a page, a stepper, and a tap outside closes it.
   ui.tap(20, 12, m);
   TEST_ASSERT_TRUE(ui.launcherOpen());
-  const Action g = ui.tap(LAUNCHER.x + 40, LAUNCHER.y + 80, m);
+  const Action g = ui.tap(LAUNCHER.x + 12 + 82 + 30, LAUNCHER.y + 80, m);
   TEST_ASSERT_EQUAL(Action::LAUNCH, g.kind);
   TEST_ASSERT_EQUAL_INT((int)Item::GRAPHS, g.arg);
   TEST_ASSERT_FALSE(ui.launcherOpen());
   ui.toggleLauncher(m);
-  TEST_ASSERT_EQUAL(Action::THEME, ui.tap(LAUNCHER.x + 30, LAUNCHER.y + 310, m).kind);
-  TEST_ASSERT_EQUAL_INT(+1, ui.tap(LAUNCHER.right() - 30, LAUNCHER.y + 310, m).arg);
-  TEST_ASSERT_EQUAL(Action::BRIGHTNESS, ui.tap(LAUNCHER.x + 30, LAUNCHER.y + 370, m).kind);
-  TEST_ASSERT_EQUAL_INT(-1, ui.tap(LAUNCHER.x + 30, LAUNCHER.y + 370, m).arg);
+  TEST_ASSERT_EQUAL(Action::THEME, ui.tap(LAUNCHER.x + 30, LAUNCHER.y + 240, m).kind);
+  TEST_ASSERT_EQUAL_INT(+1, ui.tap(LAUNCHER.right() - 30, LAUNCHER.y + 240, m).arg);
+  TEST_ASSERT_EQUAL(Action::BRIGHTNESS, ui.tap(LAUNCHER.x + 30, LAUNCHER.y + 298, m).kind);
+  TEST_ASSERT_EQUAL_INT(-1, ui.tap(LAUNCHER.x + 30, LAUNCHER.y + 298, m).arg);
   // A page the config leaves out is drawn dim and does nothing.
   Model no_bridge = m;
   no_bridge.page_mask = pages::pageBit(pages::Page::GRAPHS);
-  const Rect agents_btn{(int16_t)(LAUNCHER.x + 12 + 2 * 140), (int16_t)(LAUNCHER.y + 50), 128, 70};
+  const Rect agents_btn{(int16_t)(LAUNCHER.x + 12 + 3 * 82), (int16_t)(LAUNCHER.y + 50), 76, 72};
   TEST_ASSERT_EQUAL(Action::NONE, ui.tap(agents_btn.x + 10, agents_btn.y + 10, no_bridge).kind);
   TEST_ASSERT_TRUE(ui.launcherOpen());
   ui.tap(2, 470, m);  // outside the panel
@@ -324,6 +326,145 @@ static void test_settings_interface_row() {
   TEST_ASSERT_EQUAL(H::NONE, pages::settingsHit(30, 5 * 24 + 5, s).kind);
 }
 
+// The tiled pages answer taps with the classic pages' results, at the places they draw them.
+static void test_tiled_page_hits() {
+  // Agents grid: a tile opens its agent, never acts on it; the bulk row acts; nothing is NAV.
+  const AgentsView a = demo::demoAgents();
+  const Rect t0 = agentTile(0);
+  AgentsHit h = tile::agentsHit(t0.x + t0.w / 2, t0.y + t0.h / 2, a, -1);
+  TEST_ASSERT_EQUAL(AgentsHit::OPEN, h.kind);
+  TEST_ASSERT_EQUAL_INT(0, h.index);
+  TEST_ASSERT_NULL(h.action);
+  int bulk = 0;
+  for (int x = 10; x < 470; x += 4) {
+    const AgentsHit b = tile::agentsHit(x, 376, a, -1);
+    TEST_ASSERT_TRUE(b.kind != AgentsHit::NAV && b.kind != AgentsHit::OPEN);
+    if (b.kind == AgentsHit::ACT || b.kind == AgentsHit::FILTER || b.kind == AgentsHit::PRESETS) bulk++;
+  }
+  TEST_ASSERT_TRUE(bulk > 0);
+  // Detail: back, and the answers row acts on the agent shown (or locks until it is read).
+  TEST_ASSERT_EQUAL(AgentsHit::BACK, tile::agentsHit(AGENT_BACK.x + 10, AGENT_BACK.y + 10, a, 1).kind);
+  int acts = 0;
+  for (int x = 10; x < 470; x += 4) {
+    const AgentsHit b = tile::agentsHit(x, 386, a, 1);
+    if (b.kind == AgentsHit::ACT || b.kind == AgentsHit::LOCKED) {
+      TEST_ASSERT_EQUAL_INT(1, b.index);
+      TEST_ASSERT_NOT_NULL(b.action);
+      acts++;
+    }
+    TEST_ASSERT_TRUE(b.kind != AgentsHit::NAV);
+  }
+  TEST_ASSERT_TRUE(acts > 0);
+  // Keys: twelve keys, each answering with its own index.
+  KeysView k;
+  demo::demoKeys(k, "keys");
+  bool seen[KEYS_MAX] = {};
+  for (int y = 40; y < 480; y += 6)
+    for (int x = 0; x < 480; x += 6) {
+      const KeysHit kh = tile::keysHit(x, y, k);
+      TEST_ASSERT_TRUE(kh.kind != KeysHit::NAV);
+      if (kh.kind == KeysHit::KEY) seen[kh.index] = true;
+    }
+  for (int i = 0; i < k.n; i++) TEST_ASSERT_TRUE_MESSAGE(seen[i], "every key is reachable");
+  // Ask: the list's keys run prompts; an answer has back and a pager.
+  AskView q;
+  demo::demoAsk(q, "list");
+  bool ran = false;
+  for (int y = 100; y < 400 && !ran; y += 8) ran = tile::askHit(80, y, q).kind == AskHit::KEY;
+  TEST_ASSERT_TRUE(ran);
+  demo::demoAsk(q, "answer");
+  TEST_ASSERT_EQUAL(AskHit::BACK, tile::askHit(20, 60, q).kind);
+  bool paged = false;
+  for (int x = 20; x < 460 && !paged; x += 6) paged = tile::askHit(x, 328, q).kind == AskHit::PAGE;
+  TEST_ASSERT_TRUE(paged);
+  // Models: only rows that act are ROW, and none while a swap runs.
+  const ModelsView mv = demo::demoModels();
+  bool row_ok = false;
+  for (int y = 112; y < 346; y += 4) {
+    const ModelsHit mh = tile::modelsHit(200, y, mv);
+    if (mh.kind == ModelsHit::ROW) {
+      TEST_ASSERT_TRUE(mv.act[mh.index]);
+      row_ok = true;
+    }
+    TEST_ASSERT_TRUE(mh.kind != ModelsHit::NAV);
+  }
+  TEST_ASSERT_TRUE(row_ok);
+  const ModelsView busy_swap = demo::demoModelsFor("swap-loading");
+  for (int y = 112; y < 346; y += 4) TEST_ASSERT_TRUE(tile::modelsHit(200, y, busy_swap).kind != ModelsHit::ROW);
+  // Settings: steppers, the interface segments, done, and the swatches by theme index.
+  using H = pages::SettingsHit;
+  pages::Settings st{2000, 80, 0, 0, "v0", "tiled"};
+  TEST_ASSERT_EQUAL(H::POLL_PREV, tile::settingsHit(20, 60, st).kind);
+  TEST_ASSERT_EQUAL(H::BRIGHT_NEXT, tile::settingsHit(460, 60, st).kind);
+  TEST_ASSERT_EQUAL(H::UI_PREV, tile::settingsHit(140, 110, st).kind);
+  TEST_ASSERT_EQUAL(H::UI_NEXT, tile::settingsHit(250, 110, st).kind);
+  TEST_ASSERT_EQUAL(H::NONE, tile::settingsHit(40, 110, st).kind);
+  TEST_ASSERT_EQUAL(H::DONE, tile::settingsHit(400, 110, st).kind);
+  const H sw = tile::settingsHit(80, 190, st);
+  TEST_ASSERT_EQUAL(H::THEME, sw.kind);
+  TEST_ASSERT_EQUAL_INT(pages::themeAt(0, 0), sw.theme);
+  st.ui = nullptr;  // without the interface row, it does nothing
+  TEST_ASSERT_EQUAL(H::NONE, tile::settingsHit(140, 110, st).kind);
+}
+
+// Every tiled page redraws incrementally to the pixels of a full repaint, and its status bar is the
+// loud band when the server is stuck.
+static void test_tiled_pages_redraw_and_stay_loud() {
+  static const char* const PAGE_NAMES[] = {"overview", "graphs", "health", "settings", "agents", "keys", "models", "ask"};
+  Pair p;
+  View v = busy();
+  AgentsView a = demo::demoAgents();
+  KeysView k;
+  demo::demoKeys(k, "keys");
+  AskView q;
+  demo::demoAsk(q, "wait");
+  ModelsView mv = demo::demoModelsFor("swap-loading");
+  pages::Settings st{2000, 80, 0, 0, "v0", "tiled"};
+  const pages::Page order[] = {pages::Page::GRAPHS, pages::Page::HEALTH, pages::Page::AGENTS, pages::Page::KEYS,
+                               pages::Page::ASK,    pages::Page::MODELS, pages::Page::SETTINGS};
+  uint32_t t = 100000;
+  for (const pages::Page pg : order) {
+    for (int sel = -1; sel <= (pg == pages::Page::AGENTS ? 1 : -1); sel++)
+      for (int i = 0; i < 6; i++, t += 250) {
+        Model m = model(i < 3 ? v : stuck(), t, 0, &a);
+        m.page = pg;
+        m.keys = &k, m.ask = &q, m.models = &mv, m.settings = &st;
+        m.agent_sel = sel;
+        m.frame = i;
+        if (i == 2) p.ui.press(240, 200, m);
+        if (i == 3) p.ui.release();
+        p.frame(m);
+        TEST_ASSERT_TRUE_MESSAGE(p.same(), PAGE_NAMES[(int)pg]);
+      }
+    Model m = model(stuck(), t + 3000, 0, &a);
+    m.page = pg;
+    m.keys = &k, m.ask = &q, m.models = &mv, m.settings = &st;
+    p.frame(m);
+    TEST_ASSERT_EQUAL_HEX16_MESSAGE(theme::STATE_ORANGE, p.full[4 * W + 300], PAGE_NAMES[(int)pg]);
+  }
+}
+
+// Only small regions move off the dashboard: the Ask wait ticks at 5 Hz, other pages ask for no frames.
+static void test_tiled_pages_frame_budget() {
+  Ui ui;
+  View v = busy();
+  AskView q;
+  demo::demoAsk(q, "wait");
+  Model m = model(v, 100000);
+  m.page = pages::Page::ASK;
+  m.ask = &q;
+  TEST_ASSERT_EQUAL_UINT32(200, ui.frameDue(m));
+  demo::demoAsk(q, "answer");
+  TEST_ASSERT_EQUAL_UINT32(0, ui.frameDue(m));
+  m.page = pages::Page::GRAPHS;
+  m.ask = nullptr;
+  TEST_ASSERT_EQUAL_UINT32(0, ui.frameDue(m));
+  // A tap below the status bar on a page is the page's; the bar's launcher button is the interface's.
+  TEST_ASSERT_EQUAL(Action::PAGE, ui.tap(240, 300, m).kind);
+  ui.tap(20, 12, m);
+  TEST_ASSERT_TRUE(ui.launcherOpen());
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_blend_and_ease);
@@ -337,5 +478,8 @@ int main() {
   RUN_TEST(test_loud_states_fill_the_status_bar);
   RUN_TEST(test_original_themes_drive_the_palette);
   RUN_TEST(test_settings_interface_row);
+  RUN_TEST(test_tiled_page_hits);
+  RUN_TEST(test_tiled_pages_redraw_and_stay_loud);
+  RUN_TEST(test_tiled_pages_frame_budget);
   return UNITY_END();
 }

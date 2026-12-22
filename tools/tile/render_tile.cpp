@@ -23,6 +23,8 @@
 #include "ui/nav.h"
 #include "ui/pages.h"
 
+#include "../render/demo_pages.h"
+
 namespace {
 
 constexpr int W = 480, H = 480, BAND_PX = W * 24;
@@ -43,19 +45,7 @@ void writePpm(const std::string& name) {
   fclose(f);
 }
 
-AgentsView demoAgents() {
-  AgentsView v;
-  parseAgents(
-      "#3|total=6|need=2|health=\n"
-      "aaaa1111|B|claude|spark-ops|X|185|||Clean build cache before deploy|rm -rf /srv/vllm/cache && systemctl restart vllm\n"
-      "bbbb2222|Q|pi|eval-run||45|Run full;Smoke only;Cancel||ctx 28% 41 turns|Eval suite ready for Qwen4-35B-A3B. Which tier should run?\n"
-      "cccc3333|W|codex|router-fix||240||ctx 41% 62 turns 18k out|Fix SSE streaming|Patching token flush loop in proxy.py\n"
-      "dddd4444|W|hermes|bench-gpu|P|95||ctx 19% 14 turns|Run TG/PP sweep|Sweeping batch sizes 1..4 on Spark\n"
-      "eeee5555|D|opencode|docs-sync||1800|||Update API notes|Updated README and changelog\n"
-      "ffff6666|D|cursor|lint-pass|P|3600|||Run clang-tidy|All checks passed\n",
-      v);
-  return v;
-}
+using namespace demo;
 
 View scenario(const std::string& s) {
   View v = demoHealthView();
@@ -112,6 +102,16 @@ struct Run {
   AgentsView agents = demoAgents();
   int theme = 0;
   uint32_t now = 100000;
+  // The page and what it shows (the dashboard when OVERVIEW).
+  pages::Page page = pages::Page::OVERVIEW;
+  KeysView keys;
+  ModelsView models;
+  AskView ask;
+  pages::Settings settings{2000, 80, 0, 0, "v0.1.8 preview", "tiled"};
+  int agent_sel = -1, step = 0, armed = -1;
+  bool presets = false;
+  AgentsArm arm;
+  bool armed_agent = false;
 
   tile::Model model() {
     tile::Model m;
@@ -121,6 +121,17 @@ struct Run {
     m.brightness_pct = 80;
     m.page_mask = pages::ALL_PAGES;
     m.now = now;
+    m.page = page;
+    m.keys = &keys;
+    m.models = &models;
+    m.ask = &ask;
+    settings.theme = theme;
+    m.settings = &settings;
+    m.agent_sel = agent_sel;
+    m.presets = presets;
+    m.frame = step;
+    m.agents_arm = armed_agent ? &arm : nullptr;
+    m.armed = armed;
     return m;
   }
   // Builds and presents one frame; logs its cost.
@@ -192,6 +203,102 @@ void sequence(const std::string& name, const std::string& sc, const char* theme_
   }
 }
 
+// Sets a run up to show one of the pages, by the classic renderer's scenario name (render_screen.cpp), so
+// the preview can put each tiled page next to its classic twin. Returns false for an unknown name.
+bool pageSetup(Run& r, const std::string& n) {
+  using P = pages::Page;
+  if (n == "graphs") r.page = P::GRAPHS;
+  else if (n == "graphs-stale") {
+    r.page = P::GRAPHS;
+    r.v = scenario("stale");
+  } else if (n == "health" || n == "health-hot" || n == "health-stuck") {
+    r.page = P::HEALTH;
+    if (n == "health-hot") r.v = scenario("hot");
+    if (n == "health-stuck") {  // the classic scenario's numbers
+      HealthView& h = r.v.health;
+      h.stuck_hint = true;
+      h.stuck_s = 22.0f;
+      h.gpu_util_pct = 95.0f;
+      h.gpu_power_w = 22.0f;
+      h.gpu_temp_c = 86.0f;
+      h.zone_temp_c = 95.0f;
+    }
+  } else if (n == "agents" || n == "agents-stuck") {
+    r.page = P::AGENTS;
+    if (n == "agents-stuck") r.v = scenario("stuck");
+  } else if (n == "agents-detail" || n == "agents-detail-q" || n == "agents-armed") {
+    r.page = P::AGENTS;
+    r.agent_sel = n == "agents-detail-q" ? 1 : 0;
+    if (n == "agents-armed") {  // a risky OK waiting for its second tap
+      AgentsHit h{AgentsHit::ACT, 0, "ok"};
+      agentsConfirm(r.agents, h, r.now, r.arm);
+      r.armed_agent = true;
+      agentsArmStatus(r.arm, r.agents.status, sizeof r.agents.status);
+      r.agents.prompt = true;
+      r.agents.quiet = false;
+    }
+  } else if (n == "agents-presets") {
+    r.page = P::AGENTS;
+    r.presets = true;
+    parsePresets("1|claude\n2|codex\n3|pi\n4|opencode\n5|review\n", r.agents.presets);
+  } else if (n == "keys" || n == "keys-agent" || n == "keys-model" || n == "keys-armed") {
+    r.page = P::KEYS;
+    demoKeys(r.keys, n == "keys-armed" ? "keys" : n.c_str());
+    if (n == "keys-armed") {
+      r.armed = 10;
+      r.keys.prompt = true;
+      snprintf(r.keys.status, sizeof r.keys.status, "tap again: %s", r.keys.label[10]);
+    }
+  } else if (n.rfind("ask-", 0) == 0) {
+    r.page = P::ASK;
+    demoAsk(r.ask, n.c_str() + 4);
+    r.ask.started_ms = r.now - 12000;
+  } else if (n == "models" || n == "models-armed" || n == "models-p2" || n.rfind("swap-", 0) == 0 || n == "models-down") {
+    r.page = P::MODELS;
+    r.models = demoModelsFor(n == "models-down" ? "models" : n.c_str());
+    if (n == "models-down") snprintf(r.models.state, sizeof r.models.state, "cockpit down");
+  } else if (n == "settings") {
+    r.page = P::SETTINGS;
+    r.settings.list_page = pages::themePageOf(r.theme);
+  } else return false;
+  return true;
+}
+
+// A page still, named "page-<name>"; launcher: the launcher open over it.
+void pageStill(const std::string& name, const char* theme_name, bool launcher = false) {
+  Run r;
+  r.v = scenario("busy");
+  r.theme = theme::find(theme_name);
+  if (!pageSetup(r, name)) {
+    fprintf(stderr, "unknown page %s\n", name.c_str());
+    return;
+  }
+  if (launcher) r.ui.swipeUp(r.model());
+  r.now += 2000;  // past any entry pulse and the launcher's growth
+  r.frame("warm");
+  r.now += 1000;
+  if (r.page == pages::Page::ASK) r.ask.started_ms = r.now - 12000;
+  r.frame(("page-" + name).c_str());
+  writePpm("page-" + name + (launcher ? "-launcher" : ""));
+}
+
+// Full repaint of one page (what a page change costs), averaged.
+double pageFullUs(const std::string& name, int* px) {
+  Run r;
+  r.v = scenario("busy");
+  if (name != "home") pageSetup(r, name);
+  r.now += 3000;
+  double sum = 0;
+  const int N = 30;
+  for (int k = 0; k < N; k++) {
+    r.pr.invalidate();
+    auto t0 = std::chrono::steady_clock::now();
+    *px = r.frame("bench-page");
+    sum += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+  }
+  return sum / N;
+}
+
 // Calibration: the classic renderer's full repaint on the host, for the same machine's ratio.
 double classicFullUs() {
   Grid g;
@@ -261,6 +368,104 @@ int main(int argc, char** argv) {
     strcpy(r.v.server, "dgx-2");
     r.ui.serverChanged(0, 1, r.now);
   });
+
+  // Every page, in the tiled interface (each next to its classic twin in the preview).
+  for (const char* n : {"graphs", "graphs-stale", "health", "health-hot", "health-stuck", "agents", "agents-stuck", "agents-detail",
+                        "agents-detail-q", "agents-armed", "agents-presets", "keys", "keys-agent", "keys-model", "keys-armed",
+                        "ask-list", "ask-wait", "ask-answer", "ask-failed", "models", "models-armed", "models-p2", "models-down",
+                        "swap-loading", "swap-ready", "swap-failed", "settings"})
+    pageStill(n, T);
+  pageStill("agents", T, true);
+  for (const char* t : {"cyanotype", "drafting-film", "okabe-ito", "SYSTEM-D"}) {
+    Run r;
+    r.v = scenario("busy");
+    r.theme = theme::find(t);
+    pageSetup(r, "agents");
+    r.now += 2000;
+    r.frame("warm");
+    writePpm(std::string("page-agents-theme-") + t);
+    Run q;
+    q.v = scenario("busy");
+    q.theme = theme::find(t);
+    pageSetup(q, "settings");
+    q.now += 2000;
+    q.frame("warm");
+    writePpm(std::string("page-settings-theme-") + t);
+  }
+
+  // Page motion: a working creature's step (once a second), the stuck band arriving over the Agents
+  // page, Ask's progress bar, the launcher over a page.
+  {
+    Run r;
+    r.v = scenario("busy");
+    r.theme = theme::find(T);
+    pageSetup(r, "agents");
+    r.now += 3000;
+    r.frame("warm");
+    for (int i = 0; i < 4; i++) {
+      r.step = i;
+      r.now += 1000;
+      r.frame("anim-agents");
+      char fn[64];
+      snprintf(fn, sizeof fn, "anim-agents-%02d", i);
+      writePpm(fn);
+    }
+  }
+  {
+    Run r;
+    r.v = scenario("busy");
+    r.theme = theme::find(T);
+    pageSetup(r, "agents");
+    r.now += 3000;
+    r.frame("warm");
+    for (int i = 0; i < 36; i++) {
+      if (i == 3) r.v = scenario("stuck");
+      r.frame("anim-page-stuck");
+      char fn[64];
+      snprintf(fn, sizeof fn, "anim-page-stuck-%02d", i);
+      writePpm(fn);
+      r.now += tile::FRAME_MS;
+    }
+  }
+  {
+    Run r;
+    r.v = scenario("busy");
+    r.theme = theme::find(T);
+    pageSetup(r, "ask-wait");
+    r.ask.started_ms = r.now;
+    r.frame("warm");
+    for (int i = 0; i < 10; i++) {
+      r.now += tile::ASK_FRAME_MS;
+      r.frame("anim-ask");
+      char fn[64];
+      snprintf(fn, sizeof fn, "anim-ask-%02d", i);
+      writePpm(fn);
+    }
+  }
+  {
+    Run r;
+    r.v = scenario("busy");
+    r.theme = theme::find(T);
+    pageSetup(r, "models");
+    r.now += 3000;
+    r.frame("warm");
+    r.now += 1500;
+    r.frame("warm");
+    r.ui.swipeUp(r.model());
+    for (int i = 0; i < 9; i++) {
+      r.frame("anim-page-launcher");
+      char fn[64];
+      snprintf(fn, sizeof fn, "anim-page-launcher-%02d", i);
+      writePpm(fn);
+      r.now += tile::FRAME_MS;
+    }
+  }
+  // What a page change costs: a full repaint of each page.
+  for (const char* n : {"home", "graphs", "health", "agents", "agents-detail", "keys", "ask-answer", "models", "settings"}) {
+    int px = 0;
+    const double us = pageFullUs(n, &px);
+    fprintf(stats, "# page full %s: %.1f us %d px\n", n, us, px);
+  }
 
   fprintf(stats, "# classic full repaint (host): %.1f us\n", classicFullUs());
   // Full repaint of the tiled dashboard, averaged.

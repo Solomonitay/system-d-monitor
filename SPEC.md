@@ -669,8 +669,14 @@ same corner or **done** goes back.
 
 ### 7.7 Tiled interface (local addition, prototype)
 
-Chosen in Settings (row 5 above); replaces the Overview, every other page
-stays as described here. It does not use the character grid: `src/tile`
+Chosen in Settings (row 5 above); replaces the Overview and draws its own
+version of every other page (Graphs, Health, Agents, Keys, Ask, Models,
+Settings). Each tiled page's hit test (`src/tile/pages.h`) returns the
+classic page's result type, so the two-tap confirmations, guards and
+network calls in `main.cpp` are shared, and the data each page shows is
+the one described in this section. The tiled pages have no NAV zone: pages
+change through the launcher, `⌂`, the need-you chip and horizontal swipes
+(with one server). It does not use the character grid: `src/tile`
 draws anti-aliased pixels from a display list that is diffed frame to frame
 (only changed rectangles are redrawn, through the classic screen's band
 buffer). Layout, states, motion and touch:
@@ -948,8 +954,10 @@ src/ui/       view.h  fmt.cpp  widgets.cpp  chrome.cpp  alerts.cpp  page_overvie
               page_graphs.cpp  page_agents.cpp  page_keys.cpp  page_models.cpp
               page_health.cpp  sign.cpp  demo_view.cpp
 src/tile/     (tiled interface, §7.7) canvas.cpp (AA primitives)  scene.cpp (display list +
-              dirty-rectangle presenter)  ui.cpp (layout, panes, launcher, motion)
-              assets.h (generated fonts + icons)
+              dirty-rectangle presenter)  ui.cpp (layout, panes, status bar, launcher,
+              motion)  kit.cpp (shared cards, buttons, pagers)  page_data.cpp (Graphs,
+              Health)  page_agents.cpp  page_bridge.cpp (Keys, Ask, Models)
+              page_settings.cpp  pages.h (hit tests)  assets.h (generated fonts + icons)
 test/fixtures/tensorfold-1.1.8-idle/  metrics.txt health.json v1_models.json
 test/fixtures/tensorfold-2026-11-03-idle/  (same files, later build, §4.1)
 test/fixtures/tensorfold-2026-11-08-idle/  health.json (2.7 KB /health, §4.1)
@@ -960,7 +968,8 @@ tools/render/screens.py  (README screenshots)  tools/render/social_preview.sh  (
 third_party/terminus/  ter-u20n.bdf ter-u20b.bdf OFL.TXT
 third_party/dejavu/    DejaVuSansMono(-Bold).ttf LICENSE (tiled interface)
 tools/tile/  mkassets.py (fonts + icons)  render_tile.cpp  preview.py  facts.json
-test/test_tile/  (tiled interface: pixels, dirty redraw, motion, touch)
+tools/render/demo_pages.h  (demo agents, models, prompts, keypads for both renderers)
+test/test_tile/  (tiled interface: pixels, dirty redraw, motion, touch, page hit tests)
 ```
 
 - `ui/widgets` holds the §7 visual language: the closed `├─┤ title ├──┤`

@@ -213,18 +213,29 @@ the time it was on screen. A server that's down is retried every 9 s at most.
 Settings → **Interface** → `tiled` swaps the Overview for a tiled dashboard
 in the spirit of a tiling Wayland desktop: a slim status bar and three
 rounded panes with anti-aliased text and icons, a launcher overlay, and
-short animations that mean something. Everything else (Graphs, Health,
-Agents, Keys, Ask, Models, Settings) stays the classic page, and going home
-from one comes back here. It takes its colours from the theme in use.
+short animations that mean something. Every page has a tiled version
+(Graphs, Health, Agents, Models, Keys, Ask, Settings); they do what the
+classic pages do, with the same two-tap confirmations. It takes its colours
+from the theme in use.
 
 | Normal | Request stuck | Launcher |
 |---|---|---|
 | ![tiled](docs/images/tiled/normal.png) | ![tiled, stuck](docs/images/tiled/stuck.png) | ![tiled launcher](docs/images/tiled/launcher.png) |
 
+| Agents | Agent detail | Models |
+|---|---|---|
+| ![tiled agents](docs/images/tiled/page-agents.png) | ![tiled agent detail](docs/images/tiled/page-agents-detail.png) | ![tiled models](docs/images/tiled/page-models.png) |
+
+| Health, stuck | Keys | Settings |
+|---|---|---|
+| ![tiled health](docs/images/tiled/page-health-stuck.png) | ![tiled keys](docs/images/tiled/page-keys.png) | ![tiled settings](docs/images/tiled/page-settings.png) |
+
 | Touch (tiled) | Does |
 |---|---|
 | tap a **pane** | focus it full-size (more detail); tap again or swipe down to go back |
-| tap **▦** (top-left), **swipe up**, or **hold 1 s** and lift | launcher: Graphs, Health, Agents, Models, Keys, Ask, Settings, Classic, Sleep, theme ‹ ›, brightness ‹ › |
+| tap **▦** (top-left), **swipe up**, or **hold 1 s** and lift | launcher: Home, Graphs, Health, Agents, Models, Keys, Ask, Settings, Classic, Sleep, theme ‹ ›, brightness ‹ › (on every page) |
+| tap **⌂** (next to ▦, on every page) | back to the dashboard |
+| tap the **need-you chip** in the status bar | Agents |
 | **swipe left / right**, or tap a numbered chip | another server (with one server: previous / next page) |
 | **hold 3 s** | screen off, as everywhere |
 
@@ -238,7 +249,16 @@ from one comes back here. It takes its colours from the theme in use.
   health exporter it shows throughput and a KV-cache gauge instead.
 - **Stuck, stale and down are loud:** the whole status bar becomes an orange
   (stuck, stale) or red (down, no Wi-Fi) band with the reason, and the
-  activity pane's frame thickens and pulses twice.
+  activity pane's frame thickens and pulses twice. The band stays across
+  every page.
+- **Pages:** Graphs (three chart cards with now / avg / max / min), Health
+  (a verdict strip, a GPU card with a temperature gauge, a machine card),
+  Agents (a 4 × 4 grid of creatures with filled state bars; blocked and
+  question tiles get a thick frame; tap one for its text and its answer
+  buttons, two taps to send), Models (rows with state pills, a swap ladder),
+  Keys and Ask (big keys, two taps where the bridge asks for it) and
+  Settings (steppers, `classic | tiled`, and the themes drawn in their own
+  colours).
 
 The prototype's limits, measurements and what is left to build:
 [`docs/plans/2026-12-20-tiled-interface-design.md`](docs/plans/2026-12-20-tiled-interface-design.md).

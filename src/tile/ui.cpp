@@ -24,6 +24,8 @@
 // gets louder pulses its frame twice. Everything else is still.
 #include "tile/ui.h"
 
+#include "tile/kit.h"
+
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -74,32 +76,7 @@ Palette palette(const theme::Theme& t) {
 
 namespace {
 
-// ---- small helpers --------------------------------------------------------------------------
-
-// Copies at most `cols` codepoints of s into out, with … in the last column when cut.
-void fit(char* out, size_t n, const char* s, int cols) {
-  if (cols <= 0 || n < 4) {
-    if (n) out[0] = '\0';
-    return;
-  }
-  const char* p = s;
-  int k = 0;
-  while (*p && k < cols) {
-    const char* q = p;
-    utf8Next(q);
-    p = q;
-    k++;
-  }
-  if (!*p) {
-    snprintf(out, n, "%s", s);
-    return;
-  }
-  // Cut: keep cols-1 codepoints and add the ellipsis.
-  p = s;
-  for (int i = 0; i < cols - 1; i++) utf8Next(p);
-  const int bytes = (int)(p - s);
-  snprintf(out, n, "%.*s\xE2\x80\xA6", bytes, s);
-}
+using namespace kit;
 
 Rect paneRect(Pane p) {
   return p == Pane::ACTIVITY ? PANE_ACTIVITY : p == Pane::MODEL ? PANE_MODEL : p == Pane::GPU ? PANE_GPU : PANE_FULL;
@@ -110,48 +87,6 @@ Rect lerp(const Rect& a, const Rect& b, float t) {
   return Rect{l(a.x, b.x), l(a.y, b.y), l(a.w, b.w), l(a.h, b.h)};
 }
 
-bool inside(const Rect& r, int x, int y) { return x >= r.x && x < r.right() && y >= r.y && y < r.bottom(); }
-
-// The server state as the interface shows it.
-struct StateLook {
-  const char* word;  // status bar pill
-  const char* hero;  // XL word in the activity pane when there is no number to show (nullptr: number)
-  Loud loud;
-};
-
-StateLook look(const View& v) {
-  switch (v.state) {
-    case ServerState::IDLE: return {"IDLE", "IDLE", Loud::CALM};
-    case ServerState::BUSY: return {"BUSY", nullptr, Loud::CALM};
-    case ServerState::WARMING: return {"WARM", nullptr, Loud::CALM};
-    case ServerState::STUCK: return {"STUCK", "STUCK", Loud::WAIT};
-    case ServerState::RESTART: return {"RESTART", "RESTART", Loud::WAIT};
-    case ServerState::STALE: return {"STALE", nullptr, Loud::WAIT};
-    case ServerState::DOWN: return {"DOWN", "DOWN", Loud::FAIL};
-    case ServerState::NO_WIFI: return {"NO WIFI", "NO WIFI", Loud::FAIL};
-    case ServerState::CONNECTING: return {"WAIT", "CONNECT", Loud::WAIT};
-    default: return {"UNKNOWN", "UNKNOWN", Loud::FAIL};
-  }
-}
-
-bool frozen(const View& v) {  // the numbers on screen are not live
-  return v.state == ServerState::STALE || v.state == ServerState::DOWN || v.state == ServerState::NO_WIFI ||
-         v.state == ServerState::UNKNOWN || v.state == ServerState::CONNECTING;
-}
-
-int levelOf(float x, float warn, float crit) {
-  if (isnan(x)) return 0;
-  if (crit > 0 && x >= crit) return 2;
-  if (warn > 0 && x >= warn) return 1;
-  return 0;
-}
-
-// The time of day from the view's clock ("11-02-26 12:47:33 PM" → "12:47:33 PM").
-const char* clockTime(const View& v) {
-  const char* sp = strchr(v.clock, ' ');
-  return sp ? sp + 1 : v.clock[0] ? v.clock : "--:--";
-}
-
 // Decode speed → token flow speed in px/s: visible at a trickle, quick but readable when fast.
 float flowSpeed(float tg) {
   if (isnan(tg) || tg <= 0.0f) return 0.0f;
@@ -160,59 +95,6 @@ float flowSpeed(float tg) {
 }
 
 // ---- the builder ----------------------------------------------------------------------------
-
-struct Ctx {
-  Scene& s;
-  const Model& m;
-  const View& v;
-  Palette p;
-  StateLook st;
-  bool frozen;
-  alerts::Alert alert;
-  // Fades a data colour toward the pane when the numbers aren't live.
-  uint16_t data(uint16_t c) const { return frozen ? mix(p.pane1, c, 45) : c; }
-  uint16_t stateFill(Loud l) const { return l == Loud::FAIL ? p.fail : l == Loud::WAIT ? p.wait : p.ok; }
-  uint16_t stateInk(Loud l) const { return l == Loud::FAIL ? p.fail_ink : l == Loud::WAIT ? p.wait_ink : p.ok_ink; }
-};
-
-// Pane chrome: shadow-free card with a dithered gradient, a hairline frame (or the focus /
-// state frame), and a title row with an icon. Returns the content top.
-int card(Ctx& c, const Rect& r, int icon_id, const char* title, const char* meta, uint16_t frame, int frame_t,
-         uint16_t tint = 0, int tint_pct = 0) {
-  const uint16_t top = tint_pct ? mix(c.p.pane0, tint, tint_pct) : c.p.pane0;
-  const uint16_t bottom = tint_pct ? mix(c.p.pane1, tint, tint_pct / 3) : c.p.pane1;
-  c.s.gradient(r, RADIUS, top, bottom);
-  c.s.frame(r, RADIUS, frame_t, frame);
-  c.s.icon(r.x + 12, r.y + 10, icon_id, 16, frame_t > 1 ? frame : c.p.title);
-  c.s.text(r.x + 34, r.y + 11, F_SB, title, c.p.label);
-  if (meta && meta[0]) {
-    char buf[48];
-    const int cols = (r.w - 60 - (int)strlen(title) * 7) / 7;
-    fit(buf, sizeof buf, meta, cols);
-    c.s.textRight(r.right() - 12, r.y + 11, F_S, buf, c.p.dim);
-  }
-  return r.y + 32;
-}
-
-// A filled pill with text: returns its left x. right-aligned at `right`.
-int pill(Ctx& c, int right, int y, uint8_t font, const char* text, uint16_t fillc, uint16_t ink, int h = 22) {
-  const Font& f = fontById(font);
-  const int w = textWidth(f, text) + 20;
-  const Rect r{(int16_t)(right - w), (int16_t)y, (int16_t)w, (int16_t)h};
-  c.s.roundRect(r, h / 2, fillc);
-  c.s.text(r.x + 10, y + (h - f.line) / 2, font, text, ink);
-  return r.x;
-}
-
-// Horizontal meter: track and a rounded fill of frac (0..1).
-void meter(Ctx& c, const Rect& r, float frac, uint16_t col) {
-  c.s.roundRect(r, r.h / 2, mix(c.p.pane1, c.p.dim, 30));
-  if (isnan(frac) || frac <= 0.0f) return;
-  if (frac > 1.0f) frac = 1.0f;
-  int w = (int)lroundf(r.w * frac);
-  if (w < r.h) w = r.h;
-  c.s.roundRect(Rect{r.x, r.y, (int16_t)w, r.h}, r.h / 2, col);
-}
 
 // ---- status bar -------------------------------------------------------------------------------
 
@@ -256,7 +138,7 @@ void statusBar(Ctx& c, const Ui& ui, int pressed, int glide_from, int glide_to, 
   if (glide_from >= 0 && glide_t < 1.0f) at = glide_from + (glide_to - glide_from) * easeOut(glide_t);
   c.s.roundRect(Rect{(int16_t)lroundf(x + at * 30), 4, 26, 24}, 9, c.p.accent);
   for (int i = 0; i < n; i++) {
-    char d[4];
+    char d[12];
     snprintf(d, sizeof d, "%d", i + 1);
     const bool lit = i == v.server_index && (glide_from < 0 || glide_t >= 1.0f);
     c.s.textCentre(x + i * 30 + 13, 7, F_MB, d, lit ? c.p.ink : c.p.label);
@@ -655,6 +537,132 @@ void gpuPane(Ctx& c, const Rect& r, bool expanded, int frame_t, uint16_t frame) 
   c.s.text(x, y + 4, F_S, peaks, c.p.dim);
 }
 
+// ---- page status bar ------------------------------------------------------------------------
+// Pages other than the dashboard: [▦][⌂] icon Title, then the server chips (Graphs, Health with several
+// servers) and an agents chip when agents need the user (not on Agents); right: the state pill and the
+// clock. A loud state takes the whole bar as on the dashboard, with the page title kept at its left.
+
+struct PageBar {
+  int title_x = 0;
+  Rect chips[4];
+  int n_chips = 0;
+  Rect need;          // empty: no chip
+  bool need_short = false;  // only the count fits
+  int pill_x = 0;     // where the state pill starts
+};
+
+// The right-hand cluster (state pill, clock): its left edge.
+int rightCluster(const View& v) {
+  char word[16];
+  snprintf(word, sizeof word, "\xE2\x97\x8F %s", look(v).word);
+  return 468 - textWidth(fontById(F_SB), clockTime(v)) - 8 - (textWidth(fontById(F_SB), word) + 20);
+}
+
+bool barBand(const View& v) { return look(v).loud != Loud::CALM || alerts::top(v).level != alerts::NONE; }
+
+PageBar pageBar(const Model& m) {
+  PageBar b;
+  const View& v = *m.v;
+  b.title_x = BAR_HOME.right() + 10;
+  if (barBand(v)) return b;
+  int x = b.title_x + 22 + textWidth(fontById(F_MB), pageTitle(m.page)) + 12;
+  if ((m.page == pages::Page::GRAPHS || m.page == pages::Page::HEALTH) && v.server_count > 1) {
+    b.n_chips = v.server_count > 4 ? 4 : v.server_count;
+    for (int i = 0; i < b.n_chips; i++) b.chips[i] = Rect{(int16_t)(x + i * 30), 4, 26, 24};
+    x += b.n_chips * 30 + 4;
+  }
+  b.pill_x = rightCluster(v);
+  if (m.page != pages::Page::AGENTS && m.agents && m.agents->need > 0) {
+    char t[24];
+    snprintf(t, sizeof t, "%d need you", m.agents->need);
+    int w = textWidth(fontById(F_SB), t) + 32;
+    if (x + w > b.pill_x - 6) {  // tight: the count alone
+      snprintf(t, sizeof t, "%d", m.agents->need);
+      w = textWidth(fontById(F_SB), t) + 32;
+      b.need_short = true;
+    }
+    if (x + w <= b.pill_x - 6) b.need = Rect{(int16_t)x, 5, (int16_t)w, 22};
+  }
+  return b;
+}
+
+void pageStatusBar(Ctx& c, int pressed, int pulse) {
+  const View& v = c.v;
+  const Model& m = c.m;
+  const PageBar b = pageBar(m);
+  const bool band = barBand(v);
+  const Loud l = c.barLoud();
+  uint16_t ink = c.p.text;
+  if (band) {
+    const uint16_t fillc = c.stateFill(l);
+    ink = c.stateInk(l);
+    c.s.roundRect(Rect{4, 2, 472, 28}, 10, fillc);
+    if (pulse) c.s.frame(Rect{4, 2, 472, 28}, 10, pulse, mix(fillc, ink, 45));
+  }
+  const uint16_t btn = band ? mix(c.stateFill(l), ink, 18) : c.p.raised;
+  for (int k = 0; k < 2; k++) {
+    const Rect r = k ? BAR_HOME : BAR_LAUNCH;
+    const bool down = pressed == 30 + k;
+    c.s.roundRect(r, 9, down ? c.p.accent : btn);
+    c.s.icon(r.x + 9, r.y + 4, k ? ICON_HOME : ICON_GRID, 16, down ? c.p.ink : band ? ink : c.p.title);
+  }
+  int x = b.title_x;
+  c.s.icon(x, 8, pageIcon(m.page), 16, band ? ink : c.p.accent);
+  x = c.s.text(x + 22, 7, F_MB, pageTitle(m.page), band ? ink : c.p.title);
+  if (band) {
+    char msg[64], shown[48];
+    if (c.alert.level != alerts::NONE) snprintf(msg, sizeof msg, "%s", c.alert.text);
+    else if (v.status[0]) snprintf(msg, sizeof msg, "%s \xC2\xB7 %s", c.st.word, v.status);
+    else snprintf(msg, sizeof msg, "%s", c.st.word);
+    const int clock_x = 468 - textWidth(fontById(F_SB), clockTime(v));
+    c.s.icon(x + 8, 8, l == Loud::FAIL ? ICON_CROSS : ICON_WARN, 16, ink);
+    fit(shown, sizeof shown, msg, (clock_x - 12 - (x + 30)) / 9);
+    c.s.text(x + 30, 7, F_MB, shown, ink);
+    c.s.textRight(468, 8, F_SB, clockTime(v), ink);
+    return;
+  }
+  for (int i = 0; i < b.n_chips; i++) {
+    const bool lit = i == v.server_index;
+    c.s.roundRect(b.chips[i], 9, lit ? c.p.accent : c.p.raised);
+    char d[12];
+    snprintf(d, sizeof d, "%d", i + 1);
+    c.s.textCentre(b.chips[i].x + 13, 7, F_MB, d, lit ? c.p.ink : c.p.label);
+  }
+  if (!b.need.empty()) {
+    char t[24];
+    snprintf(t, sizeof t, b.need_short ? "%d" : "%d need you", m.agents->need);
+    const bool down = pressed == 32;
+    c.s.roundRect(b.need, 11, down ? c.p.accent : c.p.wait);
+    c.s.icon(b.need.x + 8, b.need.y + 3, ICON_BOT, 16, down ? c.p.ink : c.p.wait_ink);
+    c.s.text(b.need.x + 26, b.need.y + 3, F_SB, t, down ? c.p.ink : c.p.wait_ink);
+  }
+  const int cx = c.s.textRight(468, 8, F_SB, clockTime(v), c.p.text);
+  char word[16];
+  snprintf(word, sizeof word, "\xE2\x97\x8F %s", c.st.word);
+  pill(c, cx - 8, 5, F_SB, word, mix(c.p.bg, c.p.ok, 22), c.p.ok);
+}
+
+// ---- update screen -----------------------------------------------------------------------------
+
+void otaScreen(Ctx& c) {
+  c.s.fill(Rect{0, 0, SCREEN, SCREEN}, c.p.bg);
+  const Rect r{40, 176, 400, 128};
+  const bool err = c.m.ota_error;
+  panel(c, r, err ? c.p.fail : c.p.accent, err ? 3 : 2, err ? c.p.fail : 0, err ? 14 : 0);
+  c.s.icon(r.x + 20, r.y + 20, err ? ICON_CROSS : ICON_FLOW, 22, err ? c.p.fail : c.p.accent);
+  c.s.text(r.x + 52, r.y + 22, F_MB, err ? "Update failed" : "Updating firmware", c.p.label);
+  char t[32];
+  fit(t, sizeof t, c.m.ota, 24);
+  c.s.text(r.x + 20, r.y + 60, F_L, t, err ? c.p.fail : c.p.title);
+  // The percentage as a bar, when the text carries one ("UPDATING  42%").
+  const char* pct = strchr(c.m.ota, '%');
+  if (pct && !err) {
+    const char* d = pct;
+    while (d > c.m.ota && d[-1] >= '0' && d[-1] <= '9') d--;
+    meter(c, Rect{(int16_t)(r.x + 20), (int16_t)(r.bottom() - 26), (int16_t)(r.w - 40), 8}, atoi(d) / 100.0f, c.p.accent);
+  }
+}
+
 // ---- launcher -----------------------------------------------------------------------------
 
 struct ItemLook {
@@ -662,17 +670,16 @@ struct ItemLook {
   const char* label;
 };
 const ItemLook ITEMS[(int)Item::COUNT] = {
-    {ICON_GRAPH, "Graphs"}, {ICON_HEART, "Health"},   {ICON_BOT, "Agents"},
-    {ICON_LIST, "Models"},  {ICON_KEY, "Keys"},       {ICON_CHAT, "Ask"},
-    {ICON_GEAR, "Settings"}, {ICON_LAYOUT, "Classic"}, {ICON_MOON, "Sleep"},
+    {ICON_HOME, "Home"},     {ICON_GRAPH, "Graphs"},  {ICON_HEART, "Health"},  {ICON_BOT, "Agents"}, {ICON_LIST, "Models"},
+    {ICON_KEY, "Keys"},      {ICON_CHAT, "Ask"},      {ICON_GEAR, "Settings"}, {ICON_LAYOUT, "Classic"}, {ICON_MOON, "Sleep"},
 };
 
 Rect itemRect(int i) {
-  const int col = i % 3, row = i / 3;
-  return Rect{(int16_t)(LAUNCHER.x + 12 + col * 140), (int16_t)(LAUNCHER.y + 50 + row * 78), 128, 70};
+  const int col = i % 5, row = i / 5;
+  return Rect{(int16_t)(LAUNCHER.x + 12 + col * 82), (int16_t)(LAUNCHER.y + 50 + row * 80), 76, 72};
 }
-constexpr Rect THEME_ROW{LAUNCHER.x + 12, LAUNCHER.y + 290, LAUNCHER.w - 24, 50};
-constexpr Rect BRIGHT_ROW{LAUNCHER.x + 12, LAUNCHER.y + 346, LAUNCHER.w - 24, 50};
+constexpr Rect THEME_ROW{LAUNCHER.x + 12, LAUNCHER.y + 216, LAUNCHER.w - 24, 50};
+constexpr Rect BRIGHT_ROW{LAUNCHER.x + 12, LAUNCHER.y + 274, LAUNCHER.w - 24, 50};
 
 bool itemEnabled(Item it, const Model& m) {
   using pages::Page;
@@ -684,6 +691,20 @@ bool itemEnabled(Item it, const Model& m) {
     case Item::KEYS: return m.page_mask & pages::pageBit(Page::KEYS);
     case Item::ASK: return m.page_mask & pages::pageBit(Page::ASK);
     default: return true;
+  }
+}
+
+// The launcher item of the page on screen (marked "you are here").
+Item itemOf(pages::Page p) {
+  switch (p) {
+    case pages::Page::GRAPHS: return Item::GRAPHS;
+    case pages::Page::HEALTH: return Item::HEALTH;
+    case pages::Page::AGENTS: return Item::AGENTS;
+    case pages::Page::MODELS: return Item::MODELS;
+    case pages::Page::KEYS: return Item::KEYS;
+    case pages::Page::ASK: return Item::ASK;
+    case pages::Page::SETTINGS: return Item::SETTINGS;
+    default: return Item::HOME;
   }
 }
 
@@ -700,7 +721,7 @@ void stepRow(Ctx& c, const Rect& r, int icon_id, const char* label, const char* 
 }
 
 void launcher(Ctx& c, int pressed, bool content) {
-  c.s.shade(Rect{0, 0, SCREEN, SCREEN}, c.p.bg, 22);  // the dashboard recedes (stands in for blur)
+  c.s.shade(Rect{0, 0, SCREEN, SCREEN}, c.p.bg, 22);  // the page recedes (stands in for blur)
   if (!content) return;
   const Rect& L = LAUNCHER;
   c.s.gradient(L, 16, c.p.raised, c.p.pane0);
@@ -711,15 +732,17 @@ void launcher(Ctx& c, int pressed, bool content) {
   fit(sub, sizeof sub, c.v.server, 14);
   c.s.text(L.x + 46 + 7 * 9, L.y + 17, F_S, sub, c.p.dim);
   c.s.icon(L.right() - 36, L.y + 14, ICON_CROSS, 22, pressed == 29 ? c.p.accent : c.p.label);
+  const Item here = itemOf(c.m.page);
   for (int i = 0; i < (int)Item::COUNT; i++) {
     const Rect r = itemRect(i);
     const bool on = itemEnabled((Item)i, c.m);
     const bool down = pressed == 10 + i && on;
+    const bool cur = (Item)i == here;
     c.s.roundRect(r, 12, down ? c.p.accent : c.p.pane1);
-    if (!down) c.s.frame(r, 12, 1, mix(c.p.pane1, c.p.border, 70));
-    const uint16_t ic = down ? c.p.ink : on ? c.p.title : mix(c.p.pane1, c.p.dim, 55);
-    c.s.icon(r.x + (r.w - 22) / 2, r.y + 12, ITEMS[i].icon, 22, ic);
-    c.s.textCentre(r.x + r.w / 2, r.y + 42, F_S, ITEMS[i].label, down ? c.p.ink : on ? c.p.label : ic);
+    if (!down) c.s.frame(r, 12, cur ? 2 : 1, cur ? c.p.accent : mix(c.p.pane1, c.p.border, 70));
+    const uint16_t ic = down ? c.p.ink : cur ? c.p.accent : on ? c.p.title : mix(c.p.pane1, c.p.dim, 55);
+    c.s.icon(r.x + (r.w - 22) / 2, r.y + 13, ITEMS[i].icon, 22, ic);
+    c.s.textCentre(r.x + r.w / 2, r.y + 44, F_S, ITEMS[i].label, down ? c.p.ink : cur ? c.p.accent : on ? c.p.label : ic);
   }
   stepRow(c, THEME_ROW, ICON_DROP, "Theme", c.m.theme ? c.m.theme->name : "", pressed == 20, pressed == 21);
   char b[8];
@@ -735,6 +758,7 @@ void Ui::reset() {
   focus_ = morph_pane_ = Pane::NONE;
   launcher_ = false;
   pressed_ = -1;
+  press_x_ = press_y_ = -1;
   server_from_ = server_to_ = -1;
   pulsing_ = false;
 }
@@ -744,6 +768,7 @@ void Ui::openLauncher(uint32_t now) {
   launcher_ = true;
   launcher_t0_ = now;
   pressed_ = -1;
+  press_x_ = press_y_ = -1;
 }
 
 void Ui::toggleLauncher(const Model& m) {
@@ -756,7 +781,7 @@ bool Ui::swipeDown(const Model& m) {
     launcher_ = false;
     return true;
   }
-  if (focus_ != Pane::NONE) {
+  if (m.page == pages::Page::OVERVIEW && focus_ != Pane::NONE) {
     collapse(m.now);
     return true;
   }
@@ -789,15 +814,20 @@ bool Ui::animating(uint32_t now) const {
 }
 
 uint32_t Ui::frameDue(const Model& m) const {
+  if (m.ota) return 0;
   if (animating(m.now)) return FRAME_MS;
+  if (launcher_) return 0;
+  if (m.page == pages::Page::ASK && m.ask && m.ask->mode == AskView::WAIT) return ASK_FRAME_MS;
+  if (m.page != pages::Page::OVERVIEW) return 0;
   const View& v = *m.v;
   const bool moving = (v.activity == Activity::GENERATING || v.activity == Activity::PREFILLING) && !frozen(v) &&
-                      v.state != ServerState::STUCK && !launcher_;
+                      v.state != ServerState::STUCK;
   return moving ? FRAME_MS : 0;
 }
 
 void Ui::press(int x, int y, const Model& m) {
   pressed_ = -1;
+  press_x_ = press_y_ = -1;
   if (launcher_) {
     for (int i = 0; i < (int)Item::COUNT; i++)
       if (inside(itemRect(i), x, y)) pressed_ = 10 + i;
@@ -806,7 +836,17 @@ void Ui::press(int x, int y, const Model& m) {
     if (y < LAUNCHER.y + 46 && x > LAUNCHER.right() - 60) pressed_ = 29;
     return;
   }
-  (void)m;
+  if (m.page != pages::Page::OVERVIEW) {
+    if (y < BAR_H) {
+      if (x < BAR_LAUNCH.right() + 4) pressed_ = 30;
+      else if (x < BAR_HOME.right() + 4) pressed_ = 31;
+      else if (inside(pageBar(m).need, x, y)) pressed_ = 32;
+      return;
+    }
+    press_x_ = x;  // the page's button under the finger lights up
+    press_y_ = y;
+    return;
+  }
   if (y < BAR_H && x < BAR_LAUNCH.right() + 4) pressed_ = 30;
   else if (focus_ == Pane::NONE) {
     if (inside(PANE_ACTIVITY, x, y)) pressed_ = 0;
@@ -819,6 +859,7 @@ void Ui::press(int x, int y, const Model& m) {
 
 Action Ui::tap(int x, int y, const Model& m) {
   pressed_ = -1;
+  press_x_ = press_y_ = -1;
   if (launcher_) {
     if (!inside(LAUNCHER, x, y) || (y < LAUNCHER.y + 46 && x > LAUNCHER.right() - 60)) {
       launcher_ = false;
@@ -832,6 +873,19 @@ Action Ui::tap(int x, int y, const Model& m) {
       }
     if (inside(THEME_ROW, x, y)) return {Action::THEME, x < THEME_ROW.x + THEME_ROW.w / 2 ? -1 : +1};
     if (inside(BRIGHT_ROW, x, y)) return {Action::BRIGHTNESS, x < BRIGHT_ROW.x + BRIGHT_ROW.w / 2 ? -1 : +1};
+    return {Action::NONE, 0};
+  }
+  if (m.page != pages::Page::OVERVIEW) {
+    if (y >= BAR_H) return {Action::PAGE, 0};
+    if (x < BAR_LAUNCH.right() + 4) {
+      openLauncher(m.now);
+      return {Action::REDRAW, 0};
+    }
+    if (x < BAR_HOME.right() + 4) return {Action::LAUNCH, (int)Item::HOME};
+    const PageBar b = pageBar(m);
+    for (int i = 0; i < b.n_chips; i++)
+      if (inside(b.chips[i], x, y)) return {Action::SERVER, i};
+    if (inside(b.need, x, y)) return {Action::LAUNCH, (int)Item::AGENTS};
     return {Action::NONE, 0};
   }
   if (y < BAR_H) {
@@ -861,6 +915,7 @@ void Ui::build(Scene& s, const Model& m) {
   const View& v = *m.v;
   Ctx c{s, m, v, palette(*m.theme), look(v), frozen(v), alerts::top(v)};
   const uint32_t now = m.now;
+  if (m.ota) return otaScreen(c);
 
   // Advance the token flow at the current decode (or prefill) speed; it holds still otherwise.
   const bool generating = v.activity == Activity::GENERATING && !c.frozen && v.state != ServerState::STUCK;
@@ -890,6 +945,29 @@ void Ui::build(Scene& s, const Model& m) {
   }
 
   s.fill(Rect{0, 0, SCREEN, SCREEN}, c.p.bg);
+  if (m.page != pages::Page::OVERVIEW) {  // every other page: the page bar, the page, the launcher over it
+    c.px = press_x_;
+    c.py = press_y_;
+    pageStatusBar(c, pressed_, pulse_extra);
+    switch (m.page) {
+      case pages::Page::GRAPHS: graphsPage(c); break;
+      case pages::Page::HEALTH: healthPage(c); break;
+      case pages::Page::AGENTS: agentsPage(c); break;
+      case pages::Page::KEYS:
+        if (m.keys) keysPage(c, *m.keys, nullptr, ICON_KEY);
+        break;
+      case pages::Page::ASK: askPage(c); break;
+      case pages::Page::MODELS: modelsPage(c); break;
+      case pages::Page::SETTINGS: settingsPage(c); break;
+      default: break;
+    }
+    if (launcher_) {
+      const bool opening = now - launcher_t0_ < LAUNCH_MS;
+      launcher(c, pressed_, !opening);
+      if (opening) s.frame(lerp(BAR_LAUNCH, LAUNCHER, easeOut((now - launcher_t0_) / (float)LAUNCH_MS)), 16, 2, c.p.accent);
+    }
+    return;
+  }
   const float glide_t = server_from_ >= 0 ? (now - server_t0_) / (float)GLIDE_MS : 1.0f;
   if (server_from_ >= 0 && glide_t >= 1.0f) server_from_ = -1;
   statusBar(c, *this, pressed_, server_from_, server_to_, glide_t);

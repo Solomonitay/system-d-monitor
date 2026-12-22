@@ -50,6 +50,9 @@ void icon(Surface& s, int id, int size, int x, int y, uint16_t c);
 // Ring segment of an arc gauge: centre (cx, cy), outer radius ro, thickness t, from angle a0 to a1
 // in degrees clockwise from 12 o'clock (a1 > a0), round ends.
 void arc(Surface& s, int cx, int cy, int ro, int t, float a0, float a1, uint16_t c);
+// A 1-bit picture (the agents' creatures): h rows of w bits (w <= 16), the leftmost pixel in bit w-1,
+// each pixel a scale x scale square in c, top-left at (x, y).
+void bits(Surface& s, const uint16_t* rows, int w, int h, int x, int y, int scale, uint16_t c);
 // Area chart of n samples (NaN = gap) scaled to vmax, in r: a 2 px anti-aliased line in `line`,
 // the area under it fading from `fill` (at a32_top) to nothing at the bottom.
 void area(Surface& s, const Rect& r, const float* v, int n, float vmax, uint16_t line, uint16_t fill,

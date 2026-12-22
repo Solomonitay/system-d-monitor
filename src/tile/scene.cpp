@@ -162,6 +162,17 @@ void Scene::area(const Rect& r, const float* v, int n, float vmax, uint16_t line
   }
 }
 
+void Scene::bits(int x, int y, const uint16_t* rows, int w, int h, int scale, uint16_t c) {
+  if (Prim* p = add(Op::BITS, Rect{(int16_t)x, (int16_t)y, (int16_t)(w * scale), (int16_t)(h * scale)})) {
+    p->c0 = c;
+    p->p0 = (int16_t)scale;
+    p->p1 = (int16_t)w;
+    p->off = store(rows, sizeof(uint16_t) * h);
+    p->len = (uint16_t)(sizeof(uint16_t) * h);
+    seal(*p);
+  }
+}
+
 namespace {
 bool contains(const Rect& outer, const Rect& in) {
   return in.x >= outer.x && in.y >= outer.y && in.right() <= outer.right() && in.bottom() <= outer.bottom();
@@ -207,6 +218,14 @@ void Scene::render(Surface& s) const {
           const int n = p.len / (int)sizeof(float) > 128 ? 128 : p.len / (int)sizeof(float);
           memcpy(v, arena_ + p.off, n * sizeof(float));  // the arena is only byte-aligned
           tile::area(s, p.r, v, n, p.f0, p.c0, p.c1, p.a32);
+        }
+        break;
+      case Op::BITS:
+        if (p.off != 0xFFFF) {
+          uint16_t rows[16];
+          const int h = p.len / 2 > 16 ? 16 : p.len / 2;
+          memcpy(rows, arena_ + p.off, h * 2);
+          tile::bits(s, rows, p.p1, h, p.r.x, p.r.y, p.p0, p.c0);
         }
         break;
     }

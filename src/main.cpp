@@ -12,11 +12,12 @@
 //   hold 2.2 s anywhere            screen off (backlight); a tap turns it back on
 //   finger on the screen at boot   forget saved settings (back to config.h)
 //
-// Tiled interface (Settings → Interface → tiled; src/tile/ui.h), in place of the Overview:
-//   tap a pane                     focus it full-size; tap again (or swipe down) to go back
-//   tap ▦ (top-left), swipe up,    the launcher: other pages, theme, brightness, settings,
+// Tiled interface (Settings → Interface → tiled; src/tile/ui.h), every page:
+//   tap a pane (dashboard)         focus it full-size; tap again (or swipe down) to go back
+//   tap ▦ (top-left), swipe up,    the launcher: home, every page, theme, brightness, settings,
 //     or hold 0.7-2.2 s              classic interface, sleep
-//   swipe left / right             previous / next server (one server: previous / next page)
+//   tap ⌂ (top-left, pages)        back to the dashboard
+//   swipe left / right             dashboard: previous / next server (one server: page); pages: page
 //
 // One poller task per server (core 0) fetches the data; this loop (core 1)
 // handles touch and redraws after every poll and every clock second. Theme,
@@ -40,6 +41,7 @@
 #include "hw/panel.h"
 #include "hw/screen.h"
 #include "hw/touch_gt911.h"
+#include "tile/pages.h"
 #include "tile/ui.h"
 #include "net/agents.h"
 #include "net/poller.h"
@@ -274,8 +276,12 @@ int tshown = 0;
 tile::Presenter tpres(SCREEN_W, SCREEN_H);
 bool tile_on_screen = false;  // the last frame was the tiled interface's (else the classic grid's)
 uint32_t tile_frame_ms = 0;   // when it last drew
-// Frame log (serial, with the mem line): frames drawn, pixels, time.
-uint32_t tile_frames = 0, tile_px = 0, tile_us = 0, tile_us_max = 0;
+// Frame log (serial, with the mem line): frames drawn, pixels, time, and the largest frame, so the
+// board's real frame costs can be read once it runs this build.
+uint32_t tile_frames = 0, tile_px = 0, tile_us = 0, tile_us_max = 0, tile_px_max = 0;
+pages::Settings tile_settings;       // what the tiled Settings page shows (tileModel keeps it current)
+const char* tile_ota = nullptr;      // an update's message, drawn by the tiled interface while set
+bool tile_ota_error = false;
 
 bool tiledHome() { return tiled && page == pages::Page::OVERVIEW; }
 
@@ -287,17 +293,44 @@ tile::Model tileModel(uint32_t now) {
   m.brightness_pct = brightness_pct;
   m.page_mask = pageMask();
   m.now = now;
+  m.page = page;
+  m.ota = tile_ota;
+  m.ota_error = tile_ota_error;
+  switch (page) {
+    case pages::Page::AGENTS:
+      m.agent_sel = agentsSel();
+      m.presets = agents_presets_open;
+      m.frame = agents_frame;
+      m.agents_arm = agentsArmed(agents_arm, now) ? &agents_arm : nullptr;
+      break;
+    case pages::Page::KEYS:
+      m.keys = &keys_view;
+      m.armed = keys_view.prompt ? keys_arm.index : -1;
+      break;
+    case pages::Page::ASK:
+      m.ask = &ask_view;
+      m.armed = ask_view.list.prompt ? ask_arm.index : -1;
+      break;
+    case pages::Page::MODELS: m.models = &models_view; break;
+    case pages::Page::SETTINGS:
+      tile_settings = settingsState();
+      m.settings = &tile_settings;
+      break;
+    default: break;
+  }
   return m;
 }
 
-void tiledDraw() {
+// agents_fresh: the Agents page has just taken (and prepared) its own snapshot; every other page takes
+// one here for the agents chip and the dashboard's agents list.
+void tiledDraw(bool agents_fresh = false) {
   if (!tscene[0]) {
     tscene[0] = new tile::Scene;
     tscene[1] = new tile::Scene;
   }
   refreshView();
   pages::setCycleMask(pageMask());
-  if (agents::enabled()) agents::snapshot(agents_view);  // the Agents page re-takes it when it opens
+  if (agents::enabled() && !agents_fresh) agents::snapshot(agents_view);
   const uint32_t t0 = micros();
   if (!tile_on_screen) tpres.invalidate();  // the grid was on screen: everything is new
   tile_on_screen = true;
@@ -312,6 +345,7 @@ void tiledDraw() {
   tile_px += px;
   tile_us += us;
   if (us > tile_us_max) tile_us_max = us;
+  if ((uint32_t)px > tile_px_max) tile_px_max = px;
   tile_frame_ms = millis();
   trackAlertBand();
 }
@@ -325,6 +359,7 @@ void classicTakesOver() {
 
 void redraw() {
   if (page == pages::Page::SETTINGS) {
+    if (tiled) return tiledDraw();
     pages::settings(grid, settingsState());
   } else if (page == pages::Page::AGENTS) {
     char clock[sizeof view.clock];
@@ -363,6 +398,7 @@ void redraw() {
       agents_view.quiet = false;
       agents_view.prompt = true;
     } else agents_arm = {};  // expired: or it would read as armed again when millis() wraps
+    if (tiled) return tiledDraw(true);
     pages::agents(grid, agents_view, clock, sel, agents_frame, agents_presets_open);
   } else if (page == pages::Page::KEYS) {
     char clock[sizeof view.clock];
@@ -372,6 +408,7 @@ void redraw() {
     keys_view.prompt = keysArmLive(keys_view, keys_arm, millis());
     if (keys_view.prompt) keysArmStatus(keys_view, keys_arm, keys_view.status, sizeof keys_view.status);
     else keys_arm = {};  // expired: or it would read as armed again when millis() wraps
+    if (tiled) return tiledDraw();
     pages::keys(grid, keys_view, clock);
   } else if (page == pages::Page::ASK) {
     char clock[sizeof view.clock];
@@ -381,6 +418,7 @@ void redraw() {
     ask_view.list.prompt = keysArmLive(ask_view.list, ask_arm, millis());
     if (ask_view.list.prompt) keysArmStatus(ask_view.list, ask_arm, ask_view.list.status, sizeof ask_view.list.status);
     else ask_arm = {};  // expired: or it would read as armed again when millis() wraps
+    if (tiled) return tiledDraw();
     pages::ask(grid, ask_view, clock);
   } else if (page == pages::Page::MODELS) {
     char clock[sizeof view.clock];
@@ -391,8 +429,9 @@ void redraw() {
     models_view.armed = models_view.prompt ? models_arm.index : -1;
     if (models_view.prompt) modelsArmStatus(models_view, models_arm, models_view.status, sizeof models_view.status);
     else models_arm = {};  // expired: or it would read as armed again when millis() wraps
+    if (tiled) return tiledDraw();
     pages::models(grid, models_view, clock);
-  } else if (tiledHome()) {
+  } else if (tiled) {
     return tiledDraw();
   } else {
     refreshView();
@@ -452,6 +491,13 @@ bool ota_was_asleep = false;  // the screen was off before it
 bool ota_sleep_after = false;  // a failed update woke a sleeping screen: sleep again when its message ends
 uint32_t ota_msg_until = 0;  // an update failure stays on screen until then (0 = none)
 void otaShow(const char* text, bool error) {
+  if (tiled) {  // the tiled interface draws its own update card
+    tile_ota = text;
+    tile_ota_error = error;
+    tiledDraw();
+    tile_ota = nullptr;
+    return;
+  }
   otaDraw(grid, text, error);
   classicTakesOver();
   screen::present(grid, theme::get(theme_index));
@@ -549,6 +595,7 @@ void otaTrialPoll() {
 }
 
 void openSettings() {
+  tui.closeLauncher();
   back_to = page;
   agents_arm = {};
   agents_presets_open = false;
@@ -593,8 +640,7 @@ void stepBrightness(int dir) {
   redraw();
 }
 
-void onSettingsTap(int x, int y) {
-  pages::SettingsHit h = pages::settingsHit(x, y, settingsState());
+void onSettingsTap(const pages::SettingsHit& h) {
   [[maybe_unused]] static const char* const KIND[] = {"none",  "refresh -", "refresh +", "brightness -", "brightness +",
                                      "theme", "page -",    "page +",    "done", "interface -", "interface +"};
   LOGF("  -> %s%s\n", KIND[h.kind], h.kind == pages::SettingsHit::THEME ? theme::get(h.theme).name : "");
@@ -606,7 +652,7 @@ void onSettingsTap(int x, int y) {
     case pages::SettingsHit::UI_PREV:
     case pages::SettingsHit::UI_NEXT: {
       const bool want = h.kind == pages::SettingsHit::UI_NEXT;
-      if (want == tiled) return;
+      if (want == tiled) return redraw();
       tiled = want;
       tui.reset();
       markChanged();
@@ -615,11 +661,13 @@ void onSettingsTap(int x, int y) {
     }
     case pages::SettingsHit::THEME: return setTheme(h.theme);
     case pages::SettingsHit::PAGE_PREV:
-      if (list_page > 0) { list_page--; redraw(); }
-      return;
+      if (list_page > 0) list_page--;
+      else if (!tiled) return;  // the tiled page redraws to drop the press highlight
+      return redraw();
     case pages::SettingsHit::PAGE_NEXT:
-      if (list_page + 1 < pages::themePages()) { list_page++; redraw(); }
-      return;
+      if (list_page + 1 < pages::themePages()) list_page++;
+      else if (!tiled) return;
+      return redraw();
     case pages::SettingsHit::DONE:
       page = back_to;
       agents::setActive(page == pages::Page::AGENTS);
@@ -627,7 +675,9 @@ void onSettingsTap(int x, int y) {
       agents::setModels(page == pages::Page::MODELS);
       agents::setAsk(page == pages::Page::ASK);
       return redraw();
-    case pages::SettingsHit::NONE: return;
+    case pages::SettingsHit::NONE:
+      if (tiled) redraw();  // drop the press highlight
+      return;
   }
 }
 
@@ -646,6 +696,7 @@ void showServer(int index) {
 // left behind (armed buttons, the preset list, the grid's page offset) and tells the bridge which
 // page it has to poll for.
 void gotoPage(pages::Page next) {
+  tui.closeLauncher();
   if (next == page) return redraw();
   if (page == pages::Page::AGENTS) agentsQuery(agents_filter, 0);  // leaving: back to the first page
   agents_presets_open = false;
@@ -679,13 +730,18 @@ void onSwipe(int dir, uint32_t press_ms) {
 void onLaunch(tile::Item it) {
   LOGF("  -> launch %d\n", (int)it);
   switch (it) {
+    case tile::Item::HOME:
+      if (page == pages::Page::SETTINGS) back_to = pages::Page::OVERVIEW;
+      return gotoPage(pages::Page::OVERVIEW);
     case tile::Item::GRAPHS: return gotoPage(pages::Page::GRAPHS);
     case tile::Item::HEALTH: return gotoPage(pages::Page::HEALTH);
     case tile::Item::AGENTS: return gotoPage(pages::Page::AGENTS);
     case tile::Item::MODELS: return gotoPage(pages::Page::MODELS);
     case tile::Item::KEYS: return gotoPage(pages::Page::KEYS);
     case tile::Item::ASK: return gotoPage(pages::Page::ASK);
-    case tile::Item::SETTINGS: return openSettings();
+    case tile::Item::SETTINGS:
+      if (page == pages::Page::SETTINGS) return redraw();  // already there: "done" still returns where it came from
+      return openSettings();
     case tile::Item::CLASSIC:
       tiled = false;
       tui.reset();
@@ -698,6 +754,137 @@ void onLaunch(tile::Item it) {
 }
 
 bool sleep_after_tap = false;  // the launcher's Sleep: off once this tap is handled
+
+// ---- page taps: the classic and the tiled pages give the same hit results (tile/pages.h) -------------
+
+void onAgentsPresetTap(const AgentsHit& h) {  // pick what + NEW launches; BACK launches nothing
+  if (h.kind == AgentsHit::PRESET) agents::act("all", "new", false, h.index);
+  if (h.kind != AgentsHit::NONE) agents_presets_open = false;
+  redraw();
+}
+
+void onAgentsTap(const AgentsHit& h) {
+  if (h.kind == AgentsHit::OPEN) {
+    snprintf(agents_sel, sizeof agents_sel, "%s", agents_view.a[h.index].key);
+    agents::act(agents_sel, "show");  // the desktop follows: Orca switches to this agent
+  }
+  if (h.kind == AgentsHit::BACK) agents_sel[0] = '\0';
+  if (h.kind == AgentsHit::PRESETS) {
+    agents_presets_open = true;
+    answered_ms = millis(), answered_advanced = false;  // the existing guard: taps for 500 ms go nowhere
+  }
+  if (h.kind == AgentsHit::RETRY) agents::wantText(agents_sel, agents_view.text.page);
+  if (h.kind == AgentsHit::LOCKED) agents::note("read to the last page first");
+  if (h.kind == AgentsHit::TEXT) {  // a pager arrow: the next page is fetched on demand, no wrap
+    const int p = agentsTextPage(agents_view.text.page, agents_view.text.pages, h.index);
+    if (p != agents_view.text.page) agents::wantText(agents_sel, p);
+  }
+  const AgentsTap tap = agentsConfirm(agents_view, h, millis(), agents_arm);  // every tap: others disarm
+  const bool send = tap != AgentsTap::HOLD;
+  if (h.kind == AgentsHit::ACT) {
+    const bool bulk = h.index < 0;  // + NEW / STOP ALL / CLEAR DONE go to the bridge with key "all"
+    LOGF("  -> %s %s%s\n", h.action, bulk ? "all" : agents_view.a[h.index].name, send ? "" : " (armed)");
+    const bool sent = send && agents::act(bulk ? "all" : agents_view.a[h.index].key, h.action, tap == AgentsTap::CONFIRMED);
+    if (sent && !bulk) {  // answered: on to the next agent needing the user, else the grid
+      const AgentsQueue q = agentsQueue(agents_view, agents_view.a[h.index].key);
+      if (q.next >= 0) snprintf(agents_sel, sizeof agents_sel, "%s", agents_view.a[q.next].key);
+      else agents_sel[0] = '\0';
+      if (q.need_filter) agentsQuery(AGENTS_NEED, 0);
+      answered_ms = millis();
+      answered_advanced = q.next >= 0;
+    }
+  }
+  if (h.kind == AgentsHit::FILTER) agentsQuery(agentsFilterNext(agents_filter), 0);
+  if (h.kind == AgentsHit::PAGE) agentsQuery(agents_filter, agentsPageOffset(agents_offset, agents_view.total, h.index));
+  if (h.kind != AgentsHit::NAV) return redraw();
+  return gotoPage(pages::cycleStep(page, +1, pageMask()));  // agents -> keys -> ask -> models -> overview
+}
+
+void onKeysTap(const KeysHit& h) {
+  if (h.kind == KeysHit::NAV) return gotoPage(pages::cycleStep(page, +1, pageMask()));
+  // Taps for a moment after the buttons changed under the finger were meant for the old ones.
+  if (h.kind == KeysHit::KEY && keysTapGuard(millis(), keys_view.changed_ms)) {
+    keys_arm = {};
+    if (tiled) redraw();  // drop the press highlight
+    return;
+  }
+  const AgentsTap tap = keysConfirm(keys_view, h, millis(), keys_arm);  // every tap: others disarm
+  if (h.kind == KeysHit::KEY) LOGF("  -> key %d %s%s\n", h.index + 1, keys_view.label[h.index], tap == AgentsTap::SEND ? "" : " (armed)");
+  if (tap == AgentsTap::SEND) agents::keyTap(keys_view.id, h.index + 1);
+  redraw();
+}
+
+void onAskTap(const AskHit& h) {
+  if (h.kind == AskHit::NAV) return gotoPage(pages::cycleStep(page, +1, pageMask()));
+  if (h.kind == AskHit::BACK) {
+    ask_arm = {};
+    agents::askBack();
+    return redraw();
+  }
+  if (h.kind == AskHit::PAGE) {
+    agents::askPage(h.index);
+    return redraw();
+  }
+  const KeysHit kh = {h.kind == AskHit::KEY ? KeysHit::KEY : KeysHit::NONE, h.index};
+  if (kh.kind == KeysHit::KEY && keysTapGuard(millis(), ask_view.list.changed_ms)) {
+    ask_arm = {};
+    if (tiled) redraw();
+    return;
+  }
+  const AgentsTap tap = keysConfirm(ask_view.list, kh, millis(), ask_arm);  // every tap: others disarm
+  if (kh.kind == KeysHit::KEY) LOGF("  -> ask %d %s%s\n", h.index + 1, ask_view.list.label[h.index], tap == AgentsTap::SEND ? "" : " (armed)");
+  if (tap == AgentsTap::SEND) agents::askTap(ask_view.list.id, h.index + 1, ask_view.list.label[h.index]);
+  redraw();
+}
+
+void onModelsTap(const ModelsHit& h) {
+  if (h.kind == ModelsHit::NAV) return gotoPage(pages::cycleStep(page, +1, pageMask()));
+  // Taps for a moment after the rows changed under the finger were meant for the old ones.
+  if (h.kind == ModelsHit::ROW && keysTapGuard(millis(), models_view.changed_ms)) {
+    models_arm = {};
+    if (tiled) redraw();
+    return;
+  }
+  const AgentsTap tap = modelsConfirm(models_view, h, millis(), models_arm);  // every tap: an arrow or a stray one disarms
+  if (h.kind == ModelsHit::PAGE) models_page = modelsPage(models_view.page, models_view.n, h.index);
+  if (h.kind == ModelsHit::ROW)
+    LOGF("  -> model %d %s%s%s\n", h.index + 1, models_view.label[h.index], models_view.force[h.index] ? " (force)" : "",
+         tap == AgentsTap::SEND ? "" : " (armed)");
+  if (tap == AgentsTap::SEND) agents::modelTap(models_view.id, h.index + 1, models_view.force[h.index]);
+  redraw();
+}
+
+// No Wi-Fi: a tap asks for a reconnect now rather than waiting out the driver's retry timer (the
+// footer says so for a moment). True when it did.
+bool retryWifi() {
+  if (view.state != ServerState::NO_WIFI || (retry_ms && millis() - retry_ms < RETRY_MIN_MS) || !net::reconnectNow())
+    return false;
+  retry_ms = millis();
+  LOGLN("wifi: retry on tap");
+  return true;
+}
+
+// A tap on a tiled page below the status bar: the page's own hit test.
+void onTiledPageTap(int x, int y) {
+  switch (page) {
+    case pages::Page::SETTINGS: return onSettingsTap(tile::settingsHit(x, y, settingsState()));
+    case pages::Page::AGENTS:
+      if (agents_presets_open) return onAgentsPresetTap(tile::agentsPresetHit(x, y, agents_view));
+      return onAgentsTap(tile::agentsHit(x, y, agents_view, agentsSel()));
+    case pages::Page::KEYS:
+      agents::keysSnapshot(keys_view);  // the page and id as they are now, not as last drawn
+      return onKeysTap(tile::keysHit(x, y, keys_view));
+    case pages::Page::ASK:
+      agents::askSnapshot(ask_view);
+      return onAskTap(tile::askHit(x, y, ask_view));
+    case pages::Page::MODELS:
+      modelsRefresh();  // the list and id as they are now, not as last drawn
+      return onModelsTap(tile::modelsHit(x, y, models_view));
+    default:
+      retryWifi();
+      return redraw();  // Graphs, Health: nothing to tap but the status bar
+  }
+}
 
 void onTiledTap(int x, int y) {
   const tile::Action a = tui.tap(x, y, tileModel(millis()));
@@ -713,12 +900,10 @@ void onTiledTap(int x, int y) {
         return redraw();
       }
       return onLaunch((tile::Item)a.arg);
+    case tile::Action::PAGE: return onTiledPageTap(x, y);
     default:
       // No Wi-Fi: as on the classic Overview, a tap asks for a reconnect now.
-      if (view.state == ServerState::NO_WIFI && (!retry_ms || millis() - retry_ms >= RETRY_MIN_MS) && net::reconnectNow()) {
-        retry_ms = millis();
-        LOGLN("wifi: retry on tap");
-      }
+      retryWifi();
       return redraw();
   }
 }
@@ -736,122 +921,34 @@ void onTap(int x, int y, uint32_t press_ms) {
   if (auto_jumped && millis() - jump_ms < JUMP_GUARD_MS) return;  // aimed at the page the alert replaced
   // A bounce of the answering tap would open a tile; after an advance, a second tap would answer the next agent.
   if (agentsTapTooEarly(press_ms, millis(), answered_ms, answered_advanced)) return;
-  if (page == pages::Page::SETTINGS) return onSettingsTap(x, y);
-  if (tiledHome()) return onTiledTap(x, y);
+  if (tiled) return onTiledTap(x, y);
+  if (page == pages::Page::SETTINGS) return onSettingsTap(pages::settingsHit(x, y, settingsState()));
   // The visible home button, before every other handler: its tap must not also reach what is under it.
   if (onHomeButton(x, y)) return gotoPage(pages::Page::OVERVIEW);
   // The detail view has a full-width BACK button where the settings corner is.
   if (pages::isSettingsCorner(x, y) && !(page == pages::Page::AGENTS && (agentsSel() >= 0 || agents_presets_open)))
     return openSettings();
-  if (page == pages::Page::AGENTS && agents_presets_open) {  // pick what + NEW launches; BACK launches nothing
-    const AgentsHit h = agentsPresetHit(x, y, agents_view);
-    if (h.kind == AgentsHit::PRESET) agents::act("all", "new", false, h.index);
-    if (h.kind != AgentsHit::NONE) agents_presets_open = false;
-    return redraw();
-  }
-  if (page == pages::Page::AGENTS) {
-    const AgentsHit h = agentsHit(x, y, agents_view, agentsSel());
-    if (h.kind == AgentsHit::OPEN) {
-      snprintf(agents_sel, sizeof agents_sel, "%s", agents_view.a[h.index].key);
-      agents::act(agents_sel, "show");  // the desktop follows: Orca switches to this agent
-    }
-    if (h.kind == AgentsHit::BACK) agents_sel[0] = '\0';
-    if (h.kind == AgentsHit::PRESETS) {
-      agents_presets_open = true;
-      answered_ms = millis(), answered_advanced = false;  // the existing guard: taps for 500 ms go nowhere
-    }
-    if (h.kind == AgentsHit::RETRY) agents::wantText(agents_sel, agents_view.text.page);
-    if (h.kind == AgentsHit::LOCKED) agents::note("read to the last page first");
-    if (h.kind == AgentsHit::TEXT) {  // a pager arrow: the next page is fetched on demand, no wrap
-      const int p = agentsTextPage(agents_view.text.page, agents_view.text.pages, h.index);
-      if (p != agents_view.text.page) agents::wantText(agents_sel, p);
-    }
-    const AgentsTap tap = agentsConfirm(agents_view, h, millis(), agents_arm);  // every tap: others disarm
-    const bool send = tap != AgentsTap::HOLD;
-    if (h.kind == AgentsHit::ACT) {
-      const bool bulk = h.index < 0;  // + NEW / STOP ALL / CLEAR DONE go to the bridge with key "all"
-      LOGF("  -> %s %s%s\n", h.action, bulk ? "all" : agents_view.a[h.index].name, send ? "" : " (armed)");
-      const bool sent = send && agents::act(bulk ? "all" : agents_view.a[h.index].key, h.action, tap == AgentsTap::CONFIRMED);
-      if (sent && !bulk) {  // answered: on to the next agent needing the user, else the grid
-        const AgentsQueue q = agentsQueue(agents_view, agents_view.a[h.index].key);
-        if (q.next >= 0) snprintf(agents_sel, sizeof agents_sel, "%s", agents_view.a[q.next].key);
-        else agents_sel[0] = '\0';
-        if (q.need_filter) agentsQuery(AGENTS_NEED, 0);
-        answered_ms = millis();
-        answered_advanced = q.next >= 0;
-      }
-    }
-    if (h.kind == AgentsHit::FILTER) agentsQuery(agentsFilterNext(agents_filter), 0);
-    if (h.kind == AgentsHit::PAGE) agentsQuery(agents_filter, agentsPageOffset(agents_offset, agents_view.total, h.index));
-    if (h.kind != AgentsHit::NAV) return redraw();
-    return gotoPage(pages::cycleStep(page, +1, pageMask()));  // agents -> keys -> ask -> models -> overview
-  }
+  if (page == pages::Page::AGENTS && agents_presets_open) return onAgentsPresetTap(agentsPresetHit(x, y, agents_view));
+  if (page == pages::Page::AGENTS) return onAgentsTap(agentsHit(x, y, agents_view, agentsSel()));
   if (page == pages::Page::KEYS) {
     agents::keysSnapshot(keys_view);  // the page and id as they are now, not as last drawn
-    const KeysHit h = keysHit(x, y, keys_view);
-    if (h.kind == KeysHit::NAV) return gotoPage(pages::cycleStep(page, +1, pageMask()));
-    // Taps for a moment after the buttons changed under the finger were meant for the old ones.
-    if (h.kind == KeysHit::KEY && keysTapGuard(millis(), keys_view.changed_ms)) {
-      keys_arm = {};
-      return;
-    }
-    const AgentsTap tap = keysConfirm(keys_view, h, millis(), keys_arm);  // every tap: others disarm
-    if (h.kind == KeysHit::KEY) LOGF("  -> key %d %s%s\n", h.index + 1, keys_view.label[h.index], tap == AgentsTap::SEND ? "" : " (armed)");
-    if (tap == AgentsTap::SEND) agents::keyTap(keys_view.id, h.index + 1);
-    return redraw();
+    return onKeysTap(keysHit(x, y, keys_view));
   }
   if (page == pages::Page::ASK) {
     agents::askSnapshot(ask_view);  // the page and id as they are now, not as last drawn
-    const AskHit h = askHit(x, y, ask_view);
-    if (h.kind == AskHit::NAV) return gotoPage(pages::cycleStep(page, +1, pageMask()));
-    if (h.kind == AskHit::BACK) {
-      ask_arm = {};
-      agents::askBack();
-      return redraw();
-    }
-    if (h.kind == AskHit::PAGE) {
-      agents::askPage(h.index);
-      return redraw();
-    }
-    const KeysHit kh = {h.kind == AskHit::KEY ? KeysHit::KEY : KeysHit::NONE, h.index};
-    if (kh.kind == KeysHit::KEY && keysTapGuard(millis(), ask_view.list.changed_ms)) {
-      ask_arm = {};
-      return;
-    }
-    const AgentsTap tap = keysConfirm(ask_view.list, kh, millis(), ask_arm);  // every tap: others disarm
-    if (kh.kind == KeysHit::KEY) LOGF("  -> ask %d %s%s\n", h.index + 1, ask_view.list.label[h.index], tap == AgentsTap::SEND ? "" : " (armed)");
-    if (tap == AgentsTap::SEND) agents::askTap(ask_view.list.id, h.index + 1, ask_view.list.label[h.index]);
-    return redraw();
+    return onAskTap(askHit(x, y, ask_view));
   }
   if (page == pages::Page::MODELS) {
     modelsRefresh();  // the list and id as they are now, not as last drawn
-    const ModelsHit h = modelsHit(x, y, models_view);
-    if (h.kind == ModelsHit::NAV) return gotoPage(pages::cycleStep(page, +1, pageMask()));
-    // Taps for a moment after the rows changed under the finger were meant for the old ones.
-    if (h.kind == ModelsHit::ROW && keysTapGuard(millis(), models_view.changed_ms)) {
-      models_arm = {};
-      return;
-    }
-    const AgentsTap tap = modelsConfirm(models_view, h, millis(), models_arm);  // every tap: an arrow or a stray one disarms
-    if (h.kind == ModelsHit::PAGE) models_page = modelsPage(models_view.page, models_view.n, h.index);
-    if (h.kind == ModelsHit::ROW)
-      LOGF("  -> model %d %s%s%s\n", h.index + 1, models_view.label[h.index], models_view.force[h.index] ? " (force)" : "",
-           tap == AgentsTap::SEND ? "" : " (armed)");
-    if (tap == AgentsTap::SEND) agents::modelTap(models_view.id, h.index + 1, models_view.force[h.index]);
-    return redraw();
+    return onModelsTap(modelsHit(x, y, models_view));
   }
   // Quick-home: the SYSTEM-D logo goes back to Overview from the Graphs and Health pages.
   if (page != pages::Page::OVERVIEW && pages::isHomeCorner(x, y)) return gotoPage(pages::Page::OVERVIEW);
   if (kServerCount > 1 && x < SCREEN_W / 3) return showServer(server - 1);
   if (kServerCount > 1 && x >= SCREEN_W * 2 / 3) return showServer(server + 1);
-  // No Wi-Fi: a tap in the main area asks for a reconnect now rather than waiting out the driver's
-  // retry timer (the footer says so for a moment); the page stays put, there is nothing to see.
+  // No Wi-Fi: a tap in the main area asks for a reconnect now; the page stays put, there is nothing to see.
   if (view.state == ServerState::NO_WIFI) {
-    if ((!retry_ms || millis() - retry_ms >= RETRY_MIN_MS) && net::reconnectNow()) {
-      retry_ms = millis();
-      LOGLN("wifi: retry on tap");
-      redraw();
-    }
+    if (retryWifi()) redraw();
     return;
   }
   gotoPage(pages::cycleStep(page, +1, pageMask()));
@@ -863,6 +960,7 @@ void onAgentsAlert(uint32_t now) {
   const bool jump = agentsJump(page, now - last_touch_ms);
   LOGF("agents alert%s\n", jump ? ": showing the grid" : "");
   if (jump) {
+    tui.closeLauncher();
     page = pages::Page::AGENTS;
     auto_jumped = true;  // no markChanged(): not the user's choice
     agents_sel[0] = '\0';
@@ -915,9 +1013,10 @@ void logMemory(const char* when) {
        kb(heap_caps_get_free_size(MALLOC_CAP_DMA)), kb(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)),
        kb(heap_caps_get_total_size(MALLOC_CAP_SPIRAM)));
   if (tile_frames) {  // the tiled interface since the last line: real frame costs on the board
-    LOGF("tile %s: %u frames, avg %u px / %u us, max %u us\n", when, (unsigned)tile_frames,
-         (unsigned)(tile_px / tile_frames), (unsigned)(tile_us / tile_frames), (unsigned)tile_us_max);
-    tile_frames = tile_px = tile_us = tile_us_max = 0;
+    LOGF("tile %s: %u frames, avg %u px / %u us, max %u us, max %u px (page %d)\n", when, (unsigned)tile_frames,
+         (unsigned)(tile_px / tile_frames), (unsigned)(tile_us / tile_frames), (unsigned)tile_us_max,
+         (unsigned)tile_px_max, (int)page);
+    tile_frames = tile_px = tile_us = tile_us_max = tile_px_max = 0;
   }
 }
 
@@ -925,9 +1024,9 @@ void logMemory(const char* when) {
 // so the touch feels immediate; loop() redraws (or the tap's own redraw does) to put it back.
 uint32_t press_until = 0;  // 0 = nothing inverted
 void pressFeedback(int x, int y) {
-  if (tiledHome()) {  // the pane or button under the finger lights up until it lifts
+  if (tiled) {  // the pane or button under the finger lights up until it lifts
     tui.press(x, y, tileModel(millis()));
-    return tiledDraw();
+    return redraw();
   }
   const int col = x * GRID_COLS / pages::GRID_PX_W, row = y / pages::CELL_PX_H;
   const bool tiles = page == pages::Page::SETTINGS || page == pages::Page::AGENTS || page == pages::Page::KEYS ||
@@ -959,11 +1058,11 @@ void pollTouch(uint32_t now) {
     last_y = p.y;
   } else if (p.fresh && pressed) {  // released
     pressed = false;
-    const bool tiled_home = tiledHome();
-    if (tiled_home) tui.release();
+    const bool tiled_ui = tiled;
+    if (tiled_ui) tui.release();
     const int moved = abs(last_x - press_x) + abs(last_y - press_y);
-    if (!swallow && tiled_home && now - press_ms >= HOLD_MS && now - press_ms < SLEEP_HOLD_MS && moved < TAP_MAX_MOVE) {
-      tui.toggleLauncher(tileModel(now));  // hold 0.7-2.2 s, lift: the launcher (the tiled home)
+    if (!swallow && tiled_ui && now - press_ms >= HOLD_MS && now - press_ms < SLEEP_HOLD_MS && moved < TAP_MAX_MOVE) {
+      tui.toggleLauncher(tileModel(now));  // hold 0.7-2.2 s, lift: the launcher (every tiled page)
       redraw();
     } else if (!swallow && pages::isHomeHold(page, now - press_ms, moved, HOLD_MS, SLEEP_HOLD_MS, TAP_MAX_MOVE)) {
       gotoPage(pages::Page::OVERVIEW);  // hold 0.7-2.2 s, lift: home from any page
@@ -972,15 +1071,15 @@ void pollTouch(uint32_t now) {
       const touch::Gesture gesture = touch::classify(dx, dy, now - press_ms);
       if (gesture == touch::Gesture::TAP) onTap(press_x, press_y, press_ms);
       else if (gesture != touch::Gesture::NONE) onSwipe(gesture == touch::Gesture::SWIPE_LEFT ? +1 : -1, press_ms);
-      else if (tiled_home && abs(dy) >= touch::SWIPE_MIN_PX && 2 * abs(dy) >= 3 * abs(dx) &&
+      else if (tiled_ui && abs(dy) >= touch::SWIPE_MIN_PX && 2 * abs(dy) >= 3 * abs(dx) &&
                now - press_ms <= touch::SWIPE_MAX_MS) {  // vertical swipe: up opens the launcher, down closes
         if (dy < 0) tui.swipeUp(tileModel(now));
         else tui.swipeDown(tileModel(now));
         redraw();
-      } else if (tiled_home) {
+      } else if (tiled_ui) {
         redraw();  // nothing happened: drop the press highlight
       }
-    } else if (tiled_home) {
+    } else if (tiled_ui) {
       redraw();
     }
     if (sleep_after_tap) {
@@ -1148,11 +1247,12 @@ void loop() {
                        (view.activity == Activity::GENERATING || view.activity == Activity::PREFILLING);
   const bool beat_step = beating && beat != widgets::animFrame();
   widgets::setAnimFrame(beat);
-  // The tiled interface asks for frames while something moves (token flow, a glide, a pulse).
-  const uint32_t due = tiledHome() ? tui.frameDue(tileModel(now)) : 0;
+  // The tiled interface asks for frames while something moves (token flow, a glide, a pulse, the
+  // launcher, Ask's progress bar).
+  const uint32_t due = tiled ? tui.frameDue(tileModel(now)) : 0;
   const bool tile_step = due && now - tile_frame_ms >= due;
-  if (page == pages::Page::SETTINGS) {
-    // static screen: only redraws on touch
+  if (page == pages::Page::SETTINGS && !tiled) {
+    // static screen: only redraws on touch (the tiled one redraws only what changed, its status bar)
   } else if (gen != seen_gen || now - last_tick >= 1000 || step || beat_step || tile_step) {
     seen_gen = gen;
     last_tick = now;

@@ -331,4 +331,18 @@ const Glyph* glyph(const Font& f, uint32_t cp) {
 
 int textWidth(const Font& f, const char* utf8) { return utf8Columns(utf8) * f.adv; }
 
+void bits(Surface& s, const uint16_t* rows, int w, int h, int x, int y, int scale, uint16_t c) {
+  for (int r = 0; r < h; r++)
+    for (int k = 0; k < w;) {
+      if (!((rows[r] >> (w - 1 - k)) & 1)) {
+        k++;
+        continue;
+      }
+      int run = 1;  // a run of set pixels is one fill
+      while (k + run < w && ((rows[r] >> (w - 1 - k - run)) & 1)) run++;
+      fill(s, Rect{(int16_t)(x + k * scale), (int16_t)(y + r * scale), (int16_t)(run * scale), (int16_t)scale}, c);
+      k += run;
+    }
+}
+
 }  // namespace tile

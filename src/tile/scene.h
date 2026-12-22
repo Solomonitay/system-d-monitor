@@ -11,7 +11,7 @@
 // copies them into the framebuffer. Arduino-free.
 namespace tile {
 
-enum class Op : uint8_t { FILL, SHADE, RRECT, FRAME, GRAD, TEXT, ICON, ARC, AREA };
+enum class Op : uint8_t { FILL, SHADE, RRECT, FRAME, GRAD, TEXT, ICON, ARC, AREA, BITS };
 
 struct Prim {
   Op op;
@@ -20,9 +20,9 @@ struct Prim {
   uint8_t size;   // ICON size
   Rect r;         // bounds: what it may touch (TEXT: its line box)
   uint16_t c0, c1;
-  int16_t p0, p1;   // RRECT/FRAME/GRAD: radius, FRAME thickness; ARC: ro, t
+  int16_t p0, p1;   // RRECT/FRAME/GRAD: radius, FRAME thickness; ARC: ro, t; BITS: scale, width in bits
   float f0, f1;     // ARC: angles; AREA: vmax
-  uint16_t off, len;  // payload in the scene's arena: TEXT bytes, AREA floats
+  uint16_t off, len;  // payload in the scene's arena: TEXT bytes, AREA floats, BITS rows
   uint32_t hash;
 };
 
@@ -32,8 +32,8 @@ const Font& fontById(uint8_t id);
 
 class Scene {
  public:
-  static constexpr int MAX_PRIMS = 320;
-  static constexpr int ARENA = 6144;
+  static constexpr int MAX_PRIMS = 384;
+  static constexpr int ARENA = 8192;
 
   void clear() { n_ = used_ = 0; }
   int size() const { return n_; }
@@ -53,6 +53,7 @@ class Scene {
   void icon(int x, int y, int id, int size, uint16_t c);
   void arc(int cx, int cy, int ro, int t, float a0, float a1, uint16_t c);
   void area(const Rect& r, const float* v, int n, float vmax, uint16_t line, uint16_t fillc, unsigned a32_top);
+  void bits(int x, int y, const uint16_t* rows, int w, int h, int scale, uint16_t c);
 
   // Draws every primitive that touches s.area, in order.
   void render(Surface& s) const;

@@ -136,8 +136,36 @@ zone, 30-minute peaks). Tap again or swipe down: back. Tap `▦`, swipe up or
 hold 0.7–2.2 s: the launcher (Graphs, Health, Agents, Models, Keys, Ask,
 Settings, Classic, Sleep; theme ‹ › and brightness ‹ ›; pages the config
 leaves out are dim). Swipe left / right or tap a numbered chip: another
-server. Hold 2.2 s: screen off, as before. Every other page is the classic
-one, and going home from it returns to the tiled dashboard.
+server. Hold 2.2 s: screen off, as before.
+
+### 4.1 The pages
+
+Every page of the classic interface has a tiled version (`src/tile/page_*.cpp`).
+They share a 32 px status bar: `▦` (launcher), `⌂` (home), the page's icon and
+title, a need-you chip (tap: Agents), the clock and the state pill. When the
+server is stuck, stale or down the bar is the same filled, pulsing band as on
+the dashboard, on every page. Each page's hit test (`src/tile/pages.h`)
+returns the classic page's result type (`AgentsHit`, `KeysHit`, `AskHit`,
+`ModelsHit`, `SettingsHit`), so `main.cpp`'s two-tap arming, read-to-the-end
+locks, guards and bridge calls run unchanged for both interfaces.
+
+| Page | Tiled layout | Loud / moving |
+|---|---|---|
+| Graphs | three chart cards: TG (now, avg, max, min, boot avg, peak), PP, KV | stale freezes the numbers; nothing moves |
+| Health | verdict strip (error / stale / STUCK? / throttle / warnings / OK), GPU card with a temperature arc, power, util, VRAM, clock, fan; machine card with CPU, RAM, disk, swap, temperatures | a hot GPU thickens its card frame in the level colour; `LOW W!` pill |
+| Agents | 4 × 4 tiles: the creature (scale 3), age, type, name, a filled state bar; bulk buttons (+ NEW, filter, STOP ALL, CLR DONE), status, pager | blocked and question tiles get a 3 px frame and a tint; working creatures step once a second |
+| Agent detail | creature, state pill, name and use; the text in 15 px lines with a pager; the answer buttons | an armed answer fills; a locked one dims until the text is read; RISKY in a filled status line |
+| Keys / Ask | 3 × 4 big keys under a header (a NEEDS YOU keypad fills the header); Ask's answer card with a pager | two-tap keys carry a `2×` mark; the Ask wait ticks at 5 Hz (`ASK_FRAME_MS`) |
+| Models | header (SERVING / SWITCH / LOADING / DOWN) with the agents' dots, model rows with state pills, swap card with a 4-step ladder | DOWN fills the header red; the ladder's current step breathes |
+| Settings | Refresh and Brightness steppers, `classic | tiled`, done, 24 theme swatches each drawn in its own colours | – |
+
+### 4.2 Board cost of the pages
+
+A page change repaints the whole screen once: 150–300 µs on the host, about
+32–62 ms on the board by the classic repaint's ratio (the classic page change
+is 28 ms). Afterwards only the small regions above redraw. The display lists
+grew to 384 primitives and an 8 KB arena each (2 × 22,028 B in PSRAM) to hold
+the busiest page (Health, Settings).
 
 ## 5. Selection and persistence
 
@@ -153,8 +181,13 @@ unset the Settings screen is drawn exactly as before (tests and renderers).
   change; that a flow frame redraws < 6 K px and a glide frame < 16 K px;
   that nothing is redrawn or scheduled while stuck or stale; the touch
   targets; that the status bar and pane frame take the state colour; that
-  each original theme drives the palette; and that the Settings row only
-  changes rows 4–5.
+  each original theme drives the palette; that the Settings row only
+  changes rows 4–5; that every tiled page's taps give the classic results
+  (tiles open, answers act or lock, every key is reachable, models rows act
+  only when the bridge allows and not during a swap, settings swatches give
+  the right theme); that every page redraws incrementally to the full
+  repaint's pixels and shows the band when stuck; and that only Ask's wait
+  asks for frames.
 - The classic interface: 48 themes × 29 screens rendered before and after
   this change with `tools/render/render_screen.cpp`, compared byte for byte:
   all identical.
@@ -162,14 +195,13 @@ unset the Settings screen is drawn exactly as before (tests and renderers).
   side by side with the classic ones, and the animations with each frame's
   cost.
 - On the board, with `SERIAL_LOG 1`: every 10 s, next to the `mem` line,
-  `tile now: N frames, avg P px / U us, max M us` gives the real frame costs.
+  `tile <page>: N frames, avg P px / U us, max M us, max X px (page n)`
+  gives the real frame costs of whatever page is on screen.
 
 ## 7. What remains
 
-- Tiled versions of Graphs, Health, Agents (approve / answer), Keys, Ask and
-  Models: they open as the classic pages for now.
-- Driving pane focus from the agent alert (it jumps to the classic Agents
-  page, as before).
+- Real page-change and frame times on the panel (the estimates above come
+  from a host/board ratio; the frame log line gives the numbers).
 - On the panel: text and dither crispness, tearing on the flow and the
   glides, frame times under two servers' polling (the frame log line),
   swipe-up and hold timing, and whether 42 Hz motion is worth its PSRAM
