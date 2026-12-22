@@ -115,25 +115,9 @@ struct Btn {
 // in 2x letters if every label fits (up to 22, 10, 6, 4 characters), else all bold normal
 // letters, cut to width - 1 (up to 45, 21, 13, 9 characters) with no ellipsis.
 int buttons(const Agent& a, Btn out[4]) {
-  static const char* const DIGIT[] = {"1", "2", "3", "4"};
-  int n = 0;
-  if (a.state == 'W') {
-    out[n++] = {0, 0, 0, 0, "STOP", "stop", theme::STATE_WAIT, true};
-  } else if (a.nchoice == 0) {
-    if (a.state != 'B') {
-      out[n++] = {0, 0, 0, 0, "CONTINUE", "go", theme::VALUE, true};
-    } else {
-      out[n++] = {0, 0, 0, 0, "OK", "ok", theme::STATE_OK, true};
-      out[n++] = {0, 0, 0, 0, "NO", "no", theme::STATE_BAD, true};
-    }
-  } else {
-    for (int i = 0; i < a.nchoice; i++) {
-      const char* l = a.choices[i];
-      const uint8_t bg = strncasecmp(l, "no", 2) == 0 ? theme::STATE_BAD
-                         : strncasecmp(l, "yes", 3) == 0 ? theme::STATE_OK : theme::VALUE;
-      out[n++] = {0, 0, 0, 0, l, DIGIT[i], bg, true};
-    }
-  }
+  AgentAnswer ans[4];
+  const int n = agentAnswers(a, ans);
+  for (int i = 0; i < n; i++) out[i] = {0, 0, 0, 0, ans[i].label, ans[i].action, ans[i].role, true};
   const int w = (GRID_COLS - 2 - 2 * (n - 1)) / n;
   bool big = true;
   for (int i = 0; i < n; i++) big &= 2 * (int)strlen(out[i].label) <= w - 2;
@@ -172,19 +156,11 @@ bool declines(const char* l) {
 }
 // The label of an answer that could let a risky command run (OK, or any choice
 // that does not decline), or nullptr.
-const char* approving(const Agent& a, const char* action) {
-  const int i = action[0] - '1';
-  if (strcmp(action, "ok") == 0) return "OK";
-  return i >= 0 && i < a.nchoice && !declines(a.choices[i]) ? a.choices[i] : nullptr;
-}
+const char* approving(const Agent& a, const char* action) { return agentApproving(a, action); }
 
 // An M agent's approving answers wait until every page was on screen (No never waits).
-bool mayApprove(const AgentsView& v, const Agent& a) {
-  return !a.more || agentsMayApprove(v.read, a.key, strcmp(v.text.key, a.key) == 0 ? v.text.pages : 0);
-}
-bool pagerShown(const AgentsView& v, const Agent& a) {
-  return a.more && strcmp(v.text.key, a.key) == 0 && v.text.pages > 1;
-}
+bool mayApprove(const AgentsView& v, const Agent& a) { return agentMayApprove(v, a); }
+bool pagerShown(const AgentsView& v, const Agent& a) { return agentPagerShown(v, a); }
 
 int fitLen(const Btn& b) { return b.big ? (b.w - 2) / 2 : b.w - 1; }  // letters a button's label may show
 
@@ -323,6 +299,51 @@ bool meta(const char* p, const char* end, AgentsView& v) {
 }
 
 }  // namespace
+
+int agentAnswers(const Agent& a, AgentAnswer out[4]) {
+  static const char* const DIGIT[] = {"1", "2", "3", "4"};
+  int n = 0;
+  if (a.state == 'W') {
+    out[n++] = {"STOP", "stop", theme::STATE_WAIT};
+  } else if (a.nchoice == 0) {
+    if (a.state != 'B') {
+      out[n++] = {"CONTINUE", "go", theme::VALUE};
+    } else {
+      out[n++] = {"OK", "ok", theme::STATE_OK};
+      out[n++] = {"NO", "no", theme::STATE_BAD};
+    }
+  } else {
+    for (int i = 0; i < a.nchoice && i < 4; i++) {
+      const char* l = a.choices[i];
+      const uint8_t bg = strncasecmp(l, "no", 2) == 0 ? theme::STATE_BAD
+                         : strncasecmp(l, "yes", 3) == 0 ? theme::STATE_OK : theme::VALUE;
+      out[n++] = {l, DIGIT[i], bg};
+    }
+  }
+  return n;
+}
+
+const char* agentApproving(const Agent& a, const char* action) {
+  const int i = action[0] - '1';
+  if (strcmp(action, "ok") == 0) return "OK";
+  return i >= 0 && i < a.nchoice && !declines(a.choices[i]) ? a.choices[i] : nullptr;
+}
+
+bool agentMayApprove(const AgentsView& v, const Agent& a) {
+  return !a.more || agentsMayApprove(v.read, a.key, strcmp(v.text.key, a.key) == 0 ? v.text.pages : 0);
+}
+
+bool agentPagerShown(const AgentsView& v, const Agent& a) {
+  return a.more && strcmp(v.text.key, a.key) == 0 && v.text.pages > 1;
+}
+
+const uint16_t* agentSprite(const char* type) { return spriteFor(type); }
+
+uint8_t agentSpriteColour(const char* key) {
+  uint8_t colour = 0;
+  for (const char* k = key; *k; k++) colour += (uint8_t)*k;
+  return colour % theme::SPRITE_COLOURS;
+}
 
 int parseAgents(const char* body, AgentsView& v) {
   v.n = 0;

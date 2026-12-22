@@ -22,6 +22,9 @@ struct Settings {
   int theme;      // current theme index
   int list_page;  // which page of the theme list is shown
   const char* version;  // firmware version, top-right of the screen (nullptr: none)
+  // Interface choice (local addition): "classic" or "tiled". nullptr: no Interface row, the
+  // screen is drawn exactly as before it existed.
+  const char* ui = nullptr;
 };
 constexpr int THEMES_PER_PAGE = 24;  // 12 rows × 2 columns
 constexpr int POLL_OPTION_COUNT = 6;
@@ -47,7 +50,7 @@ void settings(Grid& g, const Settings& s);
 // Touch → action on the settings screen (pixel coordinates).
 constexpr int CELL_PX_H = 24, GRID_PX_W = 480;
 struct SettingsHit {
-  enum Kind : uint8_t { NONE, POLL_PREV, POLL_NEXT, BRIGHT_PREV, BRIGHT_NEXT, THEME, PAGE_PREV, PAGE_NEXT, DONE } kind;
+  enum Kind : uint8_t { NONE, POLL_PREV, POLL_NEXT, BRIGHT_PREV, BRIGHT_NEXT, THEME, PAGE_PREV, PAGE_NEXT, DONE, UI_PREV, UI_NEXT } kind;
   int theme;
 };
 SettingsHit settingsHit(int x, int y, const Settings& s);

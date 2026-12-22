@@ -193,6 +193,27 @@ enum class AgentsTap : uint8_t { HOLD, SEND, CONFIRMED };
 // second tap sends, anything else disarms.
 AgentsTap agentsConfirm(const AgentsView& v, const AgentsHit& h, uint32_t now_ms, AgentsArm& arm);
 
+// The answer buttons an agent offers, in order; both interfaces draw them and map taps to them. STOP while
+// it works; OK and NO for an approval; CONTINUE when it waits with no choices; else one per choice (No* on
+// STATE_BAD, Yes* on STATE_OK). role: the button's colour (theme::Role).
+struct AgentAnswer {
+  const char* label;
+  const char* action;
+  uint8_t role;
+};
+int agentAnswers(const Agent& a, AgentAnswer out[4]);
+// The label of an answer that could let a risky command run (OK, or any choice that does not decline), or nullptr.
+const char* agentApproving(const Agent& a, const char* action);
+// An M agent's approving answers wait until every page of its text was on screen (No never waits).
+bool agentMayApprove(const AgentsView& v, const Agent& a);
+// The open M agent's text has several pages: the pager shows.
+bool agentPagerShown(const AgentsView& v, const Agent& a);
+// An agent type's creature: AGENT_SPRITE_H rows of AGENT_SPRITE_W bits, the leftmost block in the top bit;
+// and the agent's own colour (an index into theme::SPRITE_RGB, from its key).
+constexpr int AGENT_SPRITE_W = 12, AGENT_SPRITE_H = 8;
+const uint16_t* agentSprite(const char* type);
+uint8_t agentSpriteColour(const char* key);
+
 namespace pages {
 // frame: animation step; working creatures on the grid alternate on its parity.
 // presets: the preset page (opened by + NEW) instead of the grid.
