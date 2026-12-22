@@ -121,6 +121,7 @@ bool Deriver::onSample(const Sample& s, const Identity& id, const ServerInfo& in
   last_ok_ms_ = s.t_ms;
   failures_ = 0;
   reason_[0] = '\0';
+  paused_[0] = '\0';
   resuming_ = false;
 
   bool restart = false;
@@ -237,13 +238,18 @@ void Deriver::onResume() {
   resuming_ = true;
 }
 
-void Deriver::onFailure(uint32_t t_ms, const char* reason) {
+void Deriver::onFailure(uint32_t t_ms, const char* reason, const char* paused) {
   (void)t_ms;
   resuming_ = false;
   failures_++;
   stuck_tracking_ = false;
   strncpy(reason_, reason ? reason : "error", sizeof reason_ - 1);
   reason_[sizeof reason_ - 1] = '\0';
+  snprintf(paused_, sizeof paused_, "%s", paused ? paused : "");
+  if (paused_[0]) {  // a planned stop: what runs afterwards starts its stuck clock afresh
+    tracking_progress_ = false;
+    last_gen_progress_ = NAN;
+  }
   pushRings(NAN, NAN, NAN);
 }
 
@@ -319,7 +325,9 @@ void Deriver::fill(View& out, uint32_t now_ms, uint32_t poll_ms, WifiLink link,
     }
   }
 
-  if (n_ > 0) {
+  // Down on purpose: the last poll's numbers would look live, so none are shown.
+  const bool paused = failures_ >= 3 && paused_[0];
+  if (n_ > 0 && !paused) {
     const Sample& cur = at(n_ - 1);
     const Engine e = id_.engine;
 
@@ -404,6 +412,10 @@ void Deriver::fill(View& out, uint32_t now_ms, uint32_t poll_ms, WifiLink link,
   } else if ((!ever_ok_ || resuming_) && failures_ < 3) {  // first poll pending (user request)
     v.state = ServerState::CONNECTING;
     snprintf(v.status, sizeof v.status, "connecting\xE2\x80\xA6");
+  } else if (paused) {
+    v.state = ServerState::PAUSED;
+    if (id_.engine == Engine::UNKNOWN) snprintf(v.engine, sizeof v.engine, "planned");  // booted during the pause
+    snprintf(v.status, sizeof v.status, "%.20s%sretry %us", paused_, dot, retry_s);
   } else if (failures_ >= 3) {
     v.prefilling_s = NAN;
     v.state = ServerState::DOWN;

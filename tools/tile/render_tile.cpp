@@ -73,6 +73,8 @@ View scenario(const std::string& s) {
     strcpy(v.status, "timeout \xC2\xB7 retry 8s");
     v.health.ok = false;
     v.health.stale = true;
+  } else if (s == "paused") {
+    return pausedView(v);
   } else if (s == "hot") {
     v.health.gpu_temp_c = 96.0f;
     v.health.gpu_power_w = 112.0f;
@@ -334,6 +336,7 @@ int main(int argc, char** argv) {
   still("stale", "stale", T);
   still("hot", "hot", T);
   still("down", "down", T);
+  still("paused", "paused", T);
   still("idle", "idle", T);
   still("prefill", "prefill", T);
   still("focus-activity", "busy", T, tile::Pane::ACTIVITY);
@@ -344,6 +347,8 @@ int main(int argc, char** argv) {
   for (const char* t : {"dark-cockpit", "cyanotype", "bench-scope", "drafting-film", "night-watch", "okabe-ito", "SYSTEM-D"}) {
     still(std::string("theme-") + t, "busy", t);
     still(std::string("theme-stuck-") + t, "stuck", t);
+    still(std::string("theme-paused-") + t, "paused", t);
+    still(std::string("theme-down-") + t, "down", t);
   }
 
   // Token flow while decoding (12 frames).

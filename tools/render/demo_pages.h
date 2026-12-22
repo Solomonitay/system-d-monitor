@@ -9,8 +9,33 @@
 #include "ui/ask.h"
 #include "ui/keys.h"
 #include "ui/models.h"
+#include "ui/view.h"
 
 namespace demo {
+
+// The view as the Deriver leaves it during a planned stop: no live numbers, the history ends in a gap.
+inline View pausedView(const View& was) {
+  View v;
+  std::memcpy(v.clock, was.clock, sizeof v.clock);
+  std::memcpy(v.server, was.server, sizeof v.server);
+  std::memcpy(v.server_ip, was.server_ip, sizeof v.server_ip);
+  std::memcpy(v.engine, was.engine, sizeof v.engine);
+  std::memcpy(v.model, was.model, sizeof v.model);
+  v.wifi_bars = was.wifi_bars;
+  v.server_index = was.server_index;
+  v.server_count = was.server_count;
+  v.pp_per_request = was.pp_per_request;
+  v.health = was.health;  // nv-monitor keeps answering: the job's GPU shows
+  for (int i = 0; i < RING_LEN; i++) {
+    const bool gap = i >= RING_LEN - 20;
+    v.tg_hist[i] = gap ? NAN : was.tg_hist[i];
+    v.pp_hist[i] = gap ? NAN : was.pp_hist[i];
+    v.kv_hist[i] = gap ? NAN : was.kv_hist[i];
+  }
+  v.state = ServerState::PAUSED;
+  std::snprintf(v.status, sizeof v.status, "hold \xC2\xB7 retry 9s");
+  return v;
+}
 
 // A /text-format answer of the "Summarize" prompt: the meta line parseAskResult
 // wants (page 0 of 2), then 9 marker lines of plausible summary text.

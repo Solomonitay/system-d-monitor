@@ -92,6 +92,7 @@ Result get(const char* host, uint16_t port, const char* path, Sink sink, void* c
     } else if (strncasecmp(line, "Content-Length:", 15) == 0) {
       content_length = atol(line + 15);
     }
+    pausedHeader(line, r.paused, sizeof r.paused);
   }
   if (r.status != 200 && !error_body) {
     r.err = Err::STATUS;

@@ -31,8 +31,9 @@ ROLES = ["BG", "BORDER", "TITLE", "LABEL", "VALUE", "DIM", "GOOD", "WARN", "BAD"
          "BADGE_OK_FG", "BADGE_OK_BG", "BADGE_WAIT_FG", "BADGE_WAIT_BG",
          "BADGE_BAD_FG", "BADGE_BAD_BG",
          "ALERT_WARN_FG", "ALERT_WARN_BG", "ALERT_CRIT_FG", "ALERT_CRIT_BG",
-         "FILL_INK"]  # order = enum theme::Role
-FIXED = {"BRAND": 0xFF3B30, "STATE_OK": 0x34C759, "STATE_WAIT": 0xFF9500, "STATE_BAD": 0xFF3B30}
+         "FILL_INK", "STATE_PAUSED"]  # order = enum theme::Role
+FIXED = {"BRAND": 0xFF3B30, "STATE_OK": 0x34C759, "STATE_WAIT": 0xFF9500, "STATE_BAD": 0xFF3B30,
+         "STATE_PAUSED": 0x287CFF}
 TEXT_ROLES = ["TITLE", "LABEL", "VALUE", "DIM", "GOOD", "WARN", "BAD", "DECODE", "PREFILL"]
 
 # Each theme: name (<= 21 chars, the Settings column), one-line idea, colours.
@@ -143,7 +144,7 @@ def checks(v):
     out = [(r, contrast(v[r], bg), 4.5) for r in TEXT_ROLES]
     for s in ("OK", "WAIT", "BAD"):
         out.append((f"state {s}", contrast(v[f"BADGE_{s}_FG"], v[f"BADGE_{s}_BG"]), 4.5))
-    for s in ("OK", "WAIT", "BAD"):  # pills / tiles on Agents, Models, Keys
+    for s in ("OK", "WAIT", "BAD", "PAUSED"):  # pills / tiles / the PAUSED band
         out.append((f"pill on {s}", contrast(v["FILL_INK"], v["STATE_" + s]), 4.5))
     out.append(("BRAND (bold 20 px)", contrast(v["BRAND"], bg), 3.0))
     return out

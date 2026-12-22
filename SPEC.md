@@ -465,6 +465,7 @@ empty `main_bg` means black.
 | STATE_OK | — (fixed `#34c759` green) | server state `OK IDLE`, `OK BUSY`, `OK WARM`: the same in every theme, light or dark (user request, 2026-11-08) |
 | STATE_WAIT | — (fixed `#ff9500` orange) | `OK RESTART`, `CONNECTING`, `STALE`: in progress / waiting |
 | STATE_BAD | — (fixed `#ff3b30` red) | `DOWN`, `NO WIFI`, `UNKNOWN`: no data getting through |
+| STATE_PAUSED | — (fixed `#287cff` blue) | `PAUSED`: the header row and box; text on it is FILL_INK |
 | PREFILL | `temp_mid`, or the fallback (`temp_end`, `upload_end`, `hi_fg`, …) most distinct from DECODE and the background | PP numbers and graphs |
 
 | FRAME_BUSY / FRAME_WAIT / FRAME_BAD | — (= BORDER in btop themes) | the header box while OK BUSY / while STUCK, OK RESTART, CONNECTING, STALE / while DOWN, NO WIFI, UNKNOWN (OK IDLE and OK WARM keep BORDER). An active alert sets it by level: WARN → FRAME_WAIT, CRIT → FRAME_BAD |
@@ -777,6 +778,7 @@ the footer rule (row 24).
 | RESTART | counter went down (§5), for 30 s | `OK RESTART` **orange** | `restarted 12s ago` | windows reset |
 | STALE | last good sample > 3 × poll ago | `STALE` **orange** | `stale 9s · <reason>` | values dim |
 | DOWN | 3 consecutive failures | `DOWN` **red** | `<reason> · retry 8s` | last values dim. Retries back off 2, 4, then every **9 s** (capped, user 2026-11-08; was 2, 4, 8, 16, 30 s) |
+| PAUSED | as DOWN, and the latest failed reply carries `X-SDM-Paused: <reason>` (`sdm-shim`: a fresh `spark-lane` pause file) | `PAUSED · planned GPU job`, a **blue** band | `hold · retry 8s` / `lease flash · retry 8s` | no live numbers (`no data`), graphs keep their history. No alert, no pulse. A stale pause file drops the header: DOWN |
 | CONNECTING | after boot, Wi-Fi not joined yet, within `net::JOIN_GRACE_MS` (20 s) | `CONNECTING` **orange** | `wifi connecting…` | `no data`; header shows no bars. Was `NO WIFI`, which read like an error on every boot (user request, 2026-11-02) |
 | CONNECTING | Wi-Fi up, the server's first poll not in yet: after boot, or on switching to it (only the server on screen is polled, §10) | `CONNECTING` **orange** | `connecting…` | `no data` for rates; graphs keep their history with a gap. Was `UNKNOWN` (user request, 2026-11-08) |
 | NO WIFI | never joined within 20 s, or no SSID configured | `NO WIFI` **red** | `check SSID / password` | values dim; header shows no bars |
