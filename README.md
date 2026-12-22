@@ -233,6 +233,21 @@ pio run -e mirror && .pio/build/mirror/program        # q quits; 1-5 or ←/→ 
   token is never printed or logged.
 - Needs a terminal of at least 48×21; a dead source shows the board's DOWN state; Ctrl-C restores the terminal.
 
+## Terminal dashboard (Omarchy / Linux)
+
+[`tui/`](tui/README.md) is a keyboard-driven terminal dashboard with the same information as the screen:
+dashboard, streams, graphs, health, agents, models. It follows the active Omarchy theme, has every theme the
+screen has, and is read-only. It links the firmware's own parser, derive code, alert rules and bridge signing,
+so the two cannot disagree, and builds with `make` (no PlatformIO):
+
+```sh
+cd tui && make && make install     # ~/.local/bin/sdm-tui
+sdm-tui --init                     # then put your host and ports in ~/.config/sdm-tui/config.toml
+sdm-tui
+```
+
+![terminal dashboard](docs/images/tui/demo-dash.png)
+
 ## Reading the screen
 
 | Term | Meaning |

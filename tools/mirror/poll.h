@@ -13,6 +13,9 @@
 class MirrorPoller {
  public:
   using Getter = std::function<Reply(const std::string& path)>;  // path like "/metrics"
+  // Seconds with running requests and no token progress before STUCK (the firmware's STUCK_AFTER_S; 0 = off).
+  void setStuckAfterS(uint32_t s) { deriver_.setStuckAfterS(s); }
+
   // Optional nv-monitor health getter: the same /metrics endpoint on the health host, its own bearer
   // token. Null = no health endpoint (the badge stays off, as with health_host unset).
   MirrorPoller(Getter get, Getter health = nullptr, HealthThresholds thresh = {})

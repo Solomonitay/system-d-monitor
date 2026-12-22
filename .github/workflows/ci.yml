@@ -33,3 +33,27 @@ jobs:
           python3 tools/font/mkfont.py
           python3 tools/themes/import_btop.py
           git diff --exit-code -- src/gfx/font_ter10x20.h src/gfx/themes_btop.h
+
+  # The terminal dashboard (tui/): plain make, no PlatformIO. Built and tested on Ubuntu and on Arch,
+  # which is what Omarchy is.
+  tui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test
+        run: make -C tui test
+
+  tui-arch:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Packages (the README's list, plus python for the tests)
+        run: pacman -Syu --noconfirm --needed base-devel curl git python
+      - uses: actions/checkout@v4
+      - name: Build and test
+        run: make -C tui test
+      - name: Install and start
+        run: |
+          make -C tui install PREFIX=/usr/local
+          sdm-tui --version
+          sdm-tui --list-themes | wc -l
