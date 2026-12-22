@@ -67,9 +67,11 @@ Palette palette(const theme::Theme& t) {
   p.ok = c[theme::STATE_OK];
   p.wait = c[theme::STATE_WAIT];
   p.fail = c[theme::STATE_BAD];
+  p.paused = c[theme::STATE_PAUSED];
   p.ok_ink = c[theme::FILL_INK];
   p.wait_ink = c[theme::FILL_INK];
   p.fail_ink = c[theme::FILL_INK];
+  p.paused_ink = c[theme::FILL_INK];
   p.ink = c[theme::BG];
   return p;
 }
@@ -98,19 +100,21 @@ float flowSpeed(float tg) {
 
 // ---- status bar -------------------------------------------------------------------------------
 
+int loudIcon(Loud l) { return l == Loud::FAIL ? ICON_CROSS : l == Loud::PAUSED ? ICON_PAUSE : ICON_WARN; }
+
 void statusBar(Ctx& c, const Ui& ui, int pressed, int glide_from, int glide_to, float glide_t) {
   const View& v = c.v;
   // The loud states take the whole bar: the state colour edge to edge, dark ink on it.
   const bool band = c.st.loud != Loud::CALM || c.alert.level != alerts::NONE;
   uint16_t bar_ink = c.p.text;
   if (band) {
-    const Loud l = c.alert.level == alerts::CRIT || c.st.loud == Loud::FAIL ? Loud::FAIL : Loud::WAIT;
+    const Loud l = c.barLoud();
     const uint16_t fillc = c.stateFill(l);
     bar_ink = c.stateInk(l);
     c.s.roundRect(Rect{4, 2, 472, 28}, 10, fillc);
   }
   // Launcher button.
-  const uint16_t lb = band ? mix(c.stateFill(c.st.loud == Loud::FAIL ? Loud::FAIL : Loud::WAIT), bar_ink, 18)
+  const uint16_t lb = band ? mix(c.stateFill(c.barLoud()), bar_ink, 18)
                            : pressed == 30 ? c.p.accent : c.p.raised;
   c.s.roundRect(BAR_LAUNCH, 9, lb);
   c.s.icon(BAR_LAUNCH.x + 9, BAR_LAUNCH.y + 4, ICON_GRID, 16, band ? bar_ink : pressed == 30 ? c.p.ink : c.p.title);
@@ -120,7 +124,7 @@ void statusBar(Ctx& c, const Ui& ui, int pressed, int glide_from, int glide_to, 
     if (c.alert.level != alerts::NONE) snprintf(msg, sizeof msg, "%s", c.alert.text);
     else if (v.status[0]) snprintf(msg, sizeof msg, "%s \xC2\xB7 %s", c.st.word, v.status);
     else snprintf(msg, sizeof msg, "%s", c.st.word);
-    c.s.icon(x, 8, c.st.loud == Loud::FAIL || c.alert.level == alerts::CRIT ? ICON_CROSS : ICON_WARN, 16, bar_ink);
+    c.s.icon(x, 8, loudIcon(c.barLoud()), 16, bar_ink);
     char shown[48];
     fit(shown, sizeof shown, msg, 25);
     c.s.text(x + 22, 7, F_MB, shown, bar_ink);
@@ -193,7 +197,7 @@ void activity(Ctx& c, const Rect& r, bool expanded, float phase, int frame_t, ui
   else if (!isnan(v.running))
     snprintf(meta, sizeof meta, "%s \xC2\xB7 %.0f running", eng, v.running);
   else snprintf(meta, sizeof meta, "%s", eng);
-  const uint16_t tint = c.st.loud == Loud::FAIL ? c.p.fail : c.p.wait;
+  const uint16_t tint = c.stateFill(c.st.loud == Loud::CALM ? Loud::WAIT : c.st.loud);
   const int tint_pct = c.st.loud == Loud::CALM ? 0 : 16;
   const int top = card(c, r, ICON_PULSE, "ACTIVITY", meta, frame, frame_t, tint, tint_pct);
 
@@ -214,6 +218,7 @@ void activity(Ctx& c, const Rect& r, bool expanded, float phase, int frame_t, ui
     else snprintf(line1, sizeof line1, "%s", v.status[0] ? v.status : "");
     if (v.state == ServerState::STUCK)
       snprintf(line2, sizeof line2, "running %s \xC2\xB7 waiting %s", fmt::count(v.running).s, fmt::count(v.waiting).s);
+    if (v.state == ServerState::PAUSED) snprintf(line2, sizeof line2, "planned GPU job");
   } else if (v.state == ServerState::IDLE || v.activity == Activity::IDLE) {
     snprintf(big, sizeof big, "IDLE");
     big_c = c.p.label;
@@ -255,7 +260,7 @@ void activity(Ctx& c, const Rect& r, bool expanded, float phase, int frame_t, ui
   fit(buf, sizeof buf, line1, cols);
   if (buf[0]) c.s.textRight(rx, hy + 30, F_M, buf, l1_c == c.p.text ? c.data(c.p.label) : l1_c);
   fit(buf, sizeof buf, line2, cols);
-  if (buf[0]) c.s.textRight(rx, hy + 48, F_S, buf, c.data(c.p.dim));
+  if (buf[0]) c.s.textRight(rx, hy + 48, F_S, buf, v.state == ServerState::PAUSED ? c.p.label : c.data(c.p.dim));
 
   // Token flow lane.
   const Rect lane{(int16_t)(r.x + 16), (int16_t)(top + 62), (int16_t)(r.w - 32), 14};
@@ -292,7 +297,7 @@ void activity(Ctx& c, const Rect& r, bool expanded, float phase, int frame_t, ui
   snprintf(foot, sizeof foot, "PP %s/s \xC2\xB7 TTFT %s \xC2\xB7 KV %s",
            fmt::speed(v.pp_per_request ? v.pp_last : v.pp_live).s, fmt::dur(v.ttft_live).s, fmt::pct(v.kv_pct).s);
   fit(buf, sizeof buf, foot, (r.w - 32) / 7);
-  c.s.text(r.x + 16, r.bottom() - 24, F_S, buf, c.data(c.p.label));
+  if (v.state != ServerState::PAUSED) c.s.text(r.x + 16, r.bottom() - 24, F_S, buf, c.data(c.p.label));
 
   if (!expanded) return;
   // Expanded: the stream table under the chart.
@@ -508,7 +513,7 @@ void gpuPane(Ctx& c, const Rect& r, bool expanded, int frame_t, uint16_t frame) 
   snprintf(foot, sizeof foot, "TG %s \xC2\xB7 PP %s", fmt::speed(v.tg_avg).s, fmt::speedShort(v.pp_per_request ? v.pp_last : v.pp_avg).s);
   char buf[40];
   fit(buf, sizeof buf, foot, (r.w - 28) / 7);
-  if (h.enabled) c.s.text(r.x + 14, r.bottom() - 24, F_S, buf, c.data(c.p.label));
+  if (h.enabled && v.state != ServerState::PAUSED) c.s.text(r.x + 14, r.bottom() - 24, F_S, buf, c.data(c.p.label));
 
   if (!expanded || !h.enabled) return;
   // Expanded: the machine around the GPU.
@@ -615,7 +620,7 @@ void pageStatusBar(Ctx& c, int pressed, int pulse) {
     else if (v.status[0]) snprintf(msg, sizeof msg, "%s \xC2\xB7 %s", c.st.word, v.status);
     else snprintf(msg, sizeof msg, "%s", c.st.word);
     const int clock_x = 468 - textWidth(fontById(F_SB), clockTime(v));
-    c.s.icon(x + 8, 8, l == Loud::FAIL ? ICON_CROSS : ICON_WARN, 16, ink);
+    c.s.icon(x + 8, 8, loudIcon(l), 16, ink);
     fit(shown, sizeof shown, msg, (clock_x - 12 - (x + 30)) / 9);
     c.s.text(x + 30, 7, F_MB, shown, ink);
     c.s.textRight(468, 8, F_SB, clockTime(v), ink);
@@ -931,7 +936,8 @@ void Ui::build(Scene& s, const Model& m) {
 
   // A state that got louder (or a new alert level) pulses its frame.
   const Loud l = c.st.loud;
-  if ((uint8_t)l > (uint8_t)loud_ || c.alert.level > alert_level_) {
+  // A planned pause is no alarm: it arrives without the pulse.
+  if (((uint8_t)l > (uint8_t)loud_ && l != Loud::PAUSED) || c.alert.level > alert_level_) {
     pulsing_ = true;
     pulse_t0_ = now;
   }
@@ -974,7 +980,7 @@ void Ui::build(Scene& s, const Model& m) {
 
   // Frames: hairline normally, the accent while pressed / focused, the state colour (thick,
   // pulsing on arrival) on the activity pane while the server is stuck, stale or failing.
-  const uint16_t loud_c = c.stateFill(l == Loud::CALM && c.alert.level == alerts::CRIT ? Loud::FAIL : l);
+  const uint16_t loud_c = c.stateFill(l <= Loud::PAUSED && c.alert.level == alerts::CRIT ? Loud::FAIL : l);
   const bool act_loud = l != Loud::CALM;
   auto frameOf = [&](int idx, bool loud) -> int { return loud ? 3 + pulse_extra : pressed_ == idx ? 2 : 1; };
   auto colOf = [&](int idx, bool loud) -> uint16_t { return loud ? loud_c : pressed_ == idx ? c.p.accent : c.p.border; };

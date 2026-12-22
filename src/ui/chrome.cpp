@@ -37,6 +37,7 @@ StateLabel stateLabel(ServerState s) {
     case ServerState::DOWN: return {"DOWN", theme::STATE_BAD, theme::FRAME_BAD};
     case ServerState::NO_WIFI: return {"NO WIFI", theme::STATE_BAD, theme::FRAME_BAD};
     case ServerState::CONNECTING: return {"CONNECTING", theme::STATE_WAIT, theme::FRAME_WAIT};
+    case ServerState::PAUSED: return {"PAUSED", theme::STATE_PAUSED, theme::STATE_PAUSED};
     default: return {"UNKNOWN", theme::STATE_BAD, theme::FRAME_BAD};
   }
 }
@@ -115,6 +116,11 @@ int chrome(Grid& g, const View& v, const alerts::Alert* alert) {
     const int start = CONTENT_COL + (CONTENT_END - CONTENT_COL - width) / 2;
     g.text(start, 1, drawn.text, role, ATTR_BOLD);
     g.shade(CONTENT_COL - 1, 1, CONTENT_END - CONTENT_COL + 2, crit ? theme::ALERT_CRIT_BG : theme::ALERT_WARN_BG);
+  } else if (v.state == ServerState::PAUSED) {
+    // Not an alert, but the whole row too, so it can't be mistaken for DOWN.
+    constexpr const char* TEXT = "PAUSED \xC2\xB7 planned GPU job";
+    g.text(CONTENT_COL + (CONTENT_END - CONTENT_COL - utf8Columns(TEXT)) / 2, 1, TEXT, theme::STATE_PAUSED, ATTR_BOLD);
+    stateBadge(g, CONTENT_COL - 1, 1, CONTENT_END - CONTENT_COL + 2, theme::STATE_PAUSED);
   } else {
     const int state_col = g.textRight(CONTENT_END, 1, st.text, st.role, ATTR_BOLD);
     // The state word in its badge roles, one cell of padding each side (the

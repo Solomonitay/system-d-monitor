@@ -28,7 +28,10 @@ class Deriver {
   bool onSample(const Sample& s, const Identity& id, const ServerInfo& info);
 
   // A failed poll: pushes a gap into the rings and counts towards DOWN.
-  void onFailure(uint32_t t_ms, const char* reason);
+  // paused: the server's word that it is down on purpose ("hold", "lease
+  // flash"), or null / "". Where the latest failure has one, PAUSED shows
+  // instead of DOWN.
+  void onFailure(uint32_t t_ms, const char* reason, const char* paused = nullptr);
 
   // Polling resumes after a pause (only the server on screen is polled).
   // Keeps the rings and the TG peak/average, pushes a gap into the rings,
@@ -69,6 +72,7 @@ class Deriver {
   uint32_t last_ok_ms_ = 0;
   int failures_ = 0;
   char reason_[24] = "";
+  char paused_[24] = "";  // from the latest failed poll
   bool restarted_ = false;
   uint32_t restart_ms_ = 0;
   bool resuming_ = false;  // paused, no poll since

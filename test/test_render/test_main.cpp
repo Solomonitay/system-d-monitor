@@ -317,6 +317,25 @@ static void test_state_colours_in_every_theme() {
   }
 }
 
+// PAUSED: its own blue in every theme, the header row and box, apart from DOWN and STUCK.
+static void test_paused_header_in_every_theme() {
+  View v = demoView();
+  v.state = ServerState::PAUSED;
+  Grid g;
+  pages::overview(g, v);
+  std::string d = g.dump();
+  TEST_ASSERT_NOT_EQUAL(std::string::npos, d.find("PAUSED \xC2\xB7 planned GPU job"));
+  TEST_ASSERT_EQUAL(std::string::npos, d.find("SERVER DOWN"));
+  TEST_ASSERT_EQUAL_UINT8(theme::STATE_PAUSED, g.at(1, 1).bg);
+  TEST_ASSERT_EQUAL_UINT8(theme::STATE_PAUSED, g.at(GRID_COLS - 2, 1).bg);
+  TEST_ASSERT_EQUAL_UINT8(theme::STATE_PAUSED, g.at(0, 0).fg);  // ╭
+  for (int i = 0; i < theme::count(); i++) {
+    const uint16_t* c = theme::get(i).rgb565;
+    TEST_ASSERT_EQUAL_HEX16_MESSAGE(theme::STATE_BLUE, c[theme::STATE_PAUSED], theme::get(i).name);
+    TEST_ASSERT_TRUE_MESSAGE(c[theme::FILL_INK] != c[theme::STATE_PAUSED], theme::get(i).name);
+  }
+}
+
 // State emphasis (SPEC.md §6): the btop themes keep the header exactly as
 // before (frame = BORDER, state word = state colour on BG); the original
 // themes light the header frame and badge a waiting / failing state.
@@ -3688,6 +3707,7 @@ int main() {
   RUN_TEST(test_pixel_sparkline);
   RUN_TEST(test_themes_and_hits);
   RUN_TEST(test_brand_is_red_in_every_theme);
+  RUN_TEST(test_paused_header_in_every_theme);
   RUN_TEST(test_state_colours_in_every_theme);
   RUN_TEST(test_state_emphasis);
   RUN_TEST(test_settings_theme_sections);

@@ -10,7 +10,7 @@
 constexpr int RING_LEN = 60;  // 120 s at 2 s per sample
 constexpr int MAX_STREAMS = 8;
 
-enum class ServerState : uint8_t { IDLE, BUSY, WARMING, STUCK, RESTART, STALE, DOWN, NO_WIFI, UNKNOWN, CONNECTING };
+enum class ServerState : uint8_t { IDLE, BUSY, WARMING, STUCK, RESTART, STALE, DOWN, NO_WIFI, UNKNOWN, CONNECTING, PAUSED };
 
 // Prominent live activity state for the server on screen (SPEC.md §5, §7.1).
 // NO_DATA when the server isn't reachable / identified or request gauges are absent.

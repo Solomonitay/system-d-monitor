@@ -287,6 +287,28 @@ static void test_loud_states_fill_the_status_bar() {
   TEST_ASSERT_EQUAL_HEX16(theme::get(0).rgb565[theme::BG], p.full[4 * W + 300]);
 }
 
+static void test_paused_is_blue_quiet_and_still() {
+  for (int t = 0; t < theme::count(); t++) {
+    View v = busy();
+    v.state = ServerState::PAUSED;
+    Pair p;
+    p.frame(model(v, 100000, t));
+    p.frame(model(v, 103000, t));
+    TEST_ASSERT_EQUAL_HEX16_MESSAGE(theme::STATE_BLUE, p.full[4 * W + 300], theme::get(t).name);  // status bar
+    TEST_ASSERT_EQUAL_HEX16_MESSAGE(theme::STATE_BLUE, p.full[(PANE_ACTIVITY.y + 100) * W + PANE_ACTIVITY.x + 1],
+                                    theme::get(t).name);  // pane frame
+  }
+  View v = busy();
+  v.state = ServerState::PAUSED;
+  Pair p;
+  p.frame(model(v, 100000));
+  TEST_ASSERT_EQUAL_UINT32(0, p.ui.frameDue(model(v, 100000)));  // no alarm pulse on arrival, no token flow
+  // The engine is back: the bar is plain again.
+  View back = busy();
+  p.frame(model(back, 110000));
+  TEST_ASSERT_EQUAL_HEX16(theme::get(0).rgb565[theme::BG], p.full[4 * W + 300]);
+}
+
 // Every original theme colours the interface from its own roles.
 static void test_original_themes_drive_the_palette() {
   for (int i = 0; i < theme::ORIGINAL_COUNT; i++) {
@@ -476,6 +498,7 @@ int main() {
   RUN_TEST(test_outline_glide_redraws_edges_only);
   RUN_TEST(test_touch_targets);
   RUN_TEST(test_loud_states_fill_the_status_bar);
+  RUN_TEST(test_paused_is_blue_quiet_and_still);
   RUN_TEST(test_original_themes_drive_the_palette);
   RUN_TEST(test_settings_interface_row);
   RUN_TEST(test_tiled_page_hits);

@@ -21,6 +21,7 @@ Role mapping (SPEC.md §6):
   red #ff3b30 for the server state (OK IDLE / BUSY / WARM; OK RESTART,
   CONNECTING, STALE;
   DOWN, NO WIFI, UNKNOWN), the same in every theme (user request, 2026-11-08)
+  STATE_PAUSED fixed blue #287cff (PAUSED: the engine is down for a planned job)
 
   FRAME_* = BORDER, BADGE_*_FG = STATE_*, BADGE_*_BG = BG, ALERT_WARN/CRIT =
   WARN/BAD on BG, FILL_INK = BG: no state emphasis
@@ -42,11 +43,11 @@ ROLES = ["BG", "BORDER", "TITLE", "LABEL", "VALUE", "DIM", "GOOD", "WARN", "BAD"
          "BADGE_OK_FG", "BADGE_OK_BG", "BADGE_WAIT_FG", "BADGE_WAIT_BG",
          "BADGE_BAD_FG", "BADGE_BAD_BG",
          "ALERT_WARN_FG", "ALERT_WARN_BG", "ALERT_CRIT_FG", "ALERT_CRIT_BG",
-         "FILL_INK"]  # order = enum theme::Role
+         "FILL_INK", "STATE_PAUSED"]  # order = enum theme::Role
 BRAND_RED = (0xFF, 0x3B, 0x30)
 FIXED = {"BRAND": BRAND_RED,  # not themed: the same in every theme
          "STATE_OK": (0x34, 0xC7, 0x59), "STATE_WAIT": (0xFF, 0x95, 0x00),
-         "STATE_BAD": BRAND_RED}
+         "STATE_BAD": BRAND_RED, "STATE_PAUSED": (0x28, 0x7C, 0xFF)}
 DEFAULT_THEME_NAME = "SYSTEM-D"  # btop's built-in Default palette, renamed
 # btop's inactive_fg is for disabled items and is often barely visible, and
 # many themes' graph_text is nearly as faint; here they are secondary text

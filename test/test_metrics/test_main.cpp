@@ -15,6 +15,8 @@
 #include "metrics/health_prom.h"
 #include "metrics/prom.h"
 #include "metrics/server_info.h"
+#include "net/http_get.h"
+#include "ui/alerts.h"
 #include "ui/pages.h"
 
 static std::string readFixtureIn(const char* dir, const char* name) {
@@ -342,6 +344,74 @@ static void test_failures_stale_down_nowifi() {
   v = r.view(8000, false);
   TEST_ASSERT_EQUAL(ServerState::NO_WIFI, v.state);
   TEST_ASSERT_EQUAL_STRING("wifi lost \xC2\xB7 retry", v.status);
+}
+
+// PAUSED: DOWN, with the server's word (sdm-shim's X-SDM-Paused) that it is on purpose.
+static void test_paused_stale_hold_and_recovery() {
+  Rig r;
+  r.d.onSample(r.at(0, 0, 0, 0, 0, 0, 1), r.id, r.info);
+  r.d.onSample(r.at(2000, 100, 50, 0, 0, 0, 1), r.id, r.info);
+  // One or two failures read STALE as always; the third is PAUSED, not DOWN.
+  r.d.onFailure(4000, "http 503", "hold");
+  View v = r.view(9000);
+  TEST_ASSERT_EQUAL(ServerState::STALE, v.state);
+  r.d.onFailure(6000, "http 503", "hold");
+  r.d.onFailure(8000, "http 503", "hold");
+  v = r.view(10000, true, 9000);
+  TEST_ASSERT_EQUAL(ServerState::PAUSED, v.state);
+  TEST_ASSERT_EQUAL_STRING("hold \xC2\xB7 retry 9s", v.status);
+  TEST_ASSERT_TRUE(alerts::top(v).level == alerts::NONE);  // neither SERVER DOWN nor REQUEST STUCK
+  // Nothing that would look live; the history and the model name stay.
+  TEST_ASSERT_TRUE(std::isnan(v.tg_live) && std::isnan(v.running) && std::isnan(v.kv_pct) && std::isnan(v.tg_avg));
+  TEST_ASSERT_EQUAL_INT(0, v.n_streams);
+  TEST_ASSERT_FALSE(std::isnan(v.tg_hist[RING_LEN - 4]));
+  // The hold goes stale (the shim drops the header): DOWN, with the alert.
+  r.d.onFailure(20000, "http 503", "");
+  v = r.view(20000);
+  TEST_ASSERT_EQUAL(ServerState::DOWN, v.state);
+  TEST_ASSERT_TRUE(alerts::top(v).level == alerts::CRIT);
+  // A new lease: paused again. Then the engine is back: normal by itself.
+  r.d.onFailure(22000, "http 503", "lease flash");
+  v = r.view(22000);
+  TEST_ASSERT_EQUAL(ServerState::PAUSED, v.state);
+  TEST_ASSERT_EQUAL_STRING("lease flash \xC2\xB7 retry 0s", v.status);
+  r.d.onSample(r.at(30000, 200, 100, 0, 0, 0, 1), r.id, r.info);
+  v = r.view(30000);
+  TEST_ASSERT_EQUAL(ServerState::BUSY, v.state);  // not STUCK on the pre-pause progress clock
+  TEST_ASSERT_EQUAL_FLOAT(1, v.running);
+  // Wi-Fi loss still wins over a remembered pause.
+  for (int i = 0; i < 3; i++) r.d.onFailure(32000, "http 503", "hold");
+  v = r.view(32000, false);
+  TEST_ASSERT_EQUAL(ServerState::NO_WIFI, v.state);
+}
+
+static void test_paused_from_boot() {
+  Deriver d;  // switched on while a hold is already on: no sample ever
+  View v;
+  for (int i = 0; i < 3; i++) d.onFailure(2000 * i, "http 503", "hold");
+  d.fill(v, 6000, 2000, WifiLink::UP, 4000);
+  TEST_ASSERT_EQUAL(ServerState::PAUSED, v.state);
+  TEST_ASSERT_EQUAL_STRING("planned", v.engine);
+}
+
+static void test_paused_header() {
+  // New shim, new firmware: the header line carries the reason.
+  char paused[24] = "";
+  http::pausedHeader("Server: BaseHTTP/0.6", paused, sizeof paused);
+  TEST_ASSERT_EQUAL_STRING("", paused);
+  http::pausedHeader("x-sdm-paused: lease nano-sparkles", paused, sizeof paused);
+  TEST_ASSERT_EQUAL_STRING("lease nano-sparkles", paused);
+  http::pausedHeader("Content-Length: 0", paused, sizeof paused);
+  TEST_ASSERT_EQUAL_STRING("lease nano-sparkles", paused);  // other lines leave it
+  // Old shim, new firmware: a bare 503 leaves it empty, which is DOWN.
+  Deriver d;
+  View v;
+  char none[24] = "";
+  http::pausedHeader("Content-Type: text/html;charset=utf-8", none, sizeof none);
+  for (int i = 0; i < 3; i++) d.onFailure(2000 * i, "http 503", none);
+  d.fill(v, 6000, 2000, WifiLink::UP, 4000);
+  TEST_ASSERT_EQUAL(ServerState::DOWN, v.state);
+  TEST_ASSERT_EQUAL_STRING("http 503 \xC2\xB7 retry 4s", v.status);
 }
 
 static void test_wifi_connecting_at_boot() {
@@ -1076,6 +1146,9 @@ int main() {
   RUN_TEST(test_footer_shows_server_position);
   RUN_TEST(test_derived_view_renders_cleanly);
   RUN_TEST(test_finished_stream_lingers);
+  RUN_TEST(test_paused_stale_hold_and_recovery);
+  RUN_TEST(test_paused_from_boot);
+  RUN_TEST(test_paused_header);
   RUN_TEST(test_wifi_connecting_at_boot);
   RUN_TEST(test_live_activity_states);
   RUN_TEST(test_stuck_detection_and_recovery);

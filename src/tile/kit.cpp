@@ -43,13 +43,14 @@ StateLook look(const View& v) {
     case ServerState::DOWN: return {"DOWN", "DOWN", Loud::FAIL};
     case ServerState::NO_WIFI: return {"NO WIFI", "NO WIFI", Loud::FAIL};
     case ServerState::CONNECTING: return {"WAIT", "CONNECT", Loud::WAIT};
+    case ServerState::PAUSED: return {"PAUSED", "PAUSED", Loud::PAUSED};
     default: return {"UNKNOWN", "UNKNOWN", Loud::FAIL};
   }
 }
 
 bool frozen(const View& v) {
   return v.state == ServerState::STALE || v.state == ServerState::DOWN || v.state == ServerState::NO_WIFI ||
-         v.state == ServerState::UNKNOWN || v.state == ServerState::CONNECTING;
+         v.state == ServerState::UNKNOWN || v.state == ServerState::CONNECTING || v.state == ServerState::PAUSED;
 }
 
 int levelOf(float x, float warn, float crit) {
