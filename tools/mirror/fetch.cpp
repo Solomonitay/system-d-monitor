@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MIT
 #include "fetch.h"
 
+#include <pthread.h>
+#include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <cctype>
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
@@ -71,19 +74,32 @@ Reply httpGet(const std::string& url, int timeout_s, const std::string& token) {
 
   int fds[2];
   if (pipe(fds) != 0) return r;
+  // The token goes to curl on its standard input ("-H @-"), not in argv, where any local user could
+  // read it from the process list.
+  int in[2] = {-1, -1};
+  if (!token.empty() && pipe(in) != 0) {
+    close(fds[0]);
+    close(fds[1]);
+    return r;
+  }
 
   pid_t pid = fork();
   if (pid < 0) {
     close(fds[0]);
     close(fds[1]);
+    if (in[0] >= 0) close(in[0]), close(in[1]);
     return r;
   }
   if (pid == 0) {
     close(fds[0]);
     dup2(fds[1], STDOUT_FILENO);
     close(fds[1]);
+    if (in[0] >= 0) {
+      close(in[1]);
+      dup2(in[0], STDIN_FILENO);
+      close(in[0]);
+    }
     const std::string timeout = std::to_string(timeout_s);
-    const std::string auth = token.empty() ? std::string() : "Authorization: Bearer " + token;
     // argv is built as a list so an empty token adds no element (a nullptr in the middle would end it).
     std::vector<const char*> args = {
         "curl",
@@ -98,7 +114,7 @@ Reply httpGet(const std::string& url, int timeout_s, const std::string& token) {
         "*"};
     if (!token.empty()) {
       args.push_back("-H");
-      args.push_back(auth.c_str());
+      args.push_back("@-");
     }
     args.push_back(url.c_str());
     args.push_back(nullptr);
@@ -107,6 +123,27 @@ Reply httpGet(const std::string& url, int timeout_s, const std::string& token) {
   }
 
   close(fds[1]);
+  if (in[0] >= 0) {
+    close(in[0]);
+    const std::string auth = "Authorization: Bearer " + token + "\n";
+    // Far smaller than a pipe buffer, so this cannot block; a curl that died early gives EPIPE (ignored).
+    // SIGPIPE must not kill us for it: held back in this thread for the write and discarded.
+    sigset_t pipe_set, old_set;
+    sigemptyset(&pipe_set);
+    sigaddset(&pipe_set, SIGPIPE);
+    pthread_sigmask(SIG_BLOCK, &pipe_set, &old_set);
+    const bool was_pending = [&] {
+      sigset_t p;
+      sigpending(&p);
+      return sigismember(&p, SIGPIPE) == 1;
+    }();
+    if (write(in[1], auth.data(), auth.size()) < 0 && errno == EPIPE && !was_pending) {
+      int sig = 0;
+      sigwait(&pipe_set, &sig);
+    }
+    pthread_sigmask(SIG_SETMASK, &old_set, nullptr);
+    close(in[1]);
+  }
   char buf[4096];
   std::string raw;
   ssize_t n;
