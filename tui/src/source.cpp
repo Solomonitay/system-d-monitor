@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "source.h"
 
+#include <cstdio>
 #include <chrono>
 #include <cstring>
 #include <ctime>

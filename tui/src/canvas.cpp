@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "canvas.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace tui {

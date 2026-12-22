@@ -47,8 +47,9 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
+      # --disable-sandbox: pacman's download sandbox (Landlock) is refused inside some container runtimes.
       - name: Packages (the README's list, plus python for the tests)
-        run: pacman -Syu --noconfirm --needed base-devel curl git python
+        run: pacman -Syu --noconfirm --needed --disable-sandbox base-devel curl git python
       - uses: actions/checkout@v4
       - name: Build and test
         run: make -C tui test

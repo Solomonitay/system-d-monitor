@@ -4,6 +4,7 @@
 // (test/test_metrics, test/test_mirror); here it is only driven, through the same MirrorPoller.
 //   usage: sdm-tui-tests REPO_ROOT
 #include <sys/stat.h>
+#include <algorithm>
 #include <unistd.h>
 
 #include <cmath>

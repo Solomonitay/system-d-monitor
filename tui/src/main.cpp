@@ -2,6 +2,7 @@
 // sdm-tui: the SYSTEM-D dashboard in a terminal. The numbers come from the same endpoints as the
 // touchscreen, through the firmware's own parser and derive code (src/metrics, src/ui), so the two
 // cannot disagree. Read-only.
+#include <algorithm>
 #include <unistd.h>
 
 #include <chrono>
