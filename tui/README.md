@@ -177,10 +177,11 @@ make test
   depths, an Omarchy theme directory, forced stuck and down, a real interactive session in a pty with keys,
   and that the terminal is restored on `q`, on `SIGTERM` / `SIGHUP` / `SIGINT` and after a crash (`SIGSEGV`).
 
-CI builds and tests it on Ubuntu and in an `archlinux` container.
+The CI workflow has two jobs for it: Ubuntu, and an `archlinux` container (pacman packages as above, build, tests, install).
 
 ## Not yet verified on a real Omarchy machine
 
-Developed on Ubuntu arm64; Arch x86_64 is covered by the CI container build and tests only. Untried on real
-Omarchy: the Nerd Font tab icons, picking up a live `omarchy theme set`, the Hyprland snippets above, and
-how it looks in Ghostty, Alacritty and Kitty (captures were taken in tmux).
+Developed on Ubuntu arm64, and built and tested in an Arch Linux ARM container (GCC 16). Arch x86_64 is
+what the CI container job is for; it had not run when this was written. Untried on real Omarchy: the Nerd Font
+tab icons, picking up a live theme switch, the Hyprland snippets above, and how it looks in Ghostty, Alacritty
+and Kitty (captures were taken in tmux).
