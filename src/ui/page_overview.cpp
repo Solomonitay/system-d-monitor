@@ -161,7 +161,7 @@ void streamRow(Grid& g, int row, const StreamView& s) {
 
   // A finished request's figures are dimmed: nothing is running behind them.
   const bool done = s.state == StreamState::DONE;
-  auto ink = [done](float v, uint8_t live) { return valueRole(v, done ? (uint8_t)theme::LABEL : live); };
+  auto ink = [done](float v, uint8_t live) { return valueRole(v, done ? (uint8_t)theme::DIM : live); };
   g.textRight(22, row, cell(fmt::pct(s.ctx_pct), s.ctx_pct), ink(s.ctx_pct, fillRole(s.ctx_pct)));
   g.textRight(29, row, cell(fmt::tokens(s.tokens), s.tokens), ink(s.tokens, theme::VALUE));
 
