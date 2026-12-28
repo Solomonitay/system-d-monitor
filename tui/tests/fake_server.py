@@ -17,6 +17,8 @@ switches mode while running:
   idle   nothing running
   stuck  one request running and every counter frozen (the monitor's STUCK condition)
   hot    busy, with the hottest thermal zone past the warning threshold
+  done   one request finishes between polls, then its slot goes idle
+  paused / down  metrics answers 503, with or without X-SDM-Paused: hold
 Every name and number here is invented.
 """
 import argparse
@@ -34,7 +36,7 @@ from urllib.parse import parse_qs, urlparse
 HERE = os.path.dirname(os.path.abspath(__file__))
 NV_FIXTURE = os.path.join(HERE, "..", "..", "test", "fixtures", "nv-monitor-dgx-spark", "metrics.txt")
 
-STATE = {"mode": "busy", "t0": time.time(), "frozen_at": None, "token": "", "health_token": ""}
+STATE = {"mode": "busy", "t0": time.time(), "frozen_at": None, "token": "", "health_token": "", "metrics_calls": 0}
 
 AGENTS = [  # key, state, type, name, flags, age_s, choices, use, task, text
     ("a1b2c3d4", "B", "claude", "deploy-api", "CX", 95, "approve;deny", "ctx 41%", "Ship the rate limiter to staging",
@@ -70,14 +72,51 @@ def now():
 
 
 def set_mode(mode):
-    if mode not in ("busy", "idle", "stuck", "hot"):
+    if mode not in ("busy", "idle", "stuck", "hot", "done", "paused", "down"):
         return
     if mode == "stuck" and STATE["frozen_at"] is None:
         STATE["frozen_at"] = time.time() - STATE["t0"]
     elif mode != "stuck" and STATE["frozen_at"] is not None:
         STATE["t0"] = time.time() - STATE["frozen_at"]
         STATE["frozen_at"] = None
+    STATE["metrics_calls"] = 0
     STATE["mode"] = mode
+
+
+def done_metrics_text():
+    """One request finishes between polls, then its slot goes idle."""
+    call = STATE["metrics_calls"]
+    if call == 1:
+        state, kv, generated_tokens, ttft, start = "decoding", 0.10, 10, 0.50, 7
+        running, ttft_sum, ttft_count = 1, 0.50, 1
+    elif call == 2:
+        state, kv, generated_tokens, ttft, start = "done", 0.25, 40, 0.61, 7
+        running, ttft_sum, ttft_count = 0, 1.11, 2
+    else:
+        state, kv, generated_tokens, ttft, start = "idle", 0, 0, 0.61, 0
+        running, ttft_sum, ttft_count = 0, 1.11, 2
+    lines = [
+        "tensorfold:num_requests_running %d" % running,
+        "tensorfold:num_requests_waiting 0",
+        "tensorfold:prompt_tokens_total 5000",
+        "tensorfold:generation_tokens_total 1000",
+        "tensorfold:generation_tokens_running 0",
+        "tensorfold:time_to_first_token_seconds_sum %.3f" % ttft_sum,
+        "tensorfold:time_to_first_token_seconds_count %d" % ttft_count,
+    ]
+    for slot in range(4):
+        if slot == 0:
+            slot_state, slot_kv, slot_gen, slot_ttft, slot_start = state, kv, generated_tokens, ttft, start
+        else:
+            slot_state, slot_kv, slot_gen, slot_ttft, slot_start = "idle", 0, 0, "NaN", 0
+        lines += [
+            'tensorfold:stream_state{stream="%d",state="%s"} 1' % (slot, slot_state),
+            'tensorfold:stream_generation_tokens{stream="%d"} %d' % (slot, slot_gen),
+            'tensorfold:stream_ttft_seconds{stream="%d"} %s' % (slot, slot_ttft if isinstance(slot_ttft, str) else "%.3f" % slot_ttft),
+            'tensorfold:stream_request_start_seconds{stream="%d"} %.2f' % (slot, slot_start),
+            'tensorfold:kv_cache_usage_perc{stream="%d"} %.4f' % (slot, slot_kv),
+        ]
+    return "\n".join(lines) + "\n"
 
 
 def generated(t):
@@ -86,6 +125,8 @@ def generated(t):
 
 
 def metrics_text():
+    if STATE["mode"] == "done":
+        return done_metrics_text()
     mode, t = STATE["mode"], now()
     busy = mode != "idle"
     minute = math.floor(t / 60) * 60  # requests "finish" on the minute: their tokens move to the total
@@ -193,7 +234,12 @@ class Metrics(Quiet):
         elif url.path == "/v1/models":
             self.reply(200, json.dumps({"object": "list", "data": [{"id": "demo-flash-27b", "context_length": 262144}]}), "application/json")
         elif url.path == "/metrics":
-            self.reply(200, metrics_text())
+            if STATE["mode"] in ("paused", "down"):
+                headers = [("X-SDM-Paused", "hold")] if STATE["mode"] == "paused" else []
+                self.reply(503, "hold" if STATE["mode"] == "paused" else "down", headers=headers)
+            else:
+                STATE["metrics_calls"] += 1
+                self.reply(200, metrics_text())
         else:
             self.reply(404, "not found")
 
@@ -241,7 +287,7 @@ class Bridge(Quiet):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", default="busy", choices=["busy", "idle", "stuck", "hot"])
+    ap.add_argument("--mode", default="busy", choices=["busy", "idle", "stuck", "hot", "done", "paused", "down"])
     ap.add_argument("--metrics-port", type=int, default=0)
     ap.add_argument("--health-port", type=int, default=0)
     ap.add_argument("--bridge-port", type=int, default=0)

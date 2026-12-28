@@ -541,20 +541,20 @@ void streamRow(Canvas& c, int x, int y, int end, const StreamView& s) {
     case StreamState::DECODING: word = "decoding", role = GOOD, attr = A_BOLD; break;
     case StreamState::PREFILL: word = "prefill", role = WARN, attr = A_BOLD; break;
     case StreamState::IDLE: word = "idle"; break;
-    case StreamState::DONE: word = "done", role = LABEL; break;
+    case StreamState::DONE: word = "done", role = DIM; break;
     case StreamState::NO_DATA: break;
   }
   c.text(k.state, y, word, role, attr);
+  const bool done = s.state == StreamState::DONE;
   const auto cell = [&](int xend, const char* text, float v, uint8_t r) {
-    if (xend <= end) c.textRight(xend, y, std::isnan(v) ? "-" : text, orDim(v, r));
+    if (xend <= end) c.textRight(xend, y, std::isnan(v) ? "-" : text, orDim(v, done ? (uint8_t)DIM : r));
   };
   cell(k.ctx, fmt::pct(s.ctx_pct).s, s.ctx_pct, fillRole(s.ctx_pct));
   cell(k.tokens, fmt::tokens(s.tokens).s, s.tokens, VALUE);
-  if (s.state != StreamState::IDLE) {
-    cell(k.ttft, fmt::durShort(s.ttft_s).s, s.ttft_s, VALUE);
-    cell(k.tg, fmt::rate(s.tg).s, s.tg, DECODE);
-  }
-  if (end - k.bar >= 6 && !std::isnan(s.ctx_pct)) c.bar(k.bar, y, std::min(end - k.bar, 24), s.ctx_pct, fillRole(s.ctx_pct));
+  cell(k.ttft, fmt::durShort(s.ttft_s).s, s.ttft_s, VALUE);
+  if (s.state != StreamState::IDLE) cell(k.tg, fmt::rate(s.tg).s, s.tg, DECODE);
+  if (end - k.bar >= 6 && !std::isnan(s.ctx_pct))
+    c.bar(k.bar, y, std::min(end - k.bar, 24), s.ctx_pct, done ? (uint8_t)DIM : fillRole(s.ctx_pct));
 }
 
 // Streams in the order shown: slot order, unless rows are short, when the active ones come first.
@@ -1098,6 +1098,7 @@ StateWord stateWord(ServerState s) {
     case ServerState::DOWN: return {"!! DOWN", STATE_BAD, FRAME_BAD};
     case ServerState::NO_WIFI: return {"!! NO NETWORK", STATE_BAD, FRAME_BAD};
     case ServerState::CONNECTING: return {"CONNECTING", STATE_WAIT, FRAME_WAIT};
+    case ServerState::PAUSED: return {"PAUSED", STATE_PAUSED, STATE_PAUSED};
     default: return {"? UNKNOWN", STATE_BAD, FRAME_BAD};
   }
 }

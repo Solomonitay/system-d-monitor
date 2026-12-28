@@ -783,6 +783,37 @@ bool reversedInMono(const Frame& f, Ui ui, const std::string& needle) {
   return sgr != std::string::npos && mono.compare(sgr, 8, "\x1b[0;1;7m") == 0;
 }
 
+void testDoneStreamRendering() {
+  g_test = "done stream rendering";
+  Frame f;
+  View& v = f.server.view;
+  v.state = ServerState::IDLE;
+  v.running = 0;
+  v.max_batch = 4;
+  v.n_streams = 1;
+  v.streams[0] = {0, StreamState::DONE, 25.0f, 65536.0f, 0.61f, 50.0f};
+  Ui ui;
+  ui.page = P_STREAMS;
+  Canvas c(80, 24);
+  draw(c, f, ui);
+  int row = -1, n = 0;
+  std::istringstream in(c.plain());
+  for (std::string line; std::getline(in, line); n++) {
+    if (line.find("done") != std::string::npos) {
+      row = n;
+      break;
+    }
+  }
+  CHECK(row >= 0);
+  if (row < 0) return;
+  CHECK_EQ((int)c.at(6, row).fg, (int)theme::DIM);
+  CHECK_EQ((int)c.at(22, row).fg, (int)theme::DIM);
+  CHECK_EQ((int)c.at(31, row).fg, (int)theme::DIM);
+  CHECK_EQ((int)c.at(39, row).fg, (int)theme::DIM);
+  CHECK_EQ((int)c.at(50, row).fg, (int)theme::DIM);
+  CHECK_EQ((int)c.at(53, row).fg, (int)theme::DIM);
+}
+
 void testStuckStaleDown() {
   g_test = "stuck";
   Ui ui;
@@ -1225,6 +1256,7 @@ int main(int argc, char** argv) {
   testRender();
   testEveryPageEverySize();
   testPagesShowTheSameNumbers();
+  testDoneStreamRendering();
   testStuckStaleDown();
   testAlertKeepsTheState();
   testKeyHandling();

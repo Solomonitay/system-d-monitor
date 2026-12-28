@@ -174,6 +174,22 @@ stuck_s = 3
     check(" ! ZONE HOT 86C ! " in r.stdout and "OK BUSY" in r.stdout, "hot zone: alert band, state still shown")
     mode("busy")
 
+    # A request finishes between polls: final figures and the last TTFT stay visible after the feed goes idle.
+    mode("done")
+    r = tui("--once", "--plain", "--size", "80x24", "--page", "streams", "--wait", "4")
+    check(r.returncode == 0, "done: exit 0")
+    check("done" in r.stdout and "25.0%" in r.stdout and "610ms" in r.stdout, "done: final figures and TTFT")
+    check("run 0/4" in r.stdout and "OK IDLE" in r.stdout, "done: nothing running")
+    check("recent 610ms" in r.stdout, "done: last TTFT remains between requests")
+
+    mode("paused")
+    r = tui("--once", "--plain", "--size", "80x24", "--wait", "4")
+    check("PAUSED" in r.stdout and "DOWN" not in r.stdout and "hold" in r.stdout, "paused: 503 hold is PAUSED")
+    mode("down")
+    r = tui("--once", "--plain", "--size", "80x24", "--wait", "4")
+    check("!! DOWN" in r.stdout and "PAUSED" not in r.stdout, "503 without pause header is DOWN")
+    mode("busy")
+
     # The interactive screen, in a pseudo-terminal.
     out, status = interactive(exe, env, [(2.5, b"5"), (1.0, b"j"), (0.5, b"?"), (0.5, b" "), (0.5, b"t"), (0.5, b"j"), (0.5, b"\r"), (0.5, b"\x1b[C"), (0.8, b"q")])
     check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, "interactive: q exits 0")

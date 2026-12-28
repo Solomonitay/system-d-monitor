@@ -19,7 +19,7 @@ const char* const BTOP_DEFAULT_TEXT =
 #include "btop_default.inc"
     ;
 
-const Rgb BRAND_RED{0xFF, 0x3B, 0x30}, STATE_GREEN{0x34, 0xC7, 0x59}, STATE_ORANGE{0xFF, 0x95, 0x00};
+const Rgb BRAND_RED{0xFF, 0x3B, 0x30}, STATE_GREEN{0x34, 0xC7, 0x59}, STATE_ORANGE{0xFF, 0x95, 0x00}, STATE_BLUE{0x28, 0x7C, 0xFF};
 
 double luminance(Rgb c) {
   const auto lin = [](double x) {
@@ -55,8 +55,9 @@ std::string readFile(const std::string& path, size_t cap = 1 << 20) {
   return s;
 }
 
-// The TUI's own two roles, derived from the others.
+// The fixed paused colour and the TUI's own two roles, derived from the others.
 void finish(Palette& p, Rgb accent) {
+  p.c[theme::STATE_PAUSED] = STATE_BLUE;
   p.c[ACCENT] = accent;
   p.c[SEL_BG] = mix(p.c[theme::BG], p.c[theme::VALUE], 0.16);
 }

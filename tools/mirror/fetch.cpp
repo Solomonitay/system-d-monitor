@@ -57,6 +57,7 @@ void parseHeaders(const std::string& headers, Reply& r) {
       const std::string value = trim(line.substr(colon + 1));
       if (name == "server") r.server = value;
       else if (name == "x-mac") r.mac = value;
+      else if (name == "x-sdm-paused") r.paused = value;
     }
     if (nl == std::string::npos) break;
     pos = nl + 1;

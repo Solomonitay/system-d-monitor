@@ -49,7 +49,7 @@ void MirrorPoller::poll(uint32_t now_ms) {
     if (deriver_.onSample(s, id, info_)) need_models_ = need_info_ = true;
   } else {
     std::string why = describeReply(r);
-    deriver_.onFailure(now_ms, why.c_str());
+    deriver_.onFailure(now_ms, why.c_str(), r.paused.c_str());
     if (deriver_.consecutiveFailures() >= 3) need_models_ = need_info_ = true;
   }
 

@@ -34,7 +34,9 @@ uint32_t nowMs() {
 void markOverdue(ServerSnap& s, uint32_t now_ms, uint32_t poll_ms) {
   if (!s.polled || now_ms - s.at_ms <= 3 * poll_ms + 1000) return;
   View& v = s.view;
-  if (v.state == ServerState::DOWN || v.state == ServerState::CONNECTING || v.state == ServerState::STALE) return;
+  if (v.state == ServerState::DOWN || v.state == ServerState::CONNECTING || v.state == ServerState::STALE ||
+      v.state == ServerState::PAUSED)
+    return;
   v.state = ServerState::STALE;
   v.activity = Activity::NO_DATA;
   snprintf(v.status, sizeof v.status, "stale %us \xC2\xB7 no poll finished", (unsigned)((now_ms - s.at_ms) / 1000));
