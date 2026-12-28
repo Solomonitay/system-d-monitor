@@ -10,6 +10,7 @@ struct Reply {
   int status = 0;      // HTTP status, 0 if none
   std::string server;  // "Server:" header
   std::string mac;     // "X-Mac:" header
+  std::string paused;  // "X-SDM-Paused:" header, "" if none
   std::string body;
   bool ok() const { return curl_rc == 0 && status == 200; }
 };

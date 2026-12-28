@@ -1,0 +1,57 @@
+# sdm-tui configuration.
+#
+#   sdm-tui --init    copies this file to ~/.config/sdm-tui/config.toml with mode 0600
+#
+# Tokens live only in that file. sdm-tui refuses to start if the file holds a token and anyone else
+# can read it (fix: chmod 600 ~/.config/sdm-tui/config.toml). Never commit your copy anywhere.
+# These are the same values as the touchscreen's include/config.h (SERVERS, AGENTS_*, HEALTH_*).
+
+poll_s = 2            # seconds between /metrics polls (1-30); the screen's POLL_MS
+stuck_after_s = 60    # running requests and no token progress for this long = STUCK (0 = off)
+
+# "auto" follows the active Omarchy theme and falls back to SYSTEM-D where there is none.
+# Or name one of the screen's themes: sdm-tui --list-themes prints them all
+# (dark-cockpit, cyanotype, bench-scope, drafting-film, night-watch, okabe-ito, SYSTEM-D, nord, ...).
+theme = "auto"
+
+# icons: "auto" uses Nerd Font icons in the tab bar on Omarchy and plain text elsewhere;
+# "nerd" or "unicode" force one. color: "auto", "truecolor", "256" or "none".
+icons = "auto"
+color = "auto"
+
+# One [[server]] per inference server (TensorFold or vLLM): the host and port of its /metrics.
+# With several, the s key switches between them.
+[[server]]
+name = "spark"              # shown in the header; optional (default: the host)
+host = "192.168.1.50"
+port = 30002
+# api_token = ""            # only if the server wants "Authorization: Bearer ..."
+
+# Optional GPU and machine health from nv-monitor (https://github.com/wentbackward/nv-monitor).
+# Leave health_host out and the health page says there is no health endpoint.
+# health_host = "192.168.1.50"
+# health_port = 9101
+# health_token = ""         # nv-monitor's bearer token, if it has one
+
+# Optional agent grid bridge (agent_grid.py): the agents and models pages. Read-only here.
+# host defaults to the first server's host. The token is the bridge's signing key.
+# [agents]
+# host = "192.168.1.50"
+# port = 30003
+# token = ""
+
+# Optional thresholds for the health colours and warnings (defaults shown, tuned for a DGX Spark).
+# [health]
+# temp_warn_c = 85          # GPU die and hottest thermal zone
+# temp_crit_c = 95
+# power_warn_w = 90         # GPU power draw (0 = off)
+# power_crit_w = 115
+# mem_warn_pct = 80         # RAM and VRAM
+# mem_crit_pct = 92
+# cpu_warn_pct = 85
+# cpu_crit_pct = 95
+# disk_warn_pct = 80        # root filesystem
+# disk_crit_pct = 90
+# stuck_util_pct = 80       # "STUCK?" hint: GPU util at least this ...
+# stuck_power_w = 30        # ... while GPU power is at most this and 0 tok/s ...
+# stuck_s = 15              # ... for this many seconds (0 = off)
