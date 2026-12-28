@@ -28,7 +28,7 @@ float kvPct(const Sample& s) {
   if (s.has(F_KV_POOL)) return s.get(F_KV_POOL) * 100.0f;
   float m = NAN;
   for (const StreamSample& st : s.streams)
-    if (st.present && !isnan(st.kv) && (isnan(m) || st.kv > m)) m = st.kv;
+    if (st.present && st.phase != StreamPhase::DONE && !isnan(st.kv) && (isnan(m) || st.kv > m)) m = st.kv;
   return isnan(m) ? NAN : m * 100.0f;
 }
 
@@ -60,6 +60,7 @@ StreamState toState(StreamPhase p) {
     case StreamPhase::IDLE: return StreamState::IDLE;
     case StreamPhase::PREFILLING: return StreamState::PREFILL;
     case StreamPhase::DECODING: return StreamState::DECODING;
+    case StreamPhase::DONE: return StreamState::DONE;
     default: return StreamState::NO_DATA;
   }
 }
@@ -119,6 +120,13 @@ bool Deriver::onSample(const Sample& s, const Identity& id, const ServerInfo& in
   info_ = info;
   ever_ok_ = true;
   last_ok_ms_ = s.t_ms;
+  // Another engine or model: the old first-token time says nothing about it.
+  const char* model = info.model[0] ? info.model : s.model_name;
+  if ((ttft_engine_ != Engine::UNKNOWN && id.engine != ttft_engine_) ||
+      (model[0] && ttft_model_[0] && strcmp(model, ttft_model_) != 0))
+    ttft_last_ = NAN;
+  ttft_engine_ = id.engine;
+  if (model[0]) snprintf(ttft_model_, sizeof ttft_model_, "%s", model);
   failures_ = 0;
   reason_[0] = '\0';
   paused_[0] = '\0';
@@ -139,6 +147,7 @@ bool Deriver::onSample(const Sample& s, const Identity& id, const ServerInfo& in
     tg_busy_polls_ = 0;
     restarted_ = true;
     restart_ms_ = s.t_ms;
+    ttft_last_ = NAN;
     tracking_progress_ = false;
     last_gen_progress_ = NAN;
     last_tg_live_ = NAN;
@@ -178,6 +187,8 @@ bool Deriver::onSample(const Sample& s, const Identity& id, const ServerInfo& in
       tg = ratio(genLive(s, id.engine) - genLive(prev, id.engine), dt);
       pp = ratio(s.get(F_PROMPT_TOKENS) - prev.get(F_PROMPT_TOKENS), dt);
     }
+    const float ttft = ratio(s.get(F_TTFT_SUM) - prev.get(F_TTFT_SUM), s.get(F_TTFT_COUNT) - prev.get(F_TTFT_COUNT));
+    if (!isnan(ttft)) ttft_last_ = ttft;
     const float pp_eng = ratio(prefillTokens(s, id.engine) - prefillTokens(prev, id.engine),
                                s.get(F_PREFILL_S) - prev.get(F_PREFILL_S));
     if (!isnan(pp_eng)) last_pp_eng_ = pp_eng;
@@ -206,7 +217,21 @@ bool Deriver::onSample(const Sample& s, const Identity& id, const ServerInfo& in
   for (int k = 0; k < nrows; k++) {
     const int i = rows[k].id;
     seen[i] = true;
-    if (streamActive(rows[k])) {
+    if (rows[k].state == StreamState::DONE) {
+      // The server's final figures replace the last poll's. The same finished
+      // request seen again keeps its first linger time.
+      const float start = s.streams[i].start_s;
+      const bool same = start == last_start_[i];
+      if (!same || !lingering_[i]) {
+        if (same && was_active_[i] && isnan(rows[k].tg)) rows[k].tg = last_active_[i].tg;
+        last_active_[i] = rows[k];
+        last_start_[i] = start;
+        lingering_[i] = true;
+        ended_ms_[i] = s.t_ms;
+      }
+      was_active_[i] = false;
+    } else if (streamActive(rows[k])) {
+      last_start_[i] = s.streams[i].start_s;
       last_active_[i] = rows[k];
       was_active_[i] = true;
       lingering_[i] = false;
@@ -242,6 +267,7 @@ void Deriver::onFailure(uint32_t t_ms, const char* reason, const char* paused) {
   (void)t_ms;
   resuming_ = false;
   failures_++;
+  if (failures_ >= 3) ttft_last_ = NAN;  // DOWN or PAUSED: whatever comes back starts afresh
   stuck_tracking_ = false;
   strncpy(reason_, reason ? reason : "error", sizeof reason_ - 1);
   reason_[sizeof reason_ - 1] = '\0';
@@ -341,9 +367,6 @@ void Deriver::fill(View& out, uint32_t now_ms, uint32_t poll_ms, WifiLink link,
       v.tg_eng = ratio(reqGen(cur) - reqGen(prev), cur.get(F_DECODE_S) - prev.get(F_DECODE_S));
       v.pp_eng = ratio(prefillTokens(cur, e) - prefillTokens(prev, e),
                        cur.get(F_PREFILL_S) - prev.get(F_PREFILL_S));
-      v.ttft_live = ratio(cur.get(F_TTFT_SUM) - prev.get(F_TTFT_SUM),
-                          cur.get(F_TTFT_COUNT) - prev.get(F_TTFT_COUNT));
-
       const Sample& first = at(0);
       const float span = (cur.t_ms - first.t_ms) / 1000.0f;
       if (span > 0) v.pp_avg = ratio(cur.get(F_PROMPT_TOKENS) - first.get(F_PROMPT_TOKENS), span);
@@ -353,6 +376,7 @@ void Deriver::fill(View& out, uint32_t now_ms, uint32_t poll_ms, WifiLink link,
     v.tg_avg = tg_busy_polls_ ? (float)(tg_sum_ / tg_busy_polls_) : NAN;
     v.pp_per_request = e != Engine::UNKNOWN;
     v.pp_last = last_pp_eng_;
+    v.ttft_live = ttft_last_;
     if (prefilling_) v.prefilling_s = (now_ms - prefill_since_ms_) / 1000.0f;
 
     v.running = cur.get(F_RUNNING);
@@ -370,7 +394,13 @@ void Deriver::fill(View& out, uint32_t now_ms, uint32_t poll_ms, WifiLink link,
     const int n = liveStreams(rows, v.ctx_window);
     for (int k = 0; k < n; k++) {
       const int i = rows[k].id;
-      if (!streamActive(rows[k]) && lingering_[i] && now_ms - ended_ms_[i] < STREAM_LINGER_MS) {
+      // A row the server itself calls done stays for as long as it says so.
+      const bool done = rows[k].state == StreamState::DONE;
+      const float start = cur.streams[i].start_s;
+      if (done && start == last_start_[i]) {
+        rows[k].tg = last_active_[i].tg;
+      } else if (!done && !streamActive(rows[k]) && !(rows[k].state == StreamState::NO_DATA && isnan(rows[k].ctx_pct)) &&
+                 lingering_[i] && now_ms - ended_ms_[i] < STREAM_LINGER_MS) {  // never over a row with no figures: that is a queued request
         rows[k] = last_active_[i];
         rows[k].state = StreamState::DONE;
       }

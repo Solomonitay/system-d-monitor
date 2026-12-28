@@ -215,6 +215,7 @@ void PromParser::parseLine(char* line, size_t n) {
       StreamPhase ph = strcmp(st, "decoding") == 0     ? StreamPhase::DECODING
                        : strcmp(st, "prefilling") == 0 ? StreamPhase::PREFILLING
                        : strcmp(st, "idle") == 0       ? StreamPhase::IDLE
+                       : strcmp(st, "done") == 0       ? StreamPhase::DONE
                                                        : StreamPhase::NONE;
       s_.streams[slot].present = true;
       s_.streams[slot].phase = ph;

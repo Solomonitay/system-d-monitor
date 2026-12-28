@@ -44,7 +44,9 @@ enum Field : uint8_t {
   F_COUNT
 };
 
-enum class StreamPhase : int8_t { NONE = -1, IDLE, PREFILLING, DECODING };
+// DONE: the server's word that this slot's request has just finished; the row
+// holds its final figures and nothing is running in it.
+enum class StreamPhase : int8_t { NONE = -1, IDLE, PREFILLING, DECODING, DONE };
 
 struct StreamSample {
   bool present = false;    // seen any per-stream series for this slot

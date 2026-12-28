@@ -476,6 +476,122 @@ static void test_finished_stream_lingers() {
   TEST_ASSERT_FLOAT_WITHIN(0.01, 2.0, v.streams[0].ctx_pct);
 }
 
+// A vLLM-style sample from the feed: one row per slot, as sdm_shim.py writes it.
+static Sample feed(uint32_t t_ms, const char* state0, float kv, float gen, float ttft_s, float start,
+                   float ttft_sum, float ttft_count, int running, const char* model = "m") {
+  char body[1024];
+  snprintf(body, sizeof body,
+           "vllm:num_requests_running{model_name=\"%s\"} %d\n"
+           "vllm:time_to_first_token_seconds_sum{model_name=\"%s\"} %g\n"
+           "vllm:time_to_first_token_seconds_count{model_name=\"%s\"} %g\n"
+           "vllm:stream_state{stream=\"0\",state=\"%s\"} 1\n"
+           "vllm:kv_cache_usage_perc{stream=\"0\"} %g\n"
+           "vllm:stream_generation_tokens{stream=\"0\"} %g\n"
+           "vllm:stream_ttft_seconds{stream=\"0\"} %g\n"
+           "vllm:stream_request_start_seconds{stream=\"0\"} %g\n",
+           model, running, model, ttft_sum, model, ttft_count, state0, kv, gen, ttft_s, start);
+  Sample s = parse(body);
+  s.t_ms = t_ms;
+  return s;
+}
+
+static void feedTo(Deriver& d, const Sample& s) {
+  ServerInfo info;
+  d.onSample(s, identify(s, "vllm", info), info);
+}
+
+static View viewOf(const Deriver& d, uint32_t now) {
+  View v;
+  d.fill(v, now, 2000, WifiLink::UP, 0);
+  return v;
+}
+
+static void test_done_rows_count_as_nothing_running() {
+  // A request that ran entirely between two polls arrives as a done row.
+  Deriver d;
+  feedTo(d, feed(0, "idle", 0, 0, NAN, 0, 0, 0, 0));
+  feedTo(d, feed(2000, "done", 0.25f, 40, 0.61f, 7, 0.61f, 1, 0));
+  View v = viewOf(d, 2500);
+  TEST_ASSERT_EQUAL(StreamState::DONE, v.streams[0].state);
+  TEST_ASSERT_FLOAT_WITHIN(0.01, 25.0, v.streams[0].ctx_pct);
+  TEST_ASSERT_FLOAT_WITHIN(0.001, 0.61, v.streams[0].ttft_s);
+  TEST_ASSERT_EQUAL_FLOAT(0, v.running);
+  TEST_ASSERT_EQUAL(ServerState::IDLE, v.state);
+  TEST_ASSERT_EQUAL(Activity::IDLE, v.activity);
+  TEST_ASSERT_TRUE(std::isnan(v.kv_pct));  // a finished request holds no cache
+  // The feed drops it: the screen still shows it for the rest of its linger.
+  feedTo(d, feed(4000, "idle", 0, 0, NAN, 0, 0.61f, 1, 0));
+  v = viewOf(d, 4500);
+  TEST_ASSERT_EQUAL(StreamState::DONE, v.streams[0].state);
+  TEST_ASSERT_FLOAT_WITHIN(0.01, 25.0, v.streams[0].ctx_pct);
+  v = viewOf(d, 2000 + Deriver::STREAM_LINGER_MS);
+  TEST_ASSERT_EQUAL(StreamState::IDLE, v.streams[0].state);
+}
+
+static void test_done_linger_never_hides_a_queued_row() {
+  Deriver d;
+  feedTo(d, feed(0, "done", 0.25f, 40, 0.6f, 7, 0.6f, 1, 0));
+  feedTo(d, feed(2000, "queued", NAN, NAN, NAN, NAN, 0.6f, 1, 0));
+  View v = viewOf(d, 2100);
+  TEST_ASSERT_EQUAL(StreamState::NO_DATA, v.streams[0].state);
+  TEST_ASSERT_TRUE(std::isnan(v.streams[0].ctx_pct));
+}
+
+static void test_done_row_has_the_final_figures() {
+  Deriver d;
+  feedTo(d, feed(0, "decoding", 0.10f, 10, 0.5f, 3, 0.5f, 1, 1));
+  feedTo(d, feed(2000, "decoding", 0.11f, 110, 0.5f, 3, 0.5f, 1, 1));
+  feedTo(d, feed(4000, "done", 0.12f, 150, 0.5f, 3, 0.5f, 1, 0));
+  View v = viewOf(d, 4100);
+  TEST_ASSERT_EQUAL(StreamState::DONE, v.streams[0].state);
+  TEST_ASSERT_FLOAT_WITHIN(0.01, 12.0, v.streams[0].ctx_pct);  // not the last poll's 11 %
+  TEST_ASSERT_FLOAT_WITHIN(0.1, 50.0, v.streams[0].tg);        // the last rate seen stays
+  TEST_ASSERT_EQUAL(Activity::IDLE, v.activity);
+  // Another request that came and went in the same slot replaces it, without that rate.
+  feedTo(d, feed(6000, "done", 0.01f, 5, 0.9f, 4, 1.4f, 2, 0));
+  v = viewOf(d, 6100);
+  TEST_ASSERT_FLOAT_WITHIN(0.01, 1.0, v.streams[0].ctx_pct);
+  TEST_ASSERT_TRUE(std::isnan(v.streams[0].tg));
+}
+
+static void test_first_token_time_is_kept() {
+  Deriver d;
+  feedTo(d, feed(0, "idle", 0, 0, NAN, 0, 10, 5, 0));
+  TEST_ASSERT_TRUE(std::isnan(viewOf(d, 0).ttft_live));  // nothing new seen yet
+  feedTo(d, feed(2000, "idle", 0, 0, NAN, 0, 11.5f, 6, 0));
+  TEST_ASSERT_FLOAT_WITHIN(0.001, 1.5, viewOf(d, 2000).ttft_live);
+  feedTo(d, feed(4000, "idle", 0, 0, NAN, 0, 11.5f, 6, 0));  // no new request
+  TEST_ASSERT_FLOAT_WITHIN(0.001, 1.5, viewOf(d, 4000).ttft_live);
+  d.onFailure(6000, "timeout");
+  d.onFailure(8000, "timeout");
+  TEST_ASSERT_FLOAT_WITHIN(0.001, 1.5, viewOf(d, 8000).ttft_live);  // a blip is not DOWN
+  d.onFailure(10000, "timeout");
+  TEST_ASSERT_TRUE(std::isnan(viewOf(d, 10000).ttft_live));
+  feedTo(d, feed(12000, "idle", 0, 0, NAN, 0, 11.5f, 6, 0));
+  TEST_ASSERT_TRUE(std::isnan(viewOf(d, 12000).ttft_live));
+}
+
+static void test_first_token_time_is_cleared_for_another_model_or_engine() {
+  Deriver d;
+  feedTo(d, feed(0, "idle", 0, 0, NAN, 0, 10, 5, 0));
+  feedTo(d, feed(2000, "idle", 0, 0, NAN, 0, 11.5f, 6, 0));
+  feedTo(d, feed(4000, "idle", 0, 0, NAN, 0, 11.5f, 6, 0, "other"));
+  TEST_ASSERT_TRUE(std::isnan(viewOf(d, 4000).ttft_live));
+  feedTo(d, feed(6000, "idle", 0, 0, NAN, 0, 13.5f, 7, 0, "other"));
+  TEST_ASSERT_FLOAT_WITHIN(0.001, 2.0, viewOf(d, 6000).ttft_live);
+  // Same model name, another engine.
+  Sample s = feed(8000, "idle", 0, 0, NAN, 0, 13.5f, 7, 0, "other");
+  ServerInfo info;
+  Identity id = identify(s, "vllm", info);
+  id.engine = Engine::TENSORFOLD;
+  d.onSample(s, id, info);
+  TEST_ASSERT_TRUE(std::isnan(viewOf(d, 8000).ttft_live));
+  // A restart (the totals went down) clears it too.
+  feedTo(d, feed(10000, "idle", 0, 0, NAN, 0, 14.5f, 8, 0, "other"));
+  feedTo(d, feed(12000, "idle", 0, 0, NAN, 0, 0, 0, 0, "other"));
+  TEST_ASSERT_TRUE(std::isnan(viewOf(d, 12000).ttft_live));
+}
+
 static void test_prefilling_and_per_request_pp() {
   // From the 2026-11-01 load test: a 127K-token prompt prefilled for ~38 s
   // with prompt_tokens_total only advancing when the request finished.
@@ -1146,6 +1262,11 @@ int main() {
   RUN_TEST(test_footer_shows_server_position);
   RUN_TEST(test_derived_view_renders_cleanly);
   RUN_TEST(test_finished_stream_lingers);
+  RUN_TEST(test_done_rows_count_as_nothing_running);
+  RUN_TEST(test_done_row_has_the_final_figures);
+  RUN_TEST(test_done_linger_never_hides_a_queued_row);
+  RUN_TEST(test_first_token_time_is_kept);
+  RUN_TEST(test_first_token_time_is_cleared_for_another_model_or_engine);
   RUN_TEST(test_paused_stale_hold_and_recovery);
   RUN_TEST(test_paused_from_boot);
   RUN_TEST(test_paused_header);
