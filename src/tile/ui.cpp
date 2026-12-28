@@ -273,7 +273,7 @@ void activity(Ctx& c, const Rect& r, bool expanded, float phase, int frame_t, ui
 
   // TG history.
   const int chart_y = lane.bottom() + 8;
-  const int chart_h = expanded ? 130 : r.bottom() - 30 - chart_y;
+  const int chart_h = expanded ? 112 : r.bottom() - 30 - chart_y;  // expanded: room for 8 streams below
   const Rect chart{(int16_t)(r.x + 16), (int16_t)chart_y, (int16_t)(r.w - 32), (int16_t)chart_h};
   float vmax = isnan(v.tg_max) ? 0.0f : v.tg_max;
   for (int i = 0; i < RING_LEN; i++)
@@ -300,21 +300,35 @@ void activity(Ctx& c, const Rect& r, bool expanded, float phase, int frame_t, ui
   if (v.state != ServerState::PAUSED) c.s.text(r.x + 16, r.bottom() - 24, F_S, buf, c.data(c.p.label));
 
   if (!expanded) return;
-  // Expanded: the stream table under the chart.
+  // Expanded: the stream table under the chart. Columns are right-aligned.
+  const int ctx_x = r.x + 190, tok_x = r.x + 270, ttft_x = r.x + 352, tg_x = r.right() - 16;
   int y = chart.bottom() + 10;
   c.s.text(r.x + 16, y, F_SB, "STREAMS", c.p.label);
+  c.s.textRight(ctx_x, y, F_S, "ctx", c.p.dim);
+  c.s.textRight(tok_x, y, F_S, "tokens", c.p.dim);
+  c.s.textRight(ttft_x, y, F_S, "TTFT", c.p.dim);
+  c.s.textRight(tg_x, y, F_S, "TG", c.p.dim);
   y += 18;
   for (int i = 0; i < v.n_streams && i < MAX_STREAMS && y < r.bottom() - 44; i++, y += 18) {
     const StreamView& sv = v.streams[i];
     const bool dec = sv.state == StreamState::DECODING, pre = sv.state == StreamState::PREFILL;
-    const uint16_t dc = dec ? c.p.decode : pre ? c.p.prefill : c.p.dim;
-    c.s.roundRect(Rect{(int16_t)(r.x + 18), (int16_t)(y + 4), 8, 8}, 4, c.data(dc));
-    char row[80];
-    snprintf(row, sizeof row, "s%u %-7s ctx %-6s %-6s tok", sv.id,
-             dec ? "decode" : pre ? "prefill" : sv.state == StreamState::DONE ? "done" : "idle", fmt::pct(sv.ctx_pct).s,
-             fmt::tokens(sv.tokens).s);
-    c.s.text(r.x + 34, y, F_S, row, c.data(c.p.text));
-    if (dec) c.s.textRight(r.right() - 16, y, F_S, fmt::rate(sv.tg).s, c.data(c.p.decode));
+    const bool done = sv.state == StreamState::DONE, idle = sv.state == StreamState::IDLE;
+    // NO_DATA: a server that gives no phase, so cache in use is the only sign of a request.
+    const char* word = dec ? "decode" : pre ? "prefill" : done ? "done" : idle ? "idle" : sv.ctx_pct > 0 ? "active" : "-";
+    // A finished request reads dimmed, an empty slot dimmer still and without figures.
+    const uint16_t ink = c.data(idle ? c.p.dim : done ? mix(c.p.pane1, c.p.text, 55) : c.p.text);
+    c.s.roundRect(Rect{(int16_t)(r.x + 18), (int16_t)(y + 4), 8, 8}, 4, c.data(dec ? c.p.decode : pre ? c.p.prefill : c.p.dim));
+    char row[24];
+    snprintf(row, sizeof row, "s%u %s", sv.id, word);
+    c.s.text(r.x + 34, y, F_S, row, ink);
+    if (idle) continue;
+    auto cell = [&](int x, float value, const fmt::Str& s, uint16_t col) {
+      c.s.textRight(x, y, F_S, isnan(value) ? "-" : s.s, col);
+    };
+    cell(ctx_x, sv.ctx_pct, fmt::pct(sv.ctx_pct), ink);
+    cell(tok_x, sv.tokens, fmt::tokens(sv.tokens), ink);
+    cell(ttft_x, sv.ttft_s, fmt::durShort(sv.ttft_s), ink);
+    cell(tg_x, sv.tg, fmt::rate(sv.tg), dec ? c.data(c.p.decode) : ink);
   }
 }
 
@@ -356,21 +370,24 @@ void modelPane(Ctx& c, const Rect& r, bool expanded, int frame_t, uint16_t frame
   }
   y = top + (expanded ? used : lines) * 18 + 6;
 
-  // Streams in use: one row each, decoding first.
+  // Streams in use: one row each, decoding first, just finished ones last and dimmed.
   const int max_rows = expanded ? 4 : (c.m.agents ? 2 : 6);
   int shown = 0;
-  for (int pass = 0; pass < 2; pass++)
+  const StreamState order[] = {StreamState::DECODING, StreamState::PREFILL, StreamState::DONE};
+  for (const StreamState want : order)
     for (int i = 0; i < v.n_streams && shown < max_rows; i++) {
       const StreamView& sv = v.streams[i];
-      const bool dec = sv.state == StreamState::DECODING;
-      const bool busy = dec || sv.state == StreamState::PREFILL;
-      if ((pass == 0) != dec || (pass == 1 && !busy)) continue;
-      const uint16_t dc = dec ? c.p.decode : c.p.prefill;
+      if (sv.state != want) continue;
+      const bool dec = want == StreamState::DECODING, done = want == StreamState::DONE;
+      const uint16_t faint = mix(c.p.pane1, c.p.text, 55);
+      const uint16_t dc = dec ? c.p.decode : done ? c.p.dim : c.p.prefill;
       c.s.roundRect(Rect{(int16_t)x, (int16_t)(y + 4), 8, 8}, 4, c.data(dc));
-      char row[32];
-      snprintf(row, sizeof row, "s%u %s", sv.id, dec ? "decode" : "prefill");
-      c.s.text(x + 14, y, F_S, row, c.data(c.p.text));
-      c.s.textRight(r.right() - 14, y, F_S, dec ? fmt::rate(sv.tg).s : fmt::tokens(sv.tokens).s, c.data(dc));
+      char row[32], val[40];
+      snprintf(row, sizeof row, "s%u %s", sv.id, dec ? "decode" : done ? "done" : "prefill");
+      c.s.text(x + 14, y, F_S, row, c.data(done ? faint : c.p.text));
+      if (done && !isnan(sv.ttft_s)) snprintf(val, sizeof val, "TTFT %s", fmt::durShort(sv.ttft_s).s);
+      else snprintf(val, sizeof val, "%s", dec ? fmt::rate(sv.tg).s : fmt::tokens(sv.tokens).s);
+      c.s.textRight(r.right() - 14, y, F_S, val, c.data(done ? faint : dc));
       y += 17;
       shown++;
     }

@@ -90,6 +90,13 @@ class Deriver {
   bool was_active_[SAMPLE_STREAMS] = {};
   bool lingering_[SAMPLE_STREAMS] = {};
   uint32_t ended_ms_[SAMPLE_STREAMS] = {};
+  float last_start_[SAMPLE_STREAMS] = {};  // which request last_active_ belongs to
+
+  // The last first-token time any poll showed, and the engine and model it came
+  // from: it stays between requests, until either changes or the server is down.
+  float ttft_last_ = NAN;
+  Engine ttft_engine_ = Engine::UNKNOWN;
+  char ttft_model_[48] = "";
 
   // Per-request prefill (see View::pp_per_request)
   float last_pp_eng_ = NAN;
