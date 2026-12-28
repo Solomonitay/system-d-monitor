@@ -3,7 +3,7 @@
 
 // Host renderer for screenshots: draws a page with the firmware's own grid,
 // font and rasteriser and writes a 480×480 binary PPM.
-//   render_screen <overview|overview-stuck|overview-stale|overview-down|overview-idle|overview-prefill|overview-queued|overview-noclock|overview-health|overview-hot|graphs|health|health-stuck|settings|ask-list|ask-wait|ask-answer|ask-failed|models|models-armed|models-p2|swap-loading|swap-ready|swap-failed|agents|agents-detail|keys|keys-agent|keys-model> <theme name> <out.ppm>
+//   render_screen <overview|overview-stuck|overview-stale|overview-down|overview-paused|overview-idle|overview-prefill|overview-queued|overview-noclock|overview-health|overview-hot|graphs|health|health-stuck|settings|ask-list|ask-wait|ask-answer|ask-failed|models|models-armed|models-p2|swap-loading|swap-ready|swap-failed|agents|agents-detail|keys|keys-agent|keys-model> <theme name> <out.ppm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -52,6 +52,8 @@ View scenarioView(const char* mode) {
   } else if (!strcmp(mode, "overview-down")) {
     v.state = ServerState::DOWN;
     strcpy(v.status, "timeout \xC2\xB7 retry 8s");
+  } else if (!strcmp(mode, "overview-paused")) {  // a planned job has the GPU
+    return pausedView(v);
   } else if (!strcmp(mode, "overview-idle")) {
     v.state = ServerState::IDLE;
     v.activity = Activity::IDLE;

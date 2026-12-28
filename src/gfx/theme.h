@@ -58,6 +58,9 @@ enum Role : uint8_t {
   // Models, Keys): BG in the btop themes, dark ink in the original ones (so
   // a light theme doesn't put cream text on green). Use inkOn().
   FILL_INK,
+  // PAUSED (the engine is down for a planned job): the same blue in every
+  // theme, apart from DOWN's red and STUCK's orange. Text on it is FILL_INK.
+  STATE_PAUSED,
   ROLE_COUNT
 };
 
@@ -72,16 +75,19 @@ constexpr const char* DEFAULT_NAME = "SYSTEM-D";
 
 // Badge roles for a state role (STATE_OK / STATE_WAIT / STATE_BAD).
 constexpr uint8_t badgeFg(uint8_t state) {
-  return state == STATE_OK ? BADGE_OK_FG : state == STATE_WAIT ? BADGE_WAIT_FG : BADGE_BAD_FG;
+  return state == STATE_OK ? BADGE_OK_FG : state == STATE_WAIT ? BADGE_WAIT_FG
+         : state == STATE_PAUSED ? FILL_INK : BADGE_BAD_FG;
 }
 constexpr uint8_t badgeBg(uint8_t state) {
-  return state == STATE_OK ? BADGE_OK_BG : state == STATE_WAIT ? BADGE_WAIT_BG : BADGE_BAD_BG;
+  return state == STATE_OK ? BADGE_OK_BG : state == STATE_WAIT ? BADGE_WAIT_BG
+         : state == STATE_PAUSED ? STATE_PAUSED : BADGE_BAD_BG;
 }
 
 // The text role for a cell filled with `fill`: FILL_INK on the fixed state
 // colours, BG on anything else (VALUE, DIM, … are dark in a light theme).
 constexpr uint8_t inkOn(uint8_t fill) {
-  return fill == STATE_OK || fill == STATE_WAIT || fill == STATE_BAD ? (uint8_t)FILL_INK : (uint8_t)BG;
+  return fill == STATE_OK || fill == STATE_WAIT || fill == STATE_BAD || fill == STATE_PAUSED ? (uint8_t)FILL_INK
+                                                                                          : (uint8_t)BG;
 }
 
 int count();
@@ -109,6 +115,7 @@ constexpr uint16_t BRAND_RED = rgb565(0xFF3B30);  // fixed, not themed
 constexpr uint16_t STATE_GREEN = rgb565(0x34C759);
 constexpr uint16_t STATE_ORANGE = rgb565(0xFF9500);
 constexpr uint16_t STATE_RED = BRAND_RED;
+constexpr uint16_t STATE_BLUE = rgb565(0x287CFF);
 
 // Sprite cells (ATTR_SPRITE) take their fg from this fixed palette, not from a
 // Role, so creatures keep their colours in every theme. Local addition.

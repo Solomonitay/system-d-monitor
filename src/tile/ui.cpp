@@ -67,9 +67,11 @@ Palette palette(const theme::Theme& t) {
   p.ok = c[theme::STATE_OK];
   p.wait = c[theme::STATE_WAIT];
   p.fail = c[theme::STATE_BAD];
+  p.paused = c[theme::STATE_PAUSED];
   p.ok_ink = c[theme::FILL_INK];
   p.wait_ink = c[theme::FILL_INK];
   p.fail_ink = c[theme::FILL_INK];
+  p.paused_ink = c[theme::FILL_INK];
   p.ink = c[theme::BG];
   return p;
 }
@@ -98,19 +100,21 @@ float flowSpeed(float tg) {
 
 // ---- status bar -------------------------------------------------------------------------------
 
+int loudIcon(Loud l) { return l == Loud::FAIL ? ICON_CROSS : l == Loud::PAUSED ? ICON_PAUSE : ICON_WARN; }
+
 void statusBar(Ctx& c, const Ui& ui, int pressed, int glide_from, int glide_to, float glide_t) {
   const View& v = c.v;
   // The loud states take the whole bar: the state colour edge to edge, dark ink on it.
   const bool band = c.st.loud != Loud::CALM || c.alert.level != alerts::NONE;
   uint16_t bar_ink = c.p.text;
   if (band) {
-    const Loud l = c.alert.level == alerts::CRIT || c.st.loud == Loud::FAIL ? Loud::FAIL : Loud::WAIT;
+    const Loud l = c.barLoud();
     const uint16_t fillc = c.stateFill(l);
     bar_ink = c.stateInk(l);
     c.s.roundRect(Rect{4, 2, 472, 28}, 10, fillc);
   }
   // Launcher button.
-  const uint16_t lb = band ? mix(c.stateFill(c.st.loud == Loud::FAIL ? Loud::FAIL : Loud::WAIT), bar_ink, 18)
+  const uint16_t lb = band ? mix(c.stateFill(c.barLoud()), bar_ink, 18)
                            : pressed == 30 ? c.p.accent : c.p.raised;
   c.s.roundRect(BAR_LAUNCH, 9, lb);
   c.s.icon(BAR_LAUNCH.x + 9, BAR_LAUNCH.y + 4, ICON_GRID, 16, band ? bar_ink : pressed == 30 ? c.p.ink : c.p.title);
@@ -120,7 +124,7 @@ void statusBar(Ctx& c, const Ui& ui, int pressed, int glide_from, int glide_to, 
     if (c.alert.level != alerts::NONE) snprintf(msg, sizeof msg, "%s", c.alert.text);
     else if (v.status[0]) snprintf(msg, sizeof msg, "%s \xC2\xB7 %s", c.st.word, v.status);
     else snprintf(msg, sizeof msg, "%s", c.st.word);
-    c.s.icon(x, 8, c.st.loud == Loud::FAIL || c.alert.level == alerts::CRIT ? ICON_CROSS : ICON_WARN, 16, bar_ink);
+    c.s.icon(x, 8, loudIcon(c.barLoud()), 16, bar_ink);
     char shown[48];
     fit(shown, sizeof shown, msg, 25);
     c.s.text(x + 22, 7, F_MB, shown, bar_ink);
@@ -193,7 +197,7 @@ void activity(Ctx& c, const Rect& r, bool expanded, float phase, int frame_t, ui
   else if (!isnan(v.running))
     snprintf(meta, sizeof meta, "%s \xC2\xB7 %.0f running", eng, v.running);
   else snprintf(meta, sizeof meta, "%s", eng);
-  const uint16_t tint = c.st.loud == Loud::FAIL ? c.p.fail : c.p.wait;
+  const uint16_t tint = c.stateFill(c.st.loud == Loud::CALM ? Loud::WAIT : c.st.loud);
   const int tint_pct = c.st.loud == Loud::CALM ? 0 : 16;
   const int top = card(c, r, ICON_PULSE, "ACTIVITY", meta, frame, frame_t, tint, tint_pct);
 
@@ -214,6 +218,7 @@ void activity(Ctx& c, const Rect& r, bool expanded, float phase, int frame_t, ui
     else snprintf(line1, sizeof line1, "%s", v.status[0] ? v.status : "");
     if (v.state == ServerState::STUCK)
       snprintf(line2, sizeof line2, "running %s \xC2\xB7 waiting %s", fmt::count(v.running).s, fmt::count(v.waiting).s);
+    if (v.state == ServerState::PAUSED) snprintf(line2, sizeof line2, "planned GPU job");
   } else if (v.state == ServerState::IDLE || v.activity == Activity::IDLE) {
     snprintf(big, sizeof big, "IDLE");
     big_c = c.p.label;
@@ -255,7 +260,7 @@ void activity(Ctx& c, const Rect& r, bool expanded, float phase, int frame_t, ui
   fit(buf, sizeof buf, line1, cols);
   if (buf[0]) c.s.textRight(rx, hy + 30, F_M, buf, l1_c == c.p.text ? c.data(c.p.label) : l1_c);
   fit(buf, sizeof buf, line2, cols);
-  if (buf[0]) c.s.textRight(rx, hy + 48, F_S, buf, c.data(c.p.dim));
+  if (buf[0]) c.s.textRight(rx, hy + 48, F_S, buf, v.state == ServerState::PAUSED ? c.p.label : c.data(c.p.dim));
 
   // Token flow lane.
   const Rect lane{(int16_t)(r.x + 16), (int16_t)(top + 62), (int16_t)(r.w - 32), 14};
@@ -268,7 +273,7 @@ void activity(Ctx& c, const Rect& r, bool expanded, float phase, int frame_t, ui
 
   // TG history.
   const int chart_y = lane.bottom() + 8;
-  const int chart_h = expanded ? 130 : r.bottom() - 30 - chart_y;
+  const int chart_h = expanded ? 112 : r.bottom() - 30 - chart_y;  // expanded: room for 8 streams below
   const Rect chart{(int16_t)(r.x + 16), (int16_t)chart_y, (int16_t)(r.w - 32), (int16_t)chart_h};
   float vmax = isnan(v.tg_max) ? 0.0f : v.tg_max;
   for (int i = 0; i < RING_LEN; i++)
@@ -292,24 +297,38 @@ void activity(Ctx& c, const Rect& r, bool expanded, float phase, int frame_t, ui
   snprintf(foot, sizeof foot, "PP %s/s \xC2\xB7 TTFT %s \xC2\xB7 KV %s",
            fmt::speed(v.pp_per_request ? v.pp_last : v.pp_live).s, fmt::dur(v.ttft_live).s, fmt::pct(v.kv_pct).s);
   fit(buf, sizeof buf, foot, (r.w - 32) / 7);
-  c.s.text(r.x + 16, r.bottom() - 24, F_S, buf, c.data(c.p.label));
+  if (v.state != ServerState::PAUSED) c.s.text(r.x + 16, r.bottom() - 24, F_S, buf, c.data(c.p.label));
 
   if (!expanded) return;
-  // Expanded: the stream table under the chart.
+  // Expanded: the stream table under the chart. Columns are right-aligned.
+  const int ctx_x = r.x + 190, tok_x = r.x + 270, ttft_x = r.x + 352, tg_x = r.right() - 16;
   int y = chart.bottom() + 10;
   c.s.text(r.x + 16, y, F_SB, "STREAMS", c.p.label);
+  c.s.textRight(ctx_x, y, F_S, "ctx", c.p.dim);
+  c.s.textRight(tok_x, y, F_S, "tokens", c.p.dim);
+  c.s.textRight(ttft_x, y, F_S, "TTFT", c.p.dim);
+  c.s.textRight(tg_x, y, F_S, "TG", c.p.dim);
   y += 18;
   for (int i = 0; i < v.n_streams && i < MAX_STREAMS && y < r.bottom() - 44; i++, y += 18) {
     const StreamView& sv = v.streams[i];
     const bool dec = sv.state == StreamState::DECODING, pre = sv.state == StreamState::PREFILL;
-    const uint16_t dc = dec ? c.p.decode : pre ? c.p.prefill : c.p.dim;
-    c.s.roundRect(Rect{(int16_t)(r.x + 18), (int16_t)(y + 4), 8, 8}, 4, c.data(dc));
-    char row[80];
-    snprintf(row, sizeof row, "s%u %-7s ctx %-6s %-6s tok", sv.id,
-             dec ? "decode" : pre ? "prefill" : sv.state == StreamState::DONE ? "done" : "idle", fmt::pct(sv.ctx_pct).s,
-             fmt::tokens(sv.tokens).s);
-    c.s.text(r.x + 34, y, F_S, row, c.data(c.p.text));
-    if (dec) c.s.textRight(r.right() - 16, y, F_S, fmt::rate(sv.tg).s, c.data(c.p.decode));
+    const bool done = sv.state == StreamState::DONE, idle = sv.state == StreamState::IDLE;
+    // NO_DATA: a server that gives no phase, so cache in use is the only sign of a request.
+    const char* word = dec ? "decode" : pre ? "prefill" : done ? "done" : idle ? "idle" : sv.ctx_pct > 0 ? "active" : "-";
+    // A finished request reads dimmed, an empty slot dimmer still and without figures.
+    const uint16_t ink = c.data(idle ? c.p.dim : done ? mix(c.p.pane1, c.p.text, 55) : c.p.text);
+    c.s.roundRect(Rect{(int16_t)(r.x + 18), (int16_t)(y + 4), 8, 8}, 4, c.data(dec ? c.p.decode : pre ? c.p.prefill : c.p.dim));
+    char row[24];
+    snprintf(row, sizeof row, "s%u %s", sv.id, word);
+    c.s.text(r.x + 34, y, F_S, row, ink);
+    if (idle) continue;
+    auto cell = [&](int x, float value, const fmt::Str& s, uint16_t col) {
+      c.s.textRight(x, y, F_S, isnan(value) ? "-" : s.s, col);
+    };
+    cell(ctx_x, sv.ctx_pct, fmt::pct(sv.ctx_pct), ink);
+    cell(tok_x, sv.tokens, fmt::tokens(sv.tokens), ink);
+    cell(ttft_x, sv.ttft_s, fmt::durShort(sv.ttft_s), ink);
+    cell(tg_x, sv.tg, fmt::rate(sv.tg), dec ? c.data(c.p.decode) : ink);
   }
 }
 
@@ -351,21 +370,24 @@ void modelPane(Ctx& c, const Rect& r, bool expanded, int frame_t, uint16_t frame
   }
   y = top + (expanded ? used : lines) * 18 + 6;
 
-  // Streams in use: one row each, decoding first.
+  // Streams in use: one row each, decoding first, just finished ones last and dimmed.
   const int max_rows = expanded ? 4 : (c.m.agents ? 2 : 6);
   int shown = 0;
-  for (int pass = 0; pass < 2; pass++)
+  const StreamState order[] = {StreamState::DECODING, StreamState::PREFILL, StreamState::DONE};
+  for (const StreamState want : order)
     for (int i = 0; i < v.n_streams && shown < max_rows; i++) {
       const StreamView& sv = v.streams[i];
-      const bool dec = sv.state == StreamState::DECODING;
-      const bool busy = dec || sv.state == StreamState::PREFILL;
-      if ((pass == 0) != dec || (pass == 1 && !busy)) continue;
-      const uint16_t dc = dec ? c.p.decode : c.p.prefill;
+      if (sv.state != want) continue;
+      const bool dec = want == StreamState::DECODING, done = want == StreamState::DONE;
+      const uint16_t faint = mix(c.p.pane1, c.p.text, 55);
+      const uint16_t dc = dec ? c.p.decode : done ? c.p.dim : c.p.prefill;
       c.s.roundRect(Rect{(int16_t)x, (int16_t)(y + 4), 8, 8}, 4, c.data(dc));
-      char row[32];
-      snprintf(row, sizeof row, "s%u %s", sv.id, dec ? "decode" : "prefill");
-      c.s.text(x + 14, y, F_S, row, c.data(c.p.text));
-      c.s.textRight(r.right() - 14, y, F_S, dec ? fmt::rate(sv.tg).s : fmt::tokens(sv.tokens).s, c.data(dc));
+      char row[32], val[40];
+      snprintf(row, sizeof row, "s%u %s", sv.id, dec ? "decode" : done ? "done" : "prefill");
+      c.s.text(x + 14, y, F_S, row, c.data(done ? faint : c.p.text));
+      if (done && !isnan(sv.ttft_s)) snprintf(val, sizeof val, "TTFT %s", fmt::durShort(sv.ttft_s).s);
+      else snprintf(val, sizeof val, "%s", dec ? fmt::rate(sv.tg).s : fmt::tokens(sv.tokens).s);
+      c.s.textRight(r.right() - 14, y, F_S, val, c.data(done ? faint : dc));
       y += 17;
       shown++;
     }
@@ -508,7 +530,7 @@ void gpuPane(Ctx& c, const Rect& r, bool expanded, int frame_t, uint16_t frame) 
   snprintf(foot, sizeof foot, "TG %s \xC2\xB7 PP %s", fmt::speed(v.tg_avg).s, fmt::speedShort(v.pp_per_request ? v.pp_last : v.pp_avg).s);
   char buf[40];
   fit(buf, sizeof buf, foot, (r.w - 28) / 7);
-  if (h.enabled) c.s.text(r.x + 14, r.bottom() - 24, F_S, buf, c.data(c.p.label));
+  if (h.enabled && v.state != ServerState::PAUSED) c.s.text(r.x + 14, r.bottom() - 24, F_S, buf, c.data(c.p.label));
 
   if (!expanded || !h.enabled) return;
   // Expanded: the machine around the GPU.
@@ -615,7 +637,7 @@ void pageStatusBar(Ctx& c, int pressed, int pulse) {
     else if (v.status[0]) snprintf(msg, sizeof msg, "%s \xC2\xB7 %s", c.st.word, v.status);
     else snprintf(msg, sizeof msg, "%s", c.st.word);
     const int clock_x = 468 - textWidth(fontById(F_SB), clockTime(v));
-    c.s.icon(x + 8, 8, l == Loud::FAIL ? ICON_CROSS : ICON_WARN, 16, ink);
+    c.s.icon(x + 8, 8, loudIcon(l), 16, ink);
     fit(shown, sizeof shown, msg, (clock_x - 12 - (x + 30)) / 9);
     c.s.text(x + 30, 7, F_MB, shown, ink);
     c.s.textRight(468, 8, F_SB, clockTime(v), ink);
@@ -931,7 +953,8 @@ void Ui::build(Scene& s, const Model& m) {
 
   // A state that got louder (or a new alert level) pulses its frame.
   const Loud l = c.st.loud;
-  if ((uint8_t)l > (uint8_t)loud_ || c.alert.level > alert_level_) {
+  // A planned pause is no alarm: it arrives without the pulse.
+  if (((uint8_t)l > (uint8_t)loud_ && l != Loud::PAUSED) || c.alert.level > alert_level_) {
     pulsing_ = true;
     pulse_t0_ = now;
   }
@@ -974,7 +997,7 @@ void Ui::build(Scene& s, const Model& m) {
 
   // Frames: hairline normally, the accent while pressed / focused, the state colour (thick,
   // pulsing on arrival) on the activity pane while the server is stuck, stale or failing.
-  const uint16_t loud_c = c.stateFill(l == Loud::CALM && c.alert.level == alerts::CRIT ? Loud::FAIL : l);
+  const uint16_t loud_c = c.stateFill(l <= Loud::PAUSED && c.alert.level == alerts::CRIT ? Loud::FAIL : l);
   const bool act_loud = l != Loud::CALM;
   auto frameOf = [&](int idx, bool loud) -> int { return loud ? 3 + pulse_extra : pressed_ == idx ? 2 : 1; };
   auto colOf = [&](int idx, bool loud) -> uint16_t { return loud ? loud_c : pressed_ == idx ? c.p.accent : c.p.border; };

@@ -216,7 +216,7 @@ void task(void* arg) {
       char why[32];
       http::describe(r, s.cfg.host, why, sizeof why);
       xSemaphoreTake(s.lock, portMAX_DELAY);
-      s.deriver.onFailure(s.sample.t_ms, why);
+      s.deriver.onFailure(s.sample.t_ms, why, r.paused);
       int fails = s.deriver.consecutiveFailures();
       xSemaphoreGive(s.lock);
       if (fails >= 3) {

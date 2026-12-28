@@ -44,8 +44,8 @@ enum class Item : uint8_t { HOME, GRAPHS, HEALTH, AGENTS, MODELS, KEYS, ASK, SET
 struct Palette {
   uint16_t bg, pane0, pane1, raised, border, accent, text, label, dim, title;
   uint16_t good, warn, bad, decode, prefill;
-  uint16_t ok, wait, fail;           // fixed state colours
-  uint16_t ok_ink, wait_ink, fail_ink;  // text on a filled state colour
+  uint16_t ok, wait, fail, paused;   // fixed state colours
+  uint16_t ok_ink, wait_ink, fail_ink, paused_ink;  // text on a filled state colour
   uint16_t ink;                      // text on the accent
 };
 Palette palette(const theme::Theme& t);
@@ -81,7 +81,7 @@ struct Action {
 };
 
 // How loud the server's state is in the interface.
-enum class Loud : uint8_t { CALM, WAIT, FAIL };
+enum class Loud : uint8_t { CALM, PAUSED, WAIT, FAIL };  // quietest first
 
 class Ui {
  public:

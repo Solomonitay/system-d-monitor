@@ -15,6 +15,8 @@
 #include "metrics/health_prom.h"
 #include "metrics/prom.h"
 #include "metrics/server_info.h"
+#include "net/http_get.h"
+#include "ui/alerts.h"
 #include "ui/pages.h"
 
 static std::string readFixtureIn(const char* dir, const char* name) {
@@ -344,6 +346,74 @@ static void test_failures_stale_down_nowifi() {
   TEST_ASSERT_EQUAL_STRING("wifi lost \xC2\xB7 retry", v.status);
 }
 
+// PAUSED: DOWN, with the server's word (sdm-shim's X-SDM-Paused) that it is on purpose.
+static void test_paused_stale_hold_and_recovery() {
+  Rig r;
+  r.d.onSample(r.at(0, 0, 0, 0, 0, 0, 1), r.id, r.info);
+  r.d.onSample(r.at(2000, 100, 50, 0, 0, 0, 1), r.id, r.info);
+  // One or two failures read STALE as always; the third is PAUSED, not DOWN.
+  r.d.onFailure(4000, "http 503", "hold");
+  View v = r.view(9000);
+  TEST_ASSERT_EQUAL(ServerState::STALE, v.state);
+  r.d.onFailure(6000, "http 503", "hold");
+  r.d.onFailure(8000, "http 503", "hold");
+  v = r.view(10000, true, 9000);
+  TEST_ASSERT_EQUAL(ServerState::PAUSED, v.state);
+  TEST_ASSERT_EQUAL_STRING("hold \xC2\xB7 retry 9s", v.status);
+  TEST_ASSERT_TRUE(alerts::top(v).level == alerts::NONE);  // neither SERVER DOWN nor REQUEST STUCK
+  // Nothing that would look live; the history and the model name stay.
+  TEST_ASSERT_TRUE(std::isnan(v.tg_live) && std::isnan(v.running) && std::isnan(v.kv_pct) && std::isnan(v.tg_avg));
+  TEST_ASSERT_EQUAL_INT(0, v.n_streams);
+  TEST_ASSERT_FALSE(std::isnan(v.tg_hist[RING_LEN - 4]));
+  // The hold goes stale (the shim drops the header): DOWN, with the alert.
+  r.d.onFailure(20000, "http 503", "");
+  v = r.view(20000);
+  TEST_ASSERT_EQUAL(ServerState::DOWN, v.state);
+  TEST_ASSERT_TRUE(alerts::top(v).level == alerts::CRIT);
+  // A new lease: paused again. Then the engine is back: normal by itself.
+  r.d.onFailure(22000, "http 503", "lease flash");
+  v = r.view(22000);
+  TEST_ASSERT_EQUAL(ServerState::PAUSED, v.state);
+  TEST_ASSERT_EQUAL_STRING("lease flash \xC2\xB7 retry 0s", v.status);
+  r.d.onSample(r.at(30000, 200, 100, 0, 0, 0, 1), r.id, r.info);
+  v = r.view(30000);
+  TEST_ASSERT_EQUAL(ServerState::BUSY, v.state);  // not STUCK on the pre-pause progress clock
+  TEST_ASSERT_EQUAL_FLOAT(1, v.running);
+  // Wi-Fi loss still wins over a remembered pause.
+  for (int i = 0; i < 3; i++) r.d.onFailure(32000, "http 503", "hold");
+  v = r.view(32000, false);
+  TEST_ASSERT_EQUAL(ServerState::NO_WIFI, v.state);
+}
+
+static void test_paused_from_boot() {
+  Deriver d;  // switched on while a hold is already on: no sample ever
+  View v;
+  for (int i = 0; i < 3; i++) d.onFailure(2000 * i, "http 503", "hold");
+  d.fill(v, 6000, 2000, WifiLink::UP, 4000);
+  TEST_ASSERT_EQUAL(ServerState::PAUSED, v.state);
+  TEST_ASSERT_EQUAL_STRING("planned", v.engine);
+}
+
+static void test_paused_header() {
+  // New shim, new firmware: the header line carries the reason.
+  char paused[24] = "";
+  http::pausedHeader("Server: BaseHTTP/0.6", paused, sizeof paused);
+  TEST_ASSERT_EQUAL_STRING("", paused);
+  http::pausedHeader("x-sdm-paused: lease nano-sparkles", paused, sizeof paused);
+  TEST_ASSERT_EQUAL_STRING("lease nano-sparkles", paused);
+  http::pausedHeader("Content-Length: 0", paused, sizeof paused);
+  TEST_ASSERT_EQUAL_STRING("lease nano-sparkles", paused);  // other lines leave it
+  // Old shim, new firmware: a bare 503 leaves it empty, which is DOWN.
+  Deriver d;
+  View v;
+  char none[24] = "";
+  http::pausedHeader("Content-Type: text/html;charset=utf-8", none, sizeof none);
+  for (int i = 0; i < 3; i++) d.onFailure(2000 * i, "http 503", none);
+  d.fill(v, 6000, 2000, WifiLink::UP, 4000);
+  TEST_ASSERT_EQUAL(ServerState::DOWN, v.state);
+  TEST_ASSERT_EQUAL_STRING("http 503 \xC2\xB7 retry 4s", v.status);
+}
+
 static void test_wifi_connecting_at_boot() {
   // Right after boot the link isn't up yet: that's "connecting", not an error.
   Deriver d;
@@ -404,6 +474,122 @@ static void test_finished_stream_lingers() {
   v = r.view(4500);
   TEST_ASSERT_EQUAL(StreamState::NO_DATA, v.streams[0].state);
   TEST_ASSERT_FLOAT_WITHIN(0.01, 2.0, v.streams[0].ctx_pct);
+}
+
+// A vLLM-style sample from the feed: one row per slot, as sdm_shim.py writes it.
+static Sample feed(uint32_t t_ms, const char* state0, float kv, float gen, float ttft_s, float start,
+                   float ttft_sum, float ttft_count, int running, const char* model = "m") {
+  char body[1024];
+  snprintf(body, sizeof body,
+           "vllm:num_requests_running{model_name=\"%s\"} %d\n"
+           "vllm:time_to_first_token_seconds_sum{model_name=\"%s\"} %g\n"
+           "vllm:time_to_first_token_seconds_count{model_name=\"%s\"} %g\n"
+           "vllm:stream_state{stream=\"0\",state=\"%s\"} 1\n"
+           "vllm:kv_cache_usage_perc{stream=\"0\"} %g\n"
+           "vllm:stream_generation_tokens{stream=\"0\"} %g\n"
+           "vllm:stream_ttft_seconds{stream=\"0\"} %g\n"
+           "vllm:stream_request_start_seconds{stream=\"0\"} %g\n",
+           model, running, model, ttft_sum, model, ttft_count, state0, kv, gen, ttft_s, start);
+  Sample s = parse(body);
+  s.t_ms = t_ms;
+  return s;
+}
+
+static void feedTo(Deriver& d, const Sample& s) {
+  ServerInfo info;
+  d.onSample(s, identify(s, "vllm", info), info);
+}
+
+static View viewOf(const Deriver& d, uint32_t now) {
+  View v;
+  d.fill(v, now, 2000, WifiLink::UP, 0);
+  return v;
+}
+
+static void test_done_rows_count_as_nothing_running() {
+  // A request that ran entirely between two polls arrives as a done row.
+  Deriver d;
+  feedTo(d, feed(0, "idle", 0, 0, NAN, 0, 0, 0, 0));
+  feedTo(d, feed(2000, "done", 0.25f, 40, 0.61f, 7, 0.61f, 1, 0));
+  View v = viewOf(d, 2500);
+  TEST_ASSERT_EQUAL(StreamState::DONE, v.streams[0].state);
+  TEST_ASSERT_FLOAT_WITHIN(0.01, 25.0, v.streams[0].ctx_pct);
+  TEST_ASSERT_FLOAT_WITHIN(0.001, 0.61, v.streams[0].ttft_s);
+  TEST_ASSERT_EQUAL_FLOAT(0, v.running);
+  TEST_ASSERT_EQUAL(ServerState::IDLE, v.state);
+  TEST_ASSERT_EQUAL(Activity::IDLE, v.activity);
+  TEST_ASSERT_TRUE(std::isnan(v.kv_pct));  // a finished request holds no cache
+  // The feed drops it: the screen still shows it for the rest of its linger.
+  feedTo(d, feed(4000, "idle", 0, 0, NAN, 0, 0.61f, 1, 0));
+  v = viewOf(d, 4500);
+  TEST_ASSERT_EQUAL(StreamState::DONE, v.streams[0].state);
+  TEST_ASSERT_FLOAT_WITHIN(0.01, 25.0, v.streams[0].ctx_pct);
+  v = viewOf(d, 2000 + Deriver::STREAM_LINGER_MS);
+  TEST_ASSERT_EQUAL(StreamState::IDLE, v.streams[0].state);
+}
+
+static void test_done_linger_never_hides_a_queued_row() {
+  Deriver d;
+  feedTo(d, feed(0, "done", 0.25f, 40, 0.6f, 7, 0.6f, 1, 0));
+  feedTo(d, feed(2000, "queued", NAN, NAN, NAN, NAN, 0.6f, 1, 0));
+  View v = viewOf(d, 2100);
+  TEST_ASSERT_EQUAL(StreamState::NO_DATA, v.streams[0].state);
+  TEST_ASSERT_TRUE(std::isnan(v.streams[0].ctx_pct));
+}
+
+static void test_done_row_has_the_final_figures() {
+  Deriver d;
+  feedTo(d, feed(0, "decoding", 0.10f, 10, 0.5f, 3, 0.5f, 1, 1));
+  feedTo(d, feed(2000, "decoding", 0.11f, 110, 0.5f, 3, 0.5f, 1, 1));
+  feedTo(d, feed(4000, "done", 0.12f, 150, 0.5f, 3, 0.5f, 1, 0));
+  View v = viewOf(d, 4100);
+  TEST_ASSERT_EQUAL(StreamState::DONE, v.streams[0].state);
+  TEST_ASSERT_FLOAT_WITHIN(0.01, 12.0, v.streams[0].ctx_pct);  // not the last poll's 11 %
+  TEST_ASSERT_FLOAT_WITHIN(0.1, 50.0, v.streams[0].tg);        // the last rate seen stays
+  TEST_ASSERT_EQUAL(Activity::IDLE, v.activity);
+  // Another request that came and went in the same slot replaces it, without that rate.
+  feedTo(d, feed(6000, "done", 0.01f, 5, 0.9f, 4, 1.4f, 2, 0));
+  v = viewOf(d, 6100);
+  TEST_ASSERT_FLOAT_WITHIN(0.01, 1.0, v.streams[0].ctx_pct);
+  TEST_ASSERT_TRUE(std::isnan(v.streams[0].tg));
+}
+
+static void test_first_token_time_is_kept() {
+  Deriver d;
+  feedTo(d, feed(0, "idle", 0, 0, NAN, 0, 10, 5, 0));
+  TEST_ASSERT_TRUE(std::isnan(viewOf(d, 0).ttft_live));  // nothing new seen yet
+  feedTo(d, feed(2000, "idle", 0, 0, NAN, 0, 11.5f, 6, 0));
+  TEST_ASSERT_FLOAT_WITHIN(0.001, 1.5, viewOf(d, 2000).ttft_live);
+  feedTo(d, feed(4000, "idle", 0, 0, NAN, 0, 11.5f, 6, 0));  // no new request
+  TEST_ASSERT_FLOAT_WITHIN(0.001, 1.5, viewOf(d, 4000).ttft_live);
+  d.onFailure(6000, "timeout");
+  d.onFailure(8000, "timeout");
+  TEST_ASSERT_FLOAT_WITHIN(0.001, 1.5, viewOf(d, 8000).ttft_live);  // a blip is not DOWN
+  d.onFailure(10000, "timeout");
+  TEST_ASSERT_TRUE(std::isnan(viewOf(d, 10000).ttft_live));
+  feedTo(d, feed(12000, "idle", 0, 0, NAN, 0, 11.5f, 6, 0));
+  TEST_ASSERT_TRUE(std::isnan(viewOf(d, 12000).ttft_live));
+}
+
+static void test_first_token_time_is_cleared_for_another_model_or_engine() {
+  Deriver d;
+  feedTo(d, feed(0, "idle", 0, 0, NAN, 0, 10, 5, 0));
+  feedTo(d, feed(2000, "idle", 0, 0, NAN, 0, 11.5f, 6, 0));
+  feedTo(d, feed(4000, "idle", 0, 0, NAN, 0, 11.5f, 6, 0, "other"));
+  TEST_ASSERT_TRUE(std::isnan(viewOf(d, 4000).ttft_live));
+  feedTo(d, feed(6000, "idle", 0, 0, NAN, 0, 13.5f, 7, 0, "other"));
+  TEST_ASSERT_FLOAT_WITHIN(0.001, 2.0, viewOf(d, 6000).ttft_live);
+  // Same model name, another engine.
+  Sample s = feed(8000, "idle", 0, 0, NAN, 0, 13.5f, 7, 0, "other");
+  ServerInfo info;
+  Identity id = identify(s, "vllm", info);
+  id.engine = Engine::TENSORFOLD;
+  d.onSample(s, id, info);
+  TEST_ASSERT_TRUE(std::isnan(viewOf(d, 8000).ttft_live));
+  // A restart (the totals went down) clears it too.
+  feedTo(d, feed(10000, "idle", 0, 0, NAN, 0, 14.5f, 8, 0, "other"));
+  feedTo(d, feed(12000, "idle", 0, 0, NAN, 0, 0, 0, 0, "other"));
+  TEST_ASSERT_TRUE(std::isnan(viewOf(d, 12000).ttft_live));
 }
 
 static void test_prefilling_and_per_request_pp() {
@@ -1076,6 +1262,14 @@ int main() {
   RUN_TEST(test_footer_shows_server_position);
   RUN_TEST(test_derived_view_renders_cleanly);
   RUN_TEST(test_finished_stream_lingers);
+  RUN_TEST(test_done_rows_count_as_nothing_running);
+  RUN_TEST(test_done_row_has_the_final_figures);
+  RUN_TEST(test_done_linger_never_hides_a_queued_row);
+  RUN_TEST(test_first_token_time_is_kept);
+  RUN_TEST(test_first_token_time_is_cleared_for_another_model_or_engine);
+  RUN_TEST(test_paused_stale_hold_and_recovery);
+  RUN_TEST(test_paused_from_boot);
+  RUN_TEST(test_paused_header);
   RUN_TEST(test_wifi_connecting_at_boot);
   RUN_TEST(test_live_activity_states);
   RUN_TEST(test_stuck_detection_and_recovery);

@@ -41,14 +41,18 @@ struct Ctx {
   int px = -1, py = -1;  // finger down here (pressed look), -1 = none
   // Fades a data colour toward the pane when the numbers aren't live.
   uint16_t data(uint16_t c) const { return frozen ? mix(p.pane1, c, 45) : c; }
-  uint16_t stateFill(Loud l) const { return l == Loud::FAIL ? p.fail : l == Loud::WAIT ? p.wait : p.ok; }
-  uint16_t stateInk(Loud l) const { return l == Loud::FAIL ? p.fail_ink : l == Loud::WAIT ? p.wait_ink : p.ok_ink; }
+  uint16_t stateFill(Loud l) const {
+    return l == Loud::FAIL ? p.fail : l == Loud::WAIT ? p.wait : l == Loud::PAUSED ? p.paused : p.ok;
+  }
+  uint16_t stateInk(Loud l) const {
+    return l == Loud::FAIL ? p.fail_ink : l == Loud::WAIT ? p.wait_ink : l == Loud::PAUSED ? p.paused_ink : p.ok_ink;
+  }
   bool down(const Rect& r) const { return px >= 0 && inside(r, px, py); }
   // How loud the status bar is: the server's state or an alert band (alerts.h), whichever is louder.
   Loud barLoud() const {
     if (st.loud == Loud::FAIL || alert.level == alerts::CRIT) return Loud::FAIL;
     if (st.loud == Loud::WAIT || alert.level != alerts::NONE) return Loud::WAIT;
-    return Loud::CALM;
+    return st.loud;
   }
 };
 

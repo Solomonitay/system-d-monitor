@@ -28,7 +28,10 @@ class Deriver {
   bool onSample(const Sample& s, const Identity& id, const ServerInfo& info);
 
   // A failed poll: pushes a gap into the rings and counts towards DOWN.
-  void onFailure(uint32_t t_ms, const char* reason);
+  // paused: the server's word that it is down on purpose ("hold", "lease
+  // flash"), or null / "". Where the latest failure has one, PAUSED shows
+  // instead of DOWN.
+  void onFailure(uint32_t t_ms, const char* reason, const char* paused = nullptr);
 
   // Polling resumes after a pause (only the server on screen is polled).
   // Keeps the rings and the TG peak/average, pushes a gap into the rings,
@@ -69,6 +72,7 @@ class Deriver {
   uint32_t last_ok_ms_ = 0;
   int failures_ = 0;
   char reason_[24] = "";
+  char paused_[24] = "";  // from the latest failed poll
   bool restarted_ = false;
   uint32_t restart_ms_ = 0;
   bool resuming_ = false;  // paused, no poll since
@@ -86,6 +90,13 @@ class Deriver {
   bool was_active_[SAMPLE_STREAMS] = {};
   bool lingering_[SAMPLE_STREAMS] = {};
   uint32_t ended_ms_[SAMPLE_STREAMS] = {};
+  float last_start_[SAMPLE_STREAMS] = {};  // which request last_active_ belongs to
+
+  // The last first-token time any poll showed, and the engine and model it came
+  // from: it stays between requests, until either changes or the server is down.
+  float ttft_last_ = NAN;
+  Engine ttft_engine_ = Engine::UNKNOWN;
+  char ttft_model_[48] = "";
 
   // Per-request prefill (see View::pp_per_request)
   float last_pp_eng_ = NAN;

@@ -10,7 +10,7 @@
 constexpr int RING_LEN = 60;  // 120 s at 2 s per sample
 constexpr int MAX_STREAMS = 8;
 
-enum class ServerState : uint8_t { IDLE, BUSY, WARMING, STUCK, RESTART, STALE, DOWN, NO_WIFI, UNKNOWN, CONNECTING };
+enum class ServerState : uint8_t { IDLE, BUSY, WARMING, STUCK, RESTART, STALE, DOWN, NO_WIFI, UNKNOWN, CONNECTING, PAUSED };
 
 // Prominent live activity state for the server on screen (SPEC.md §5, §7.1).
 // NO_DATA when the server isn't reachable / identified or request gauges are absent.
@@ -22,7 +22,8 @@ enum class Activity : uint8_t { NO_DATA, IDLE, GENERATING, PREFILLING, QUEUED, S
 enum class WifiLink : uint8_t { UP, JOINING, CANT_JOIN, LOST };
 
 // DONE: the request just finished; the row keeps its last values for a few
-// seconds (Deriver::STREAM_LINGER_MS) so it can still be read.
+// seconds (Deriver::STREAM_LINGER_MS, or as long as the server reports it
+// done) so it can still be read. It counts as nothing running.
 enum class StreamState : uint8_t { NO_DATA, IDLE, PREFILL, DECODING, DONE };
 
 struct StreamView {
@@ -164,6 +165,7 @@ struct View {
   uint8_t n_streams = 0;
 
   // Averages
+  // ttft_live: the last first-token time seen (kept between requests).
   float ttft_cum = NAN, ttft_live = NAN, lat_cum = NAN, n_requests = NAN;
   float mtp_pct = NAN, mtp_accepted = NAN, mtp_drafted = NAN;
   float cache_hit_pct = NAN;
