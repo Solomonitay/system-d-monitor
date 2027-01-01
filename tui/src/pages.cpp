@@ -121,12 +121,65 @@ std::string agentsSummary(const BridgeSnap& b) {
 }
 
 // "APPROVE? name  claude  4m  what it is doing": the state word is a pill when it needs the user.
-// The optional second row is used by the roomy layouts for a wrapped status or the agent's task.
+int agentStatusX(int x, int end, const Agent& a, int name_width) {
+  int lx = x + 12 + name_width;
+  if (end - x >= 70) lx += 7;
+  lx += 5;
+  if (a.remote && lx < end) lx = std::min(end, lx + columns("laptop "));
+  if (a.risky && a.state == 'B' && lx < end) lx = std::min(end, lx + columns("RISKY "));
+  return lx;
+}
+
+int agentRowHeight(int x, int end, const Agent& a, int name_width, bool wrap_status, int max_rows) {
+  const char* status = a.text[0] ? a.text : wrap_status ? "" : a.task;
+  const int status_w = end - agentStatusX(x, end, a, name_width);
+  if (wrap_status && max_rows > 1 && a.text[0] && status_w >= 4 && columns(status) > status_w) {
+    const std::vector<std::string> lines = wrap(status, status_w, 2);
+    if (lines.size() > 1) return 2;
+  }
+  return 1;
+}
+
+struct AgentListLayout {
+  int top = 0, visible = 0, used = 0;
+  bool overflow = false;
+};
+
+AgentListLayout layoutAgents(const std::vector<Agent>& list, int top, int rows, int x, int end, int name_width) {
+  AgentListLayout out;
+  out.top = std::clamp(top, 0, (int)list.size());
+  rows = std::max(0, rows);
+  for (int i = out.top; i < (int)list.size(); i++) {
+    const int h = agentRowHeight(x, end, list[(size_t)i], name_width, true, 2);
+    if (out.used + h > rows) break;
+    out.used += h;
+    out.visible++;
+  }
+  out.overflow = out.top + out.visible < (int)list.size();
+  if (out.overflow)
+    while (out.visible > 0 && out.used > rows - 1) {
+      out.visible--;
+      out.used -= agentRowHeight(x, end, list[(size_t)(out.top + out.visible)], name_width, true, 2);
+    }
+  return out;
+}
+
+int agentsRowsNeeded(const BridgeSnap& b, int x, int end, int name_width) {
+  const bool show = b.configured && (b.agents_ok || b.agents_ever);
+  int rows = !b.configured || !b.agents_ok ? 1 : 0;
+  if (!show) return rows;
+  const std::vector<Agent> list = agentsFor(b, AGENTS_ALL);
+  if (list.empty()) return rows + 1;
+  for (const Agent& a : list) rows += agentRowHeight(x, end, a, name_width, true, 2);
+  return rows;
+}
+
 int agentRow(Canvas& c, int x, int y, int end, const Agent& a, bool selected, int name_width = 19,
              bool wrap_status = false, int max_rows = 1) {
+  const int rows_used = agentRowHeight(x, end, a, name_width, wrap_status, max_rows);
   if (selected) {
     c.shade(x, y, end - x, SEL_BG);
-    if (max_rows > 1) c.shade(x, y + 1, end - x, SEL_BG);
+    if (rows_used > 1) c.shade(x, y + 1, end - x, SEL_BG);
   }
   Line l(c, x, y, end);
   l.put(selected ? "\xE2\x96\xB6" : " ", ACCENT, A_BOLD);  // ▶
@@ -153,11 +206,11 @@ int agentRow(Canvas& c, int x, int y, int end, const Agent& a, bool selected, in
   l.x += 5;
   if (a.remote) l.put("laptop ", PREFILL);
   if (a.risky && a.state == 'B') l.put("RISKY ", STATE_BAD, A_BOLD);
-  const char* status = a.text[0] ? a.text : a.task;
+  l.x = agentStatusX(x, end, a, name_width);
+  const char* status = a.text[0] ? a.text : wrap_status ? "" : a.task;
   const uint8_t status_role = a.state == 'D' ? DIM : VALUE;
   const int status_w = end - l.x;
-  const int status_x = l.x;
-  if (wrap_status && max_rows > 1 && status_w >= 4 && columns(status) > status_w) {
+  if (rows_used == 2) {
     const std::vector<std::string> lines = wrap(status, status_w, 2);
     if (lines.size() > 1) {
       c.text(l.x, y, lines[0], status_role, 0, status_w);
@@ -166,11 +219,6 @@ int agentRow(Canvas& c, int x, int y, int end, const Agent& a, bool selected, in
     }
   }
   l.put(status, status_role);
-  if (wrap_status && max_rows > 1 && status_w > 0) {
-    const char* second = a.text[0] ? a.task : a.use;
-    if (second[0]) c.text(status_x, y + 1, second, DIM, 0, status_w);
-    return 2;
-  }
   return 1;
 }
 
@@ -354,7 +402,7 @@ void graphPlot(Canvas& c, Rect p, const float* d, float floor, bool pct, Formatt
   const bool labels = annotate && p.h >= 4;
   float vmax;
   if (labels) {
-    vmax = peak.value > 0 ? peak.value * 1.1f : 1.0f;
+    vmax = pct ? 100.0f : peak.value > 0 ? peak.value * 1.1f : 1.0f;
   } else if (!std::isnan(vmax_override)) {
     vmax = vmax_override;
   } else {
@@ -509,8 +557,8 @@ void throughputBody(Canvas& c, Rect r, const Frame& f, bool large = false) {
   if (large) {
     if (y < r.y + r.h - 1) y++;
     const int graph_y = y, graph_h = r.y + r.h - 1 - graph_y;
-    if (graph_h >= 8)
-      graphPlot(c, {r.x + 1, graph_y, r.w - 2, graph_h}, v.tg_hist, 10, false, fmt::speed, DECODE, true);
+    if (graph_h >= 6)
+      graphPlot(c, {r.ix(), graph_y, r.iend() - r.ix(), graph_h}, v.tg_hist, 10, false, fmt::speed, DECODE, true);
   }
 }
 
@@ -592,6 +640,13 @@ void meterRow(Canvas& c, int x, int y, int end, const char* label, const std::st
   if (end - bx >= 3) c.bar(bx, y, end - bx, std::isnan(v) || full <= 0 ? NAN : v / full * 100, role);
 }
 
+void meterRowTall(Canvas& c, int x, int y, int end, const char* label, const std::string& value, uint8_t role, float v, float full,
+                  int value_w = 8, int label_w = 7) {
+  c.text(x, y, label, LABEL);
+  c.text(x + label_w, y, value, role, A_BOLD, value_w);
+  if (end - x >= 3) c.bar(x, y + 1, end - x, std::isnan(v) || full <= 0 ? NAN : v / full * 100, role);
+}
+
 std::string gpuTitle(const HealthView& h) {
   return h.gpu_name[0] ? std::string("GPU") + SEP + h.gpu_name : std::string("GPU");
 }
@@ -610,6 +665,33 @@ void gpuBody(Canvas& c, Rect r, const Frame& f, bool large = false) {
   }
   if (!h.ok && !h.stale) {
     healthStatus(c, x, y, end, h);
+    return;
+  }
+  if (large) {
+    const int bottom = r.y + r.h - 1;
+    int row = r.iy();
+    const auto tall = [&](const char* label, const std::string& text, uint8_t role, float number, float full, int value_w, int label_w) {
+      if (row + 1 >= bottom) return;
+      meterRowTall(c, x, row, end, label, text, role, number, full, value_w, label_w);
+      row += 2;
+    };
+    tall("Temp", fmt::temp(h.gpu_temp_c).s, levelRole(h.gpu_temp_c, t.temp_warn_c, t.temp_crit_c), h.gpu_temp_c,
+         t.temp_crit_c > 0 ? t.temp_crit_c : 100, 5, 6);
+    tall("Power", std::isnan(h.gpu_power_w) ? "no data" : f1(h.gpu_power_w < 99.95 ? "%.1fW" : "%.0fW", h.gpu_power_w), powerRole(h),
+         h.gpu_power_w, t.power_crit_w > 0 ? t.power_crit_w : 150, 5, 6);
+    tall("Util", fmt::pct(h.gpu_util_pct).s, orDim(h.gpu_util_pct, h.stuck_hint ? STATE_WAIT : DECODE), h.gpu_util_pct, 100, 6, 6);
+    tall("Zone", fmt::temp(h.zone_temp_c).s, levelRole(h.zone_temp_c, t.temp_warn_c, t.temp_crit_c), h.zone_temp_c,
+         t.temp_crit_c > 0 ? t.temp_crit_c : 100, 5, 6);
+    if (row < bottom && !std::isnan(h.gpu_clock_mhz))
+      Line(c, x, row++, end).put("GPU clock ", LABEL).put(f1("%.0f MHz", h.gpu_clock_mhz), VALUE);
+    if (row < bottom && !std::isnan(h.gpu_temp_peak_30m))
+      Line(c, x, row++, end).put("30m GPU temp ", LABEL).put(fmt::temp(h.gpu_temp_peak_30m).s,
+                                                               levelRole(h.gpu_temp_peak_30m, t.temp_warn_c, t.temp_crit_c));
+    if (row < bottom && !std::isnan(h.gpu_power_peak_30m))
+      Line(c, x, row++, end).put("30m GPU power ", LABEL).put(f1("%.1f W", h.gpu_power_peak_30m), powerRole(h));
+    if (row < bottom && !std::isnan(h.zone_temp_peak_30m))
+      Line(c, x, row++, end).put("30m zone temp ", LABEL).put(fmt::temp(h.zone_temp_peak_30m).s,
+                                                                levelRole(h.zone_temp_peak_30m, t.temp_warn_c, t.temp_crit_c));
     return;
   }
   const int mid = x + (end - x) / 2;
@@ -968,7 +1050,7 @@ struct HistoryGraph {
 };
 
 // The histories that actually exist in a View. Missing series are omitted rather than drawn as zero.
-void historyGraphs(Canvas& c, Rect a, const Frame& f) {
+void historyGraphs(Canvas& c, Rect a, const Frame& f, bool stacked = false) {
   if (a.h < 4) return;
   const View& v = f.server.view;
   HistoryGraph graphs[3];
@@ -977,6 +1059,26 @@ void historyGraphs(Canvas& c, Rect a, const Frame& f) {
   if (hasHistory(v.pp_hist, v.pp_per_request)) graphs[n++] = {v.pp_per_request ? "PP per request tok/s" : "PP live tok/s", BOX3, v.pp_hist, 100, false, fmt::speed, PREFILL, v.pp_per_request};
   if (hasHistory(v.kv_hist)) graphs[n++] = {"KV %", BOX4, v.kv_hist, 0, true, fmt::pct, GOOD, false};
   if (!n) return;
+  if (stacked) {
+    const int min_h = 6;
+    if (a.h < min_h * n) return;
+    int heights[3] = {};
+    int remaining = a.h;
+    heights[0] = std::min(30, remaining - min_h * (n - 1));
+    remaining -= heights[0];
+    for (int i = 1; i < n; i++) {
+      const int slots = n - i;
+      heights[i] = std::max(min_h, std::min(heights[0], remaining / slots));
+      remaining -= heights[i];
+    }
+    int y = a.y;
+    for (int i = 0; i < n; i++) {
+      graphBox(c, {a.x, y, a.w, heights[i]}, graphs[i].title, graphs[i].box, graphs[i].d, graphs[i].floor, graphs[i].pct,
+               graphs[i].fm, graphs[i].role, graphs[i].events_only, v.ring_span_s, {}, true);
+      y += heights[i];
+    }
+    return;
+  }
   int x = a.x;
   for (int i = 0; i < n; i++) {
     const int w = i == n - 1 ? a.x + a.w - x : a.w / n;
@@ -998,7 +1100,7 @@ void streamsPageLarge(Canvas& c, Rect a, const Frame& f) {
   if (a.y + a.h - y < 5) return;
   averagesBody(c, {a.x, y, a.w, 5}, v);
   y += 5;
-  historyGraphs(c, {a.x, y, a.w, a.y + a.h - y}, f);
+  historyGraphs(c, {a.x, y, a.w, a.y + a.h - y}, f, true);
 }
 
 void machineBody(Canvas& c, Rect box, const Frame& f, bool large = false) {
@@ -1007,6 +1109,37 @@ void machineBody(Canvas& c, Rect box, const Frame& f, bool large = false) {
   const int x = box.ix(), end = box.iend();
   const int peak_w = 20, bar_end = end - peak_w - 1;
   c.box(box.x, box.y, box.w, box.h, BOX3, "Machine", TITLE, std::isnan(h.uptime_s) ? "" : std::string("up ") + fmt::uptime(h.uptime_s).s);
+  if (large && box.h >= 9) {
+    int row = box.iy();
+    meterRowTall(c, x, row, end, "CPU", fmt::pct(h.cpu_util_pct).s, levelRole(h.cpu_util_pct, t.cpu_warn_pct, t.cpu_crit_pct), h.cpu_util_pct, 100);
+    {
+      Line l(c, bar_end + 1, row, end);
+      if (!std::isnan(h.load_1m)) l.put("load ", LABEL).put(f1("%.2f", h.load_1m), VALUE);
+      if (!std::isnan(h.cpu_freq_mhz)) l.put(f1("  %.0f MHz", h.cpu_freq_mhz), DIM);
+    }
+    row += 2;
+    const auto usageTall = [&](const char* label, float used, float total, float pct, float warn, float crit) {
+      if (row + 1 >= box.y + box.h - 1) return;
+      const bool ok = !std::isnan(used) && !std::isnan(total) && total > 0;
+      meterRowTall(c, x, row, end, label, ok ? std::string(fmt::bytes(used).s) + "/" + fmt::bytes(total).s + " " + fmt::pct(pct).s : "no data",
+                   ok ? levelRole(pct, warn, crit) : (uint8_t)DIM, ok ? pct : NAN, 100, 20);
+      row += 2;
+    };
+    usageTall("RAM", h.mem_used_b, h.mem_total_b, h.mem_pct, t.mem_warn_pct, t.mem_crit_pct);
+    if (row < box.y + box.h - 1) {
+      Line l(c, x + 7, row, end);
+      bool any = false;
+      if (!std::isnan(h.mem_bufcache_b)) l.put("cache ", LABEL).put(fmt::bytes(h.mem_bufcache_b).s, VALUE), any = true;
+      if (!std::isnan(h.swap_total_b) && h.swap_total_b > 0 && !std::isnan(h.swap_used_b)) {
+        if (any) l.sep();
+        l.put("swap ", LABEL).put(std::string(fmt::bytes(h.swap_used_b).s) + "/" + fmt::bytes(h.swap_total_b).s, VALUE);
+        any = true;
+      }
+      if (any) row++;
+    }
+    usageTall("Disk", h.disk_used_b, h.disk_total_b, h.disk_pct, t.disk_warn_pct, t.disk_crit_pct);
+    return;
+  }
   int row = box.iy();
   meterRow(c, x, row, bar_end, "CPU", fmt::pct(h.cpu_util_pct).s, levelRole(h.cpu_util_pct, t.cpu_warn_pct, t.cpu_crit_pct), h.cpu_util_pct, 100);
   {
@@ -1034,12 +1167,6 @@ void machineBody(Canvas& c, Rect box, const Frame& f, bool large = false) {
     if (any) row++;
   }
   usage("Disk", h.disk_used_b, h.disk_total_b, h.disk_pct, t.disk_warn_pct, t.disk_crit_pct);
-  if (large && row < box.y + box.h - 1 && !std::isnan(h.gpu_temp_peak_30m))
-    Line(c, x, row++, end).put("30m GPU temp ", LABEL).put(fmt::temp(h.gpu_temp_peak_30m).s, levelRole(h.gpu_temp_peak_30m, t.temp_warn_c, t.temp_crit_c));
-  if (large && row < box.y + box.h - 1 && !std::isnan(h.gpu_power_peak_30m))
-    Line(c, x, row++, end).put("30m GPU power ", LABEL).put(f1("%.1f W", h.gpu_power_peak_30m), powerRole(h));
-  if (large && row < box.y + box.h - 1 && !std::isnan(h.zone_temp_peak_30m))
-    Line(c, x, row++, end).put("30m zone temp ", LABEL).put(fmt::temp(h.zone_temp_peak_30m).s, levelRole(h.zone_temp_peak_30m, t.temp_warn_c, t.temp_crit_c));
 }
 
 void healthPage(Canvas& c, Rect a, const Frame& f) {
@@ -1121,24 +1248,32 @@ void agentsPage(Canvas& c, Rect a, const Frame& f, Ui& ui) {
   if (!show) return;
   if (list.empty()) c.text(lr.ix(), row, ui.filter == AGENTS_ALL ? "no agents running" : "none match this filter", DIM);
   int visible = rows, top = rows > 0 ? std::clamp(ui.agent_sel - rows / 2, 0, std::max(0, (int)list.size() - rows)) : 0;
+  AgentListLayout large_layout;
   if (large) {
-    visible = std::max(1, rows / 2);
-    top = rows > 0 ? std::clamp(ui.agent_sel - visible / 2, 0, std::max(0, (int)list.size() - visible)) : 0;
-    int draw_row = row;
-    for (int i = 0; i < visible && top + i < (int)list.size() && draw_row < row + rows; i++) {
-      const int max_rows = std::min(2, row + rows - draw_row);
-      agentRow(c, lr.x + 1, draw_row, lr.iend(), list[(size_t)(top + i)], top + i == ui.agent_sel,
-               c.w() > 140 ? 36 : 19, true, max_rows);
-      draw_row += 2;
+    top = rows > 0 ? std::clamp(ui.agent_sel - rows / 2, 0, std::max(0, (int)list.size() - 1)) : 0;
+    large_layout = layoutAgents(list, top, rows, lr.x + 1, lr.iend(), c.w() > 140 ? 36 : 19);
+    while (ui.agent_sel >= large_layout.top + large_layout.visible && large_layout.top < (int)list.size() - 1) {
+      top = large_layout.top + 1;
+      large_layout = layoutAgents(list, top, rows, lr.x + 1, lr.iend(), c.w() > 140 ? 36 : 19);
     }
+    visible = large_layout.visible;
+    top = large_layout.top;
+    int draw_row = row;
+    for (int i = 0; i < visible; i++) {
+      const int h = agentRow(c, lr.x + 1, draw_row, lr.iend(), list[(size_t)(top + i)], top + i == ui.agent_sel,
+                             c.w() > 140 ? 36 : 19, true, 2);
+      draw_row += h;
+    }
+    if (large_layout.overflow && draw_row < row + rows)
+      c.text(lr.x + 1, draw_row, "+" + std::to_string((int)list.size() - visible) + " more, press 5", DIM);
   } else {
     for (int i = 0; i < rows && top + i < (int)list.size(); i++)
       agentRow(c, lr.x + 1, row + i, lr.iend(), list[(size_t)(top + i)], top + i == ui.agent_sel);
-  }
-  if ((int)list.size() > (large ? visible : rows)) {
-    char pos[48];
-    snprintf(pos, sizeof pos, " %d-%d of %d ", top + 1, std::min(top + (large ? visible : rows), (int)list.size()), (int)list.size());
-    c.textRight(lr.x + lr.w - 2, lr.y + lr.h - 1, pos, DIM);
+    if ((int)list.size() > rows) {
+      char pos[48];
+      snprintf(pos, sizeof pos, " %d-%d of %d ", top + 1, std::min(top + rows, (int)list.size()), (int)list.size());
+      c.textRight(lr.x + lr.w - 2, lr.y + lr.h - 1, pos, DIM);
+    }
   }
   if (!detail_h) return;
   const Rect d{a.x, a.y + lr.h, a.w, detail_h};
@@ -1282,7 +1417,17 @@ void modelsPage(Canvas& c, Rect a, const Frame& f, Ui& ui) {
   }
 }
 
+int modelsCompactHeight(const Frame& f) {
+  const BridgeSnap& b = f.bridge;
+  const bool show = b.configured && (b.models_ok || b.models_ever);
+  if (!show) return 3;
+  if (b.models.n == 0) return 4;
+  const int rows = std::min(8, (int)b.models.n);
+  return 2 + 1 + rows + (b.models.n > rows ? 1 : 0);
+}
+
 void modelsCompactPanel(Canvas& c, Rect r, const Frame& f) {
+  const View& v = f.server.view;
   const BridgeSnap& b = f.bridge;
   const ModelsView& m = b.models;
   const bool show = b.configured && (b.models_ok || b.models_ever);
@@ -1293,23 +1438,43 @@ void modelsCompactPanel(Canvas& c, Rect r, const Frame& f) {
     bridgeNote(c, r.ix(), r.iy(), r.iend(), b, b.models_ok, b.models_ever, b.models_status, b.models_ok_ms, f.now_ms);
     return;
   }
+  const int bottom = r.y + r.h - 1;
+  int row = r.iy();
+  if (row < bottom) {
+    std::string model = v.model[0] ? v.model : "";
+    if (model.empty())
+      for (int i = 0; i < m.n; i++)
+        if (!strcmp(m.st[i], "serving")) {
+          model = m.label[i];
+          break;
+        }
+    Line l(c, r.ix(), row++, r.iend());
+    l.put("engine ", LABEL).put(v.engine[0] ? v.engine : "???", TITLE, A_BOLD).sep().put(model.empty() ? "no data" : model, model.empty() ? DIM : VALUE, A_BOLD);
+  }
   if (m.n == 0) {
-    c.text(r.ix(), r.iy(), m.msg[0] ? m.msg : "no models", modelBad(m.msg) ? STATE_BAD : DIM);
+    if (row < bottom) c.text(r.ix(), row, m.msg[0] ? m.msg : "no models", modelBad(m.msg) ? STATE_BAD : DIM);
     return;
   }
   std::vector<int> order;
   for (int i = 0; i < m.n; i++) order.push_back(i);
   std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
-    const auto rank = [&](int k) { return !strcmp(m.st[k], "serving") ? 0 : !strcmp(m.st[k], "loaded") ? 1 : 2; };
+    const auto rank = [&](int k) {
+      if (!strcmp(m.st[k], "serving")) return 0;
+      if (!strcmp(m.st[k], "loaded")) return 1;
+      if (!strcmp(m.st[k], "ready")) return 2;
+      if (!strcmp(m.st[k], "idle")) return 3;
+      return 4;
+    };
     return rank(a) < rank(b);
   });
-  const int rows = r.ih();
-  for (int i = 0; i < rows && i < (int)order.size(); i++) modelRow(c, r, m, order[(size_t)i], r.iy() + i, false);
-  if ((int)order.size() > rows && rows > 0) {
-    char pos[48];
-    snprintf(pos, sizeof pos, " %d-%d of %d ", 1, std::min(rows, (int)order.size()), (int)order.size());
-    c.textRight(r.x + r.w - 2, r.y + r.h - 1, pos, DIM);
-  }
+  const int available = std::max(0, bottom - row);
+  int rows = std::min(8, available);
+  const bool more = (int)order.size() > rows;
+  if (more && rows >= available) rows = std::max(0, rows - 1);
+  for (int i = 0; i < rows; i++) modelRow(c, r, m, order[(size_t)i], row + i, false);
+  row += rows;
+  if (more && row < bottom)
+    c.text(r.ix(), row, "+" + std::to_string((int)order.size() - rows) + " more, press 6", DIM);
 }
 
 void agentsPanel(Canvas& c, Rect r, const Frame& f) {
@@ -1317,66 +1482,62 @@ void agentsPanel(Canvas& c, Rect r, const Frame& f) {
   const std::vector<Agent> list = agentsFor(b, AGENTS_ALL);
   const bool show = b.configured && (b.agents_ok || b.agents_ever);
   const bool note = !b.configured || !b.agents_ok;
-  const int content_rows = r.ih() - (note ? 1 : 0);
-  const bool more = show && (int)list.size() * 2 > content_rows;
-  c.box(r.x, r.y, r.w, r.h, BOX4, show ? "Agents" + std::string(SEP) + agentsSummary(b) : "Agents", TITLE,
-        more ? std::to_string(list.size()) + " in all" : "");
+  const int name_width = c.w() > 140 ? 36 : 19;
   int row = r.iy(), rows = r.ih();
-  if (note) {
-    bridgeNote(c, r.ix(), row++, r.iend(), b, b.agents_ok, b.agents_ever, b.agents_status, b.agents_ok_ms, f.now_ms);
-    rows--;
-  }
+  if (note) rows--;
+  AgentListLayout layout;
+  if (show) layout = layoutAgents(list, 0, rows, r.x + 1, r.iend(), name_width);
+  c.box(r.x, r.y, r.w, r.h, BOX4, show ? "Agents" + std::string(SEP) + agentsSummary(b) : "Agents", TITLE,
+        layout.overflow ? std::to_string(list.size()) + " in all" : "");
+  if (note) bridgeNote(c, r.ix(), row++, r.iend(), b, b.agents_ok, b.agents_ever, b.agents_status, b.agents_ok_ms, f.now_ms);
   if (!show) return;
   if (list.empty()) {
     if (row < r.y + r.h - 1) c.text(r.ix(), row, "no agents running", DIM);
     return;
   }
-  const int visible = std::max(1, rows / 2);
   int draw_row = row;
-  for (int i = 0; i < visible && i < (int)list.size() && draw_row < row + rows; i++) {
-    const int max_rows = std::min(2, row + rows - draw_row);
-    agentRow(c, r.x + 1, draw_row, r.iend(), list[(size_t)i], false, c.w() > 140 ? 36 : 19, true, max_rows);
-    draw_row += 2;
+  for (int i = 0; i < layout.visible; i++) {
+    const int h = agentRow(c, r.x + 1, draw_row, r.iend(), list[(size_t)i], false, name_width, true, 2);
+    draw_row += h;
   }
+  if (layout.overflow && draw_row < row + rows)
+    c.text(r.x + 1, draw_row, "+" + std::to_string((int)list.size() - layout.visible) + " more, press 5", DIM);
 }
 
 void dashboardLarge(Canvas& c, Rect a, const Frame& f) {
   const View& v = f.server.view;
   const BridgeSnap& b = f.bridge;
-  const int top_min = std::min(a.h, 18);
+  const int top_h = std::min(a.h, 15);
   int streams_h = std::max(3, std::min<int>(v.n_streams, 8) + 2);
-  streams_h = std::min(streams_h, a.h - top_min);
-
-  const std::vector<Agent> list = agentsFor(b, AGENTS_ALL);
-  const bool agents_show = b.configured && (b.agents_ok || b.agents_ever);
-  int agent_rows = (int)list.size() * 2;
-  if (!b.configured || !b.agents_ok) agent_rows++;
-  if (agents_show && list.empty()) agent_rows++;
-  const int agents_h = std::min(std::max(3, agent_rows + 2), std::max(3, a.h - top_min - streams_h));
-
-  const ModelsView& m = b.models;
-  const bool models_show = b.configured && (b.models_ok || b.models_ever);
-  const int models_h = !models_show || m.n == 0 ? 3 : m.n + 2;
+  streams_h = std::min(streams_h, a.h - top_h);
+  const int name_width = c.w() > 140 ? 36 : 19;
+  const int agents_desired = std::max(3, agentsRowsNeeded(b, a.x + 1, a.x + a.w - 2, name_width) + 2);
+  const int models_h = modelsCompactHeight(f);
   const HealthView& h = v.health;
   const bool machine = h.enabled && (h.ok || h.stale);
   const int averages_h = machine ? 9 : 5, machine_h = machine ? 9 : 0;
   const bool pp_history = hasHistory(v.pp_hist, v.pp_per_request), kv_history = hasHistory(v.kv_hist);
   bool show_models = true, show_averages = true, show_graphs = pp_history || kv_history;
-  const auto used = [&] {
-    return top_min + streams_h + agents_h + (show_averages ? averages_h : 0) + (show_models ? models_h : 0) + (show_graphs ? 10 : 0);
-  };
-  // Keep the overview and agents; shed optional panels in the requested order.
-  if (used() > a.h) show_models = false;
-  if (used() > a.h) show_averages = false;
-  if (used() > a.h) show_graphs = false;
+  int agents_h = agents_desired, graphs_h = 0;
 
-  int top_h = top_min, graphs_h = 0;
-  if (show_graphs)
-    graphs_h = a.h - (top_h + streams_h + agents_h + (show_averages ? averages_h : 0) + (show_models ? models_h : 0));
-  if (show_graphs && graphs_h < 10) show_graphs = false;
-  if (!show_graphs) {
-    const int without_graphs = top_h + streams_h + agents_h + (show_averages ? averages_h : 0) + (show_models ? models_h : 0);
-    top_h = std::min(28, top_h + a.h - without_graphs);
+  if (a.h >= 77) {
+    // At 80 rows or more, reserve every panel and cap only the agent list.
+    const int fixed = top_h + streams_h + (show_graphs ? 10 : 0) + averages_h + models_h;
+    const int max_agents = std::max(3, a.h - fixed);
+    agents_h = std::min(agents_desired, max_agents);
+    if (show_graphs)
+      graphs_h = a.h - (top_h + streams_h + agents_h + averages_h + models_h);
+  } else {
+    agents_h = std::min(agents_desired, std::max(3, a.h - top_h - streams_h));
+    const auto used = [&] {
+      return top_h + streams_h + agents_h + (show_averages ? averages_h : 0) + (show_models ? models_h : 0) + (show_graphs ? 10 : 0);
+    };
+    if (used() > a.h) show_models = false;
+    if (used() > a.h) show_averages = false;
+    if (used() > a.h) show_graphs = false;
+    if (show_graphs)
+      graphs_h = a.h - (top_h + streams_h + agents_h + (show_averages ? averages_h : 0) + (show_models ? models_h : 0));
+    if (show_graphs && graphs_h < 10) show_graphs = false;
   }
 
   const int lw = a.w / 2;

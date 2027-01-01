@@ -68,8 +68,11 @@ Tokens reach `curl` on its standard input, never on a command line.
 At 120 columns by 50 rows or larger, the dashboard uses the extra space for live Activity and GPU
 panels, Streams, prompt-speed and KV graphs, Averages and Machine, and content-sized Agents and Models
 panels. The Activity graph is a braille history with a labelled peak; page 3 uses the same peak marks.
-Agents get wider names above 140 columns and a second status line when there is room. Streams and Health
-also use spare height for the histories already collected. Smaller windows keep the compact layout.
+Agents get wider names above 140 columns and a second status line only when a status wraps. At 80 rows
+or more, all panels stay visible: Agents and Models are capped with a “more, press 5/6” line, and Models
+shows the serving engine/model plus at most eight model rows. Streams stacks the available histories at
+full width (token generation first and tallest, at most 30 rows); Health uses the same histories side by
+side. KV graphs always use a 0–100% scale. Smaller windows keep the compact layout.
 
 ## Running over SSH from a Mac
 
