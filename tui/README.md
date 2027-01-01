@@ -63,6 +63,22 @@ Tokens reach `curl` on its standard input, never on a command line.
 | `?` | help |
 | `q`, `Ctrl-C` | quit |
 
+## Large windows
+
+At 120 columns by 50 rows or larger, the dashboard uses the extra space for live Activity and GPU
+panels, Streams, prompt-speed and KV graphs, Averages and Machine, and content-sized Agents and Models
+panels. The Activity graph is a braille history with a labelled peak; page 3 uses the same peak marks.
+Agents get wider names above 140 columns and a second status line when there is room. Streams and Health
+also use spare height for the histories already collected. Smaller windows keep the compact layout.
+
+## Running over SSH from a Mac
+
+Allocate a terminal so the dashboard can read keys and resize with the Mac window:
+
+```sh
+ssh -t <host> '~/.local/bin/sdm-tui'
+```
+
 ## What the states look like
 
 Is the model busy or stuck is the first thing every page answers: the state sits at the top right
