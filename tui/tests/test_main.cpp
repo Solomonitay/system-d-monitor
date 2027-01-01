@@ -589,6 +589,12 @@ std::string page(const Frame& f, Ui ui, int cols = 80, int rows = 24) {
   return c.plain();
 }
 
+void checkPageBounds(const std::string& text, int cols, int rows) {
+  CHECK_EQ((int)std::count(text.begin(), text.end(), '\n'), rows);
+  std::istringstream in(text);
+  for (std::string line; std::getline(in, line);) CHECK(columns(line) <= cols);
+}
+
 // Drives a MirrorPoller (the firmware's poll sequence and Deriver) and returns what the pages get.
 struct Rig {
   FakeEngine engine;
@@ -666,6 +672,243 @@ void testEveryPageEverySize() {
   const std::string tiny = page(f, ui, 40, 6);
   CHECK(has(tiny, "OK BUSY  demo-box"));
   CHECK(has(tiny, "window too small: 40x6, need 60x16"));
+}
+
+void testLargeWindows() {
+  g_test = "large windows";
+  Rig rig;
+  rig.engine.running = 1;
+  for (int i = 0; i < 8; i++) {
+    rig.engine.gen += 180;
+    rig.poll();
+  }
+  Frame f = rig.frame();
+  f.server.view.pp_per_request = false;
+  for (int i = 0; i < RING_LEN; i++) f.server.view.pp_hist[i] = 80;
+  Ui ui;
+  const std::string large = page(f, ui, 176, 95);
+  for (const char* title : {"Activity", "GPU", "Streams", "KV %", "Averages", "Machine", "Agents", "Models"}) CHECK(has(large, title));
+  CHECK(has(large, "PP live tok/s") || has(large, "PP per request tok/s"));
+  CHECK(has(large, "peak"));
+  checkPageBounds(large, 176, 95);
+
+  // Below either threshold the compact dashboard is used; the large-only panels stay absent.
+  for (const auto& sz : {std::pair<int, int>{119, 50}, {120, 49}, {80, 24}}) {
+    const std::string text = page(f, ui, sz.first, sz.second);
+    checkPageBounds(text, sz.first, sz.second);
+    CHECK(has(text, "Activity") && has(text, "Streams") && has(text, "Agents"));
+    CHECK(!has(text, "PP live tok/s") && !has(text, "KV %") && !has(text, "Machine") && !has(text, "Models"));
+  }
+
+  // No health endpoint and no agent grid: both sources say so without inventing values.
+  Rig bare(false);
+  bare.poll(3);
+  Frame b = bare.frame();
+  b.bridge = BridgeSnap();
+  b.bridge.agents_status = b.bridge.models_status = "not configured";
+  for (const auto& sz : {std::pair<int, int>{176, 95}, {80, 24}}) {
+    const std::string text = page(b, ui, sz.first, sz.second);
+    checkPageBounds(text, sz.first, sz.second);
+    CHECK(has(text, "no health endpoint configured"));
+    CHECK(has(text, "agent grid not configured"));
+  }
+
+  Frame zero = rig.frame();
+  zero.bridge.agents.clear();
+  zero.bridge.need = 0;
+  zero.bridge.agents_ok = zero.bridge.agents_ever = true;
+  CHECK(has(page(zero, ui, 176, 95), "no agents running"));
+  ui.page = P_AGENTS;
+  CHECK(has(page(zero, ui, 176, 95), "no agents running"));
+  checkPageBounds(page(zero, ui, 176, 95), 176, 95);
+
+  Frame many = rig.frame();
+  many.bridge.agents.clear();
+  many.bridge.need = 0;
+  many.bridge.agents_ok = many.bridge.agents_ever = true;
+  for (int i = 0; i < 30; i++) {
+    char key[12], name[20];
+    snprintf(key, sizeof key, "k%02d", i);
+    snprintf(name, sizeof name, "agent-%02d", i);
+    many.bridge.agents.push_back(agent(key, 'W', name, "invented status text"));
+  }
+  ui.page = P_DASH;
+  const std::string crowded = page(many, ui, 120, 50);
+  checkPageBounds(crowded, 120, 50);
+  CHECK(has(crowded, "30 in all"));
+  ui.page = P_AGENTS;
+  checkPageBounds(page(many, ui, 176, 95), 176, 95);
+}
+
+void testReviewLargeWindows() {
+  g_test = "large window review";
+  Rig rig;
+  rig.engine.running = 1;
+  rig.poll(8);
+  Frame base = rig.frame();
+  base.server.view.pp_per_request = false;
+  for (int i = 0; i < RING_LEN; i++) base.server.view.pp_hist[i] = 80;
+  Ui ui;
+
+  const auto crowded = [&](int count) {
+    Frame f = base;
+    f.bridge.agents.clear();
+    f.bridge.need = 0;
+    for (int i = 0; i < count; i++) {
+      char key[12], name[20];
+      snprintf(key, sizeof key, "k%02d", i);
+      snprintf(name, sizeof name, "agent-%02d", i);
+      const char state = i % 4 == 0 ? 'B' : i % 4 == 1 ? 'Q' : i % 4 == 2 ? 'W' : 'D';
+      Agent a = agent(key, state, name, "working");
+      if (i == 0) a.text[0] = '\0';
+      snprintf(a.task, sizeof a.task, "You are working inside Orca... Your task ID is");
+      snprintf(a.use, sizeof a.use, "ctx 99%%");
+      f.bridge.agents.push_back(a);
+      f.bridge.need += state == 'B' || state == 'Q';
+    }
+    std::string body = "#M1|id=0badcafe|state=serving Demo Model 00\n";
+    const char* states[] = {"serving", "loaded", "ready", "idle", "absent"};
+    for (int i = 0; i < 40; i++) {
+      char line[160];
+      snprintf(line, sizeof line, "%d|Demo Model %02d|%s||chat\n", i + 1, i, states[std::min(i, 4)]);
+      body += line;
+    }
+    CHECK(parseModelsPage(body.c_str(), f.bridge.models));
+    snprintf(f.server.view.model, sizeof f.server.view.model, "Demo Model 00");
+    return f;
+  };
+  const auto check_titles = [&](const std::string& text) {
+    for (const char* title : {"Activity", "GPU", "Streams", "KV %", "Averages", "Machine", "Agents", "Models"})
+      CHECK(has(text, title));
+    CHECK(has(text, "PP live tok/s") || has(text, "PP per request tok/s"));
+  };
+
+  Frame fourteen = crowded(14);
+  const std::string dash = page(fourteen, ui, 176, 95);
+  check_titles(dash);
+  checkPageBounds(dash, 176, 95);
+  CHECK(has(dash, "Models (40)"));
+  CHECK(has(dash, "+32 more, press 6"));
+  CHECK(has(dash, "Demo Model 07"));
+  CHECK(!has(dash, "Demo Model 08"));
+  CHECK(has(dash, "engine TensorFold \xC2\xB7 Demo Model 00"));
+  CHECK(!has(dash, "You are working inside"));
+  CHECK(has(dash, "RAM") && dash.find("RAM") == dash.rfind("RAM"));
+  const size_t models_at = dash.find("Models (40)");
+  if (models_at != std::string::npos) {
+    const size_t serving = dash.find("Demo Model 00", models_at);
+    const size_t loaded = dash.find("Demo Model 01", models_at);
+    const size_t ready = dash.find("Demo Model 02", models_at);
+    const size_t idle = dash.find("Demo Model 03", models_at);
+    CHECK(serving != std::string::npos && loaded != std::string::npos && ready != std::string::npos && idle != std::string::npos);
+    CHECK(serving < loaded && loaded < ready && ready < idle);
+  }
+
+  Frame thirty = crowded(30);
+  const std::string dash30 = page(thirty, ui, 176, 95);
+  check_titles(dash30);
+  checkPageBounds(dash30, 176, 95);
+  CHECK(has(dash30, "Models (40)"));
+  const std::string dash80 = page(thirty, ui, 176, 80);
+  check_titles(dash80);
+  checkPageBounds(dash80, 176, 80);
+  CHECK(has(dash80, "more, press 5"));
+
+  for (const auto& sz : {std::pair<int, int>{119, 50}, {120, 49}, {80, 24}}) {
+    const std::string text = page(fourteen, ui, sz.first, sz.second);
+    checkPageBounds(text, sz.first, sz.second);
+    CHECK(!has(text, "Models (40)"));
+    CHECK(!has(text, "Machine"));
+  }
+
+  Frame kv = base;
+  for (int i = 0; i < RING_LEN; i++) {
+    kv.server.view.pp_hist[i] = NAN;
+    kv.server.view.kv_hist[i] = 13.8f;
+  }
+  kv.server.view.kv_pct = 13.8f;
+  Canvas c(176, 95);
+  draw(c, kv, ui);
+  int kv_top = -1, y = 0;
+  std::istringstream in(c.plain());
+  for (std::string line; std::getline(in, line); y++)
+    if (has(line, "KV %")) {
+      kv_top = y;
+      break;
+    }
+  CHECK(kv_top >= 0);
+  if (kv_top >= 0) {
+    int bottom = -1;
+    for (y = kv_top + 1; y < c.h(); y++)
+      if (c.at(0, y).ch == U'╰') {
+        bottom = y;
+        break;
+      }
+    CHECK(bottom > kv_top);
+    if (bottom > kv_top) {
+      int filled_rows = 0;
+      for (y = kv_top + 1; y < bottom; y++) {
+        bool dots = false;
+        for (int x = 0; x < c.w(); x++) {
+          const char32_t ch = c.at(x, y).ch;
+          dots |= ch >= 0x2800 && ch <= 0x28ff;
+        }
+        filled_rows += dots;
+      }
+      CHECK(filled_rows > 0);
+      CHECK(filled_rows * 4 < bottom - kv_top - 1);
+    }
+  }
+  CHECK(has(c.plain(), "peak 13.8%"));
+}
+
+void testGraphPeaks() {
+  g_test = "graph peaks";
+  Frame f;
+  View& v = f.server.view;
+  v.state = ServerState::IDLE;
+  v.running = 0;
+  Ui ui;
+  const auto clear = [&] {
+    for (int i = 0; i < RING_LEN; i++) v.tg_hist[i] = NAN;
+  };
+  for (int at : {0, RING_LEN - 1}) {
+    clear();
+    v.tg_hist[at] = 240;
+    ui.page = P_DASH;
+    const std::string dash = page(f, ui, 176, 95);
+    CHECK(has(dash, "peak") && has(dash, "240"));
+    checkPageBounds(dash, 176, 95);
+    ui.page = P_GRAPHS;
+    CHECK(has(page(f, ui, 176, 95), "peak"));
+  }
+  clear();
+  for (int i = 0; i < RING_LEN; i++) v.tg_hist[i] = 50;
+  ui.page = P_DASH;
+  CHECK(has(page(f, ui, 176, 95), "peak"));
+  clear();
+  for (int i = 0; i < RING_LEN; i++) v.tg_hist[i] = 0;
+  CHECK(has(page(f, ui, 176, 95), "peak"));
+  clear();
+  const std::string empty = page(f, ui, 176, 95);
+  CHECK(has(empty, "no data"));
+  CHECK(!has(empty, "peak "));
+
+  // An events-only series with no completed request is not a prompt-speed history.
+  v.pp_per_request = true;
+  for (int i = 0; i < RING_LEN; i++) v.pp_hist[i] = 0;
+  const std::string no_pp = page(f, ui, 176, 95);
+  CHECK(!has(no_pp, "PP per request tok/s"));
+
+  // A spike in a compressed ring must survive as the maximum of its column.
+  clear();
+  v.tg_hist[0] = 100;
+  v.tg_hist[1] = 1;
+  Canvas compressed(10, 4);
+  compressed.braille(0, 0, 10, 4, v.tg_hist, RING_LEN, 100, theme::DECODE);
+  bool spike = false;
+  for (int y = 0; y < 4; y++) spike |= compressed.at(0, y).ch >= 0x2800 && compressed.at(0, y).ch <= 0x28ff;
+  CHECK(spike);
 }
 
 void testPagesShowTheSameNumbers() {
@@ -1255,6 +1498,9 @@ int main(int argc, char** argv) {
   testCanvas();
   testRender();
   testEveryPageEverySize();
+  testLargeWindows();
+  testReviewLargeWindows();
+  testGraphPeaks();
   testPagesShowTheSameNumbers();
   testDoneStreamRendering();
   testStuckStaleDown();

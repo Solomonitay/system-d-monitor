@@ -197,7 +197,16 @@ void Canvas::braille(int x, int y, int w, int h, const float* d, int n, float vm
   const int cols = w * 2, rows = h * 4;
   std::vector<uint8_t> bits((size_t)w * h, 0);
   for (int i = 0; i < cols; i++) {
-    const float v = sampleAt(d, n, i, cols);
+    float v = NAN;
+    if (cols < n) {
+      // Compress the whole ring into the available columns. A column represents a range of
+      // samples, so a short peak must win over the other samples in that range.
+      const int first = (int)((long)i * n / cols), last = (int)((long)(i + 1) * n / cols);
+      for (int k = first; k < last; k++)
+        if (!std::isnan(d[k]) && (std::isnan(v) || d[k] > v)) v = d[k];
+    } else {
+      v = sampleAt(d, n, i, cols);
+    }
     if (std::isnan(v)) continue;
     int level = vmax > 0 ? (int)std::lround(v / vmax * (float)rows) : 0;
     if (level < 1) level = 1;
